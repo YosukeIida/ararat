@@ -93,6 +93,18 @@ fn summary(preview: &Preview) -> Result<SyncInitialPreview, CoreError> {
     })
 }
 
+impl WorkspaceStore {
+    fn creator_backup(&self, path: String, choices: &Choices) -> Result<PathBuf, CoreError> {
+        let backup = PathBuf::from(path);
+        let local = self.store.sync_backup(backup.clone())?;
+        let preview = ararat_core::sync::initial::creator_preview([0; 16], &local, choices)?;
+        if !preview.ready() {
+            return Err(invalid("Resolve preflight exclusions before creating a group."));
+        }
+        Ok(backup)
+    }
+}
+
 #[uniffi::export]
 impl WorkspaceStore {
     pub fn initial_sync_preflight(&self) -> Result<String, CoreError> {
@@ -117,16 +129,7 @@ impl WorkspaceStore {
     ) -> Result<Arc<SyncGenesisAction>, CoreError> {
         self.admit(true)?;
         let generation = sync_fixed(generation)?;
-        let choices: Choices = parse_json(&choices)?;
-        let backup = PathBuf::from(backup);
-        let local = self.store.sync_backup(backup.clone())?;
-        let preview =
-            ararat_core::sync::initial::creator_preview([0; 16], &local, &choices)?;
-        if !preview.ready() {
-            return Err(invalid(
-                "Resolve preflight exclusions before creating a group.",
-            ));
-        }
+        let backup = self.creator_backup(backup, &parse_json(&choices)?)?;
         Ok(Arc::new(SyncGenesisAction {
             genesis: Genesis::generate(origin, generation)?,
             backup,

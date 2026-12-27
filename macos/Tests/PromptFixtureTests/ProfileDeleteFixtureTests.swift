@@ -198,7 +198,22 @@ struct ProfileDeleteFixtureTests {
         #expect(try restart.preservesArchive([survivor, target]))
         #expect(try !restart.preservesArchive([survivor]))
         #expect(try !restart.preservesArchive([survivor, target, target]))
-        let pending: [ProfileDeleteFixture.Scenario] = [.intent, .drained, .unregistered]
+        try Data("removed".utf8).write(to: initial.token)
+        let directory = initial.profile.appendingPathComponent("Default")
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        let state = initial.profile.appendingPathComponent("Local State")
+        func writeState(marked: Bool) throws {
+            try Data("""
+                {"profile":{"info_cache":{"Default":{}}},"ararat":{"profile_deletions":{"Default":{"marked":\(marked)}}}}
+                """.utf8).write(to: state)
+        }
+        try writeState(marked: false)
+        #expect(throws: ProfileDeleteFixture.Failure.self) { try restart.prepare() }
+        try files.removeItem(at: directory)
+        try writeState(marked: true)
+        #expect(throws: ProfileDeleteFixture.Failure.self) { try restart.prepare() }
+        try writeState(marked: false)
+        let pending: [ProfileDeleteFixture.Scenario] = [.intent, .drained, .unregistered, .removed]
         let finished: [ProfileDeleteFixture.Scenario] = [.finished, .live]
         for stage in pending {
             try Data(stage.rawValue.utf8).write(to: initial.token)

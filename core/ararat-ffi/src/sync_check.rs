@@ -741,6 +741,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn importing_arc_again_requires_confirmation_before_replacing_a_synced_name_and_move() {
+        use crate::ArcImportMode::*;
+        let temp = tempfile::tempdir().unwrap();
+        let store = fixture(temp.path().join("workspace.sqlite").display().to_string(), Arc::default()).unwrap();
+        let attempt = |mode| store.import_arc_workspace("w".into(), ARC.into(), None, None, None, None, None, mode).unwrap();
+        assert!(attempt(Local).is_none());
+        assert!(attempt(Received).is_some());
+        store.rename_tab("w".into(), "tab-spec".into(), "Edited".into()).unwrap();
+        store.move_item("w".into(), "tab-spec".into(), "pin-work".into(), 0, false).unwrap();
+        assert!(attempt(Received).is_none());
+        let workspace = store.store.replica_local().unwrap();
+        let tab = &workspace.items["tab-spec"];
+        assert_eq!((tab.display_title(), tab.membership.parent.as_deref()), ("Edited", Some("pin-work")));
+        assert!(attempt(Confirmed).is_some());
+        assert_eq!(store.store.replica_local().unwrap().items["tab-spec"].display_title(), "Spec (renamed)");
+    }
+
+    #[test]
     fn arc_profile_change_respects_membership_and_preserves_queued_edits() {
         for mode in ["offline", "unreadable", "publishing", "off"] {
             let temp = tempfile::tempdir().unwrap();

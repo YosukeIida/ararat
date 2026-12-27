@@ -278,6 +278,10 @@ Peekを開いたままウィンドウをリサイズし，
 カード外側のベールをクリックしても元ページに入力が届かないことを確認する．浮動サイドバー，コマンドバー，FindがPeekの手前に来ることを検査する．
 C1では，ベールが分割した両方のペインを覆うことも確認する．
 
+`peek_accessibility`，`peek_accessibility_dismissed`，`fullscreen_peek_accessibility` は，VoiceOverと同じく `AXUIElement` でウィンドウを読む．Peekを開いている間，一覧にあるページはPeekのページだけである．
+`accessibilityChildren()` の直接呼び出しでは代用できない．`accessibilityChildren()` のオーバーライドの中で `isAccessibilityHidden()` を呼ぶと，直接呼び出しではすべての子が返るのに，AppKitは別プロセスに `kAXErrorAttributeUnsupported` を返す．
+C2ではPeekが無くてもワークスペースのページが一覧に入らないため，閉じた後のページはC1でだけ照合する．
+
 C1とC2の両方で[Peekのページ要求](research/peek.ja.md#peek内のページからの要求)を1件ずつ検査する．
 アプリが応答し続け，カードと案内の表示が表の結果に一致することを確かめる．
 カメラとマイクの要求には仮想デバイスを使う．
@@ -601,8 +605,8 @@ Arcのデータのみの取り込み，再起動で削除済みIDが復活しな
 通常のケースではダウンロードリンクをクリックし，ページが受け取ったクリックの `isTrusted` とダウンロード要求を照合する．
 検索語はコマンドバーに入力し，外部URLはLaunch Services経由で開く．Arcの取り込みではNot Nowを押して結果の表示を待つ．
 
-別の4ケースでは，削除意図の保存後，Chromiumのウィンドウ終了と履歴書き込みの完了後，
-Chromiumの登録解除後，workspaceでの削除確定後にそれぞれSIGKILLで停止する．
+別の5ケースでは，削除意図の保存後，Chromiumのウィンドウ終了と履歴書き込みの完了後，
+Chromiumの登録解除後，ディレクトリの削除直後（Local Stateに記録する前），workspaceでの削除確定後にそれぞれSIGKILLで停止する．
 ランナーは停止地点と終了ステータスを確かめたうえで，同じフィクスチャを再起動する．
 再起動ごとにworkspaceとChromiumの登録，ディレクトリの消去を照合する．
 
@@ -857,6 +861,15 @@ Chromiumはメニューを点滅させるため，Quit項目のactionを一時�
 検査にはショートカットの記録機能と合成したkeyDownを使う．初回の終了操作の前にブラウザに旧⌘Qを1回送る．
 レンダラーでの受信回数は計測せず，keyUpは送らない．物理キーの操作，Sparkleのインストール失敗・取消後の⌘Q，
 ログアウトと再起動は手動で確認する．
+
+### 別プロファイルの空のSpaceから終了する
+
+上の手順で`flag=--ararat-quit-confirm-check=empty-profile`を指定する．
+検査は2つの窓でDefaultのタブを開き，前面の窓をProfile 1のWorkに切り替える．
+タブがないBrowserのコマンド処理を検査するため，Profile 1のBrowserが作成されてから⌘Qを送る．
+終了確認でCancelを選ぶと，両方の窓が残り，前面の窓には引き続きWorkが表示される．
+再度⌘Qを送ると確認が表示され，承認するとAraratが終了する．
+終了コード0，`ok=true`，`quit_confirmation_panels=[true,true]`を確認する．
 
 ## 設定のAboutに表示する更新状態
 

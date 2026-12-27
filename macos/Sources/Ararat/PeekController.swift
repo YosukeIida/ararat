@@ -20,9 +20,6 @@ final class PeekController {
     private var presented: Preview?
     private var keyMonitor: Any?
     private var preferencesObserver: NSObjectProtocol?
-    private weak var obscuredPage: NSView?
-    private var wasAccessibilityHidden = false
-    private var wasAccessibilityElement = false
 
     init(runtime: Runtime) {
         self.runtime = runtime
@@ -125,21 +122,11 @@ final class PeekController {
             return
         }
         presented?.page.setPresented(false)
-        obscuredPage?.setAccessibilityHidden(wasAccessibilityHidden)
-        obscuredPage?.setAccessibilityElement(wasAccessibilityElement)
-        obscuredPage = nil
         presented = next
         card.display(next?.page)
         let root = CommandLine.arguments.contains("--ararat-compositor=c2") ? runtime.host?.window().contentView : nil
         runtime.container?.setPageOverlay(next == nil ? nil : card, in: root)
         if let next {
-            if let source = runtime.container?.pageCard {
-                obscuredPage = source
-                wasAccessibilityHidden = source.isAccessibilityHidden()
-                wasAccessibilityElement = source.isAccessibilityElement()
-                source.setAccessibilityElement(true)
-                source.setAccessibilityHidden(true)
-            }
             card.layoutSubtreeIfNeeded()
             next.page.setPresented(true)
             if runtime.host?.window().isKeyWindow == true {

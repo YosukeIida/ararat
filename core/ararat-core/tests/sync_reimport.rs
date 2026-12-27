@@ -5,10 +5,14 @@ mod sync_world;
 use ararat_core::{import, model::{Op, Workspace}};
 use sync_world::*;
 
-fn bring(x: &mut Workspace) -> Vec<Op> {
-    let (mut imported, _) = import::arc_sidebar(
+fn sidebar() -> Workspace {
+    import::arc_sidebar(
         include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None,
-    ).unwrap();
+    ).unwrap().0
+}
+
+fn bring(x: &mut Workspace) -> Vec<Op> {
+    let mut imported = sidebar();
     imported.profile_names.clear();
     let mut ops = x.register_profile_bindings(vec!["Profile 1".into()], false).unwrap();
     ops.extend(import::bind_imported_items(x, &mut imported));
@@ -16,6 +20,89 @@ fn bring(x: &mut Workspace) -> Vec<Op> {
     for op in &more { x.apply(op); }
     ops.extend(more);
     ops
+}
+
+#[test]
+fn reimport_waits_for_the_server_to_collect_the_deletion_then_sends() {
+    use ararat_core::{storage::StoreError, sync::{transport::{Request, Response, Transport}, wire::*}};
+    use local_state::{LocalState, archive_client, commit_fields, retry, tuple};
+
+    struct Relay<'a> {
+        inner: &'a LocalState,
+        deletion: Value,
+        collected: bool,
+        acks: std::cell::RefCell<Vec<Value>>,
+    }
+    impl Transport for Relay<'_> {
+        fn execute(&self, request: Request) -> Result<Response, StoreError> {
+            let head = &tuple::<2>(&tuple::<2>(&self.deletion)[0])[1];
+            let revision = &tuple::<7>(&tuple::<2>(head)[0])[1];
+            if request.url.ends_with("/ack") {
+                let ack = decode(&request.body, LOG_LIMIT)?;
+                let row = if ack.is_null() { Value::Null } else {
+                    self.acks.borrow_mut().push(tuple::<5>(&tuple::<2>(&ack)[0])[2].clone());
+                    let time = tuple::<5>(&tuple::<2>(&ack)[0])[4].clone();
+                    array([ack.clone(), ack, time])
+                };
+                return Ok(Response { status: 200, body: encode(&array([row, array([revision.clone(), head.clone()])])) });
+            }
+            if request.url.ends_with("/commit") && !self.collected {
+                let commit = decode(&request.body, LOG_LIMIT)?;
+                for read in commit_fields(&commit)[4].as_array().unwrap() {
+                    let [id, old, _] = tuple(read);
+                    if old.is_null() && commit_fields(&self.deletion)[5].as_array().unwrap().iter().any(|w| {
+                        let [key, desc] = tuple(w);
+                        key == id && tuple::<4>(desc)[3] == Value::Bool(true)
+                    }) {
+                        return Ok(retry(400, Value::Null));
+                    }
+                }
+            }
+            let slot = request.url.ends_with("/slot");
+            let mut response = self.inner.execute(request)?;
+            if slot && self.collected {
+                let mut reply = decode(&response.body, LOG_LIMIT)?;
+                reply.as_array_mut().unwrap()[2] = revision.clone();
+                response.body = encode(&reply);
+            }
+            Ok(response)
+        }
+    }
+    let mut world = World::new(2);
+    world.macs[0].edit(bring);
+    world.settle().unwrap();
+    world.macs[0].edit(|x| x.delete_folder("folder-docs").unwrap());
+    world.send(0);
+    let deletion = world.relay.commits.borrow().last().unwrap().clone();
+    let mut relay = Relay { inner: &world.relay, deletion, collected: false, acks: Default::default() };
+    let sync = |mac: &Mac, relay: &Relay| mac.store().with_replica(|r| {
+        let client = archive_client(relay, mac.seed);
+        r.periodic_sync(&client, &CONTENT, &CONTENT, world.clock / 1000, 128, &mac.workspace).sync
+    });
+    sync(&world.macs[0], &relay).unwrap();
+    let tab = world.macs[0].open_tab("https://unrelated.test");
+    sync(&world.macs[0], &relay).unwrap();
+    world.macs[0].edit(bring);
+    assert_eq!(sync(&world.macs[0], &relay).unwrap_err().0, "Waiting for deletion collection");
+    assert_eq!(world.macs[0].store().replica_pending().unwrap().sealed, 0);
+    let late = world.macs[0].open_tab("https://edited-while-waiting.test");
+    relay.acks.borrow_mut().clear();
+    for tick in 1..=8 {
+        let result = world.macs[0].store().with_replica(|r| {
+            let client = archive_client(&relay, world.macs[0].seed);
+            r.periodic_sync(&client, &CONTENT, &CONTENT, world.clock / 1000 + tick * 15, 128, &world.macs[0].workspace).sync
+        });
+        assert!(match result { Err(e) => e.0 == "Waiting for deletion collection", Ok(p) => matches!(p, ararat_core::sync::replica::Progress::Wait(_)) });
+    }
+    let head = &tuple::<2>(&tuple::<2>(&relay.deletion)[0])[1];
+    let deleted = tuple::<7>(&tuple::<2>(head)[0])[1].as_integer().unwrap();
+    assert!(!relay.acks.borrow().is_empty());
+    assert!(relay.acks.borrow().iter().all(|position| position.as_integer().unwrap() >= deleted));
+    relay.collected = true;
+    sync(&world.macs[0], &relay).unwrap();
+    world.converge().unwrap();
+    assert!(world.macs[1].workspace.items.contains_key(&tab) && world.macs[1].workspace.items.contains_key(&late));
+    assert_eq!(world.macs[1].workspace.items["tab-spec"].membership.parent.as_deref(), Some("folder-docs"));
 }
 
 fn check(name: &str, paced: bool, children: &[(&str, &str)], change: impl Fn(&mut World)) -> Vec<String> {
@@ -74,4 +161,23 @@ fn a_peer_tab_in_a_folder_deleted_and_imported_again_is_shown_where_it_is_shared
     let after: Vec<_> = world.macs.iter().map(|m| places(&m.workspace)[&tab].clone()).collect();
 
     assert_eq!(after, [before.clone(), before]);
+}
+
+#[test]
+fn receiving_before_import_detects_the_first_macs_renamed_and_moved_tab() {
+    let mut world = World::new(2);
+    world.macs[0].edit(bring);
+    world.send(0);
+    world.macs[0].edit(|x| x.rename_tab("tab-spec", "Edited").unwrap());
+    world.macs[0].edit(|x| x.move_item("tab-spec", "pin-work", 0, false).unwrap());
+    world.send(0);
+    let arc = sidebar();
+    assert!(!import::overlaps(&world.macs[1].workspace, &arc));
+    world.send(1);
+    assert!(import::overlaps(&world.macs[1].workspace, &arc));
+    world.converge().unwrap();
+    for mac in &world.macs {
+        let tab = &mac.workspace.items["tab-spec"];
+        assert_eq!((tab.display_title(), tab.membership.parent.as_deref()), ("Edited", Some("pin-work")));
+    }
 }

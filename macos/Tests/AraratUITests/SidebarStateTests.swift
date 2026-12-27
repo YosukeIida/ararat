@@ -142,6 +142,35 @@ func sidebarHitTestingLeavesThePageAccessibleOutsideThePanel() {
 }
 
 @Test @MainActor
+func peekReplacesCoveredControlsUntilDismissed() {
+    let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
+    let source = NSButton(title: "Source", target: nil, action: nil)
+    let container = SidebarContainerView(sidebar: sidebar, page: source)
+    let root = NSView(frame: NSRect(x: 0, y: 0, width: 950, height: 700))
+    container.frame = root.bounds
+    root.addSubview(container)
+    container.layoutSubtreeIfNeeded()
+    func exposed(_ control: NSControl) -> Bool {
+        NSAccessibility.unignoredChildren(from: container.accessibilityChildren() ?? []).contains { element in
+            (element as AnyObject) === control || (element as AnyObject) === control.cell
+        }
+    }
+    for parent in [nil, root] {
+        let first = NSButton(title: "First Peek", target: nil, action: nil)
+        let second = NSButton(title: "Second Peek", target: nil, action: nil)
+        container.setPageOverlay(first, in: parent)
+        #expect(exposed(first) && !exposed(source) && !exposed(container.findBar.field))
+        container.findBar.isHidden = false
+        #expect(exposed(container.findBar.field))
+        container.findBar.isHidden = true
+        container.setPageOverlay(second, in: parent)
+        #expect(exposed(second) && !exposed(first) && !exposed(source))
+        container.setPageOverlay(nil, in: parent)
+        #expect(exposed(source) && !exposed(second))
+    }
+}
+
+@Test @MainActor
 func rootPageOverlayReceivesPageHitsBelowFindAndFloatingSidebar() {
     let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
     let page = NSView()

@@ -289,6 +289,40 @@ final class PeekCheck {
         }
     }
 
+    private func checkPeekAccessibility(in window: NSWindow, pages expected: [String]?, presented: Bool, docked: Bool) async throws {
+        func value(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success ? value : nil
+        }
+        let peekButtons: Set = ["Back", "Forward", "Close Peek", "Open as Tab"]
+        let workspaceButtons: Set = ["Go Back", "Go Forward", "More", "Library"]
+        var buttons = Set<String>()
+        var pages = [String]()
+        try await wait("window accessibility tree with \(presented ? "Peek" : "no Peek")", onTimeout: {
+            self.focusSnapshot(window: window, tab: nil).merging(
+                ["accessibility_pages": pages, "accessibility_buttons": buttons.sorted()]) { _, new in new }
+        }) {
+            buttons = []
+            pages = []
+            let app = AXUIElementCreateApplication(getpid())
+            guard value(app, kAXRoleAttribute) != nil, let focused = value(app, kAXFocusedWindowAttribute) else { return false }
+            var pending = [focused as! AXUIElement]
+            while let element = pending.popLast() {
+                let role = value(element, kAXRoleAttribute) as? String
+                if role == Self.webAreaRole.rawValue {
+                    pages.append((value(element, kAXURLAttribute) as? URL)?.absoluteString ?? "")
+                    continue
+                }
+                if role == kAXButtonRole {
+                    buttons.formUnion([kAXDescriptionAttribute, kAXTitleAttribute].compactMap { value(element, $0) as? String })
+                }
+                pending += value(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            }
+            return (expected == nil || pages == expected) && (!docked || buttons.isSuperset(of: workspaceButtons)) &&
+                (presented ? buttons.isSuperset(of: peekButtons) : buttons.isDisjoint(with: peekButtons))
+        }
+    }
+
     private func checkOverlay(_ runtime: Runtime, base: String, conditions: inout [String: Bool]) async throws {
         let window = host.window()
         guard let container = runtime.container, let sidebar = runtime.sidebar else {
@@ -396,6 +430,8 @@ final class PeekCheck {
         conditions["floating_sidebar_above_peek"] = true
         try key("s", code: 1, flags: .command, in: window, trace: "dock sidebar")
         try await wait("sidebar docked again") { container.sidebarState == "docked" && !container.sidebarAnimating }
+        try await checkPeekAccessibility(in: window, pages: [preview.url], presented: true, docked: true)
+        conditions["peek_accessibility"] = true
 
         try key("l", code: 37, flags: .command, in: window, trace: "open command bar")
         func abovePeek(_ child: NSWindow) -> Bool {
@@ -472,6 +508,9 @@ final class PeekCheck {
                 Self.fixtureFocus(tab.title).documentHasFocus == true && Self.fixtureFocus(tab.title).mouseDownTarget == "a#link"
         }
         conditions["veil_consumes_click"] = true
+        let c2 = CommandLine.arguments.contains("--ararat-compositor=c2")
+        try await checkPeekAccessibility(in: window, pages: c2 ? nil : [sourceURL], presented: false, docked: true)
+        conditions["peek_accessibility_dismissed"] = true
     }
 
     private func checkRoutes(_ runtime: Runtime, fixtureServer: PromptFixtureServer, base: String, remote: String,
@@ -1221,6 +1260,8 @@ final class PeekCheck {
             }
         }
         conditions[c2 ? "c2_single_pane" : "c1_split_source"] = true
+        try await checkPeekAccessibility(in: window, pages: [base + "shift"], presented: true, docked: false)
+        conditions["fullscreen_peek_accessibility"] = true
         try key("\u{1b}", code: 53, in: window, trace: "dismiss fullscreen Peek")
         try await wait("Esc dismissed Peek in fullscreen") { runtime.peek.checkPresented == nil }
         if sibling != nil {

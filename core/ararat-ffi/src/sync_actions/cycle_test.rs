@@ -21,6 +21,7 @@ pub fn advance(ms: u64) {
 
 const GENERATION: [u8; 16] = [43; 16];
 const OPERATOR: [u8; 32] = [66; 32];
+static NEW_GENERATION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SECOND_GROUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn send(
     method: &str,
@@ -38,6 +39,9 @@ fn send(
         "{method} {path} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\nX-Test-Clock: {}\r\n",
         NOW.load(SeqCst)
     );
+    if NEW_GENERATION.load(SeqCst) {
+        m.push_str("X-Test-New-Generation: 1\r\n");
+    }
     if SECOND_GROUP.load(SeqCst) {
         m.push_str("X-Test-Second-Group: 1\r\n");
     }
@@ -1456,6 +1460,11 @@ fn creation_with_lost_replies_finishes_only_with_the_same_request() {
     let first = request("first");
     assert!(confirm(&first, approve(&unused)).is_err());
     assert!(mac.log.lock().unwrap().is_empty());
+    let deployment = SyncDeployment {
+        origin: loopback().into(), generation: GENERATION.to_vec(), operator: public_key(&OPERATOR).to_vec(),
+    };
+    let proof = approve(&first);
+    let staged = first.approve_new_group(deployment.clone(), proof.clone()).unwrap();
     mac.lose_reply.lock().unwrap().replace("/v2/groups".into());
     *mac.before.lock().unwrap() = Some(Box::new(|_, url| url.contains("/bootstrap?")));
     assert!(confirm(&first, approve(&first)).is_err());
@@ -1465,7 +1474,11 @@ fn creation_with_lost_replies_finishes_only_with_the_same_request() {
     let refused = confirm(&second, approve(&second)).err().unwrap().to_string();
     assert!(refused.contains("HTTP 409"), "{refused}");
     advance(61_000);
-    confirm(&first, approve(&first)).unwrap();
+    drop(first);
+    let resumed = a.prepare_creation(deployment, dir.join("retry").display().to_string(), "{}".into(),
+        Some(staged.credentials.clone()), Some(staged.creation)).unwrap();
+    let group = confirm(&resumed, proof).unwrap();
+    assert!(group.credential_bytes().unwrap() == staged.credentials);
 }
 
 fn prepare_creator_with_tabs(tabs: usize) -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf, Arc<SyncGroupAction>, String) {
@@ -6844,7 +6857,11 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
         a.show_space("w".into(), "home".into()).unwrap();
         a.create_tab("w".into(), "https://rejoin.test".into()).unwrap();
     }
-    a.run_replica_sync(current.credential_bytes().unwrap(), mac.clone(), true, true).unwrap();
+    let sync = || { a.run_replica_sync(current.credential_bytes().unwrap(), mac.clone(), true, true).unwrap(); };
+    sync();
+    if !another && copy.is_none() {
+        collect_through_head(&mac, &current, || { advance(61_000); sync(); });
+    }
     assert!(!tabs(&a).contains(&returning));
     let (a, mac, current) = if another {
         SECOND_GROUP.store(true, SeqCst);
@@ -6911,6 +6928,8 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
         (b, Some(id))
     } else { (open(&path, other.clone()), None) };
     assert!(!b.replica_retired().unwrap());
+    assert_eq!(b.store.replica_local().unwrap().history_purges.values().map(|(_, id, _)| id).collect::<Vec<_>>(),
+        if another { vec![] } else { vec![&returning] });
     let new = joined.device.keys.candidate().unwrap().id;
     assert_ne!(old, new);
     assert_eq!(joined.replica_devices().unwrap().len(), 2);
@@ -7176,10 +7195,62 @@ fn collected_copy(rotate: bool, pinned: bool, delayed: bool) {
     assert_eq!(result.pending, 0);
     assert!(copy.log.lock().unwrap().iter().filter(|row| row.2.ends_with("/ack") && row.3 == 200).count() >= 2);
     assert!(!tabs(&restored).contains(&gone));
+    assert_eq!(restored.store.replica_local().unwrap().history_purges.values()
+        .filter(|(_, id, _)| id == &gone).count(), 1);
     assert_eq!(tabs(&restored).into_iter().collect::<std::collections::BTreeSet<_>>(),
                tabs(&a).into_iter().collect());
     assert_eq!(copy.log.lock().unwrap().iter().filter(|row| row.2.ends_with("/membership") && row.3 == 200).count(), 1);
     assert!(matches!(sync(), Err(CoreError::Sync { message, .. }) if message == "Writer replaced"));
+}
+
+#[test]
+#[ignore]
+fn replacement_keeps_history_of_a_tab_made_again_under_its_id() { replaced_copy_history(false); }
+
+#[test]
+#[ignore]
+fn replacement_after_rotation_keeps_history_of_a_tab_made_again_under_its_id() { replaced_copy_history(true); }
+
+fn replaced_copy_history(rotate: bool) {
+    use ararat_core::model::{Op, Record};
+    let (a, mac, dir, group) = creator();
+    let mut keys = group.credential_bytes().unwrap();
+    let open_tab = |url: &str| {
+        let before = tabs(&a);
+        a.create_tab("w".into(), url.into()).unwrap();
+        tabs(&a).into_iter().find(|id| !before.contains(id)).unwrap()
+    };
+    let [gone, remade, stored] = ["https://gone.test", "https://remade.test", "https://stored.test"].map(open_tab);
+    assert_eq!(a.run_replica_sync(keys.clone(), mac.clone(), true, true).unwrap().pending, 0);
+    let path = dir.join("old.sqlite");
+    rusqlite::Connection::open(dir.join("a.sqlite")).unwrap()
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+    let row = a.workspace.lock().unwrap().items[&remade].clone();
+    for id in [&gone, &remade, &stored] { a.archive_item("w".into(), id.clone()).unwrap(); }
+    for id in [&gone, &remade] { a.delete_archive_item("w".into(), id.clone()).unwrap(); }
+    let collect = || collect_through_head(&mac, &group, || {
+        advance(61_000);
+        assert_eq!(a.run_replica_sync(keys.clone(), mac.clone(), true, true).unwrap().pending, 0);
+    });
+    collect();
+    let op = Op::Put(Record::Item(row));
+    a.store.write_confirmed(vec![op.clone()]).unwrap();
+    a.workspace.lock().unwrap().apply(&op);
+    collect();
+    if rotate {
+        switch_epoch(&a, &mac, &group);
+    }
+    let copy = Arc::new(Mac::default());
+    *copy.pins.lock().unwrap() = mac.pins.lock().unwrap().clone();
+    let restored = open(&path, copy.clone());
+    let approved = restored.review_replica_replacement(keys.clone(), copy.clone()).unwrap();
+    assert!(approved.reset.is_some());
+    keys = restored.replace_replica_writer(keys.clone(), approved, copy.clone()).unwrap();
+    assert_eq!(restored.run_replica_sync(keys, copy, true, true).unwrap().matched, Some(0));
+    let saved = restored.store.replica_local().unwrap();
+    assert!(!saved.items.contains_key(&gone));
+    assert!(saved.items.contains_key(&remade) && saved.is_archived(&stored));
+    assert_eq!(saved.history_purges.values().map(|(_, id, _)| id).collect::<Vec<_>>(), [&gone]);
 }
 
 fn stage_recovery(workspace: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &SyncGroupAction, backup: String, lost: Vec<Vec<u8>>) -> Result<(), CoreError> {
@@ -7220,9 +7291,7 @@ fn recovery_keeps_selected_mac() {
 fn stage_with_keep(workspace: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &SyncGroupAction,
                    backup: String, lost: Vec<Vec<u8>>, keep: Vec<Vec<u8>>, target: ProfileId) -> Result<(), CoreError> {
     workspace.initial_sync_backup(backup.clone()).unwrap();
-    let action = start_replica_recovery(group.recovery_phrase().unwrap(), SyncDeployment {
-        origin: loopback().into(), generation: GENERATION.to_vec(), operator: public_key(&OPERATOR).to_vec(),
-    }, mac.clone()).unwrap();
+    let action = start_replica_recovery(group.recovery_phrase().unwrap(), group.deployment(), mac.clone()).unwrap();
     let preview = |choices| action.preview(backup.clone(), choices, lost.clone(), mac.clone()).unwrap();
     let first = preview("{}".into());
     let mut choices = if first.initial.readiness { "{}".into() } else { map_profile_to(&first.initial, target) };
@@ -11201,5 +11270,553 @@ fn archive_open_cost() {
             assert!(a.store.waiting_clear().contains(&id));
             eprintln!("sample {} {} {}", ids.len(), open.as_micros(), delete.as_micros());
         }
+    }
+}
+
+#[test]
+#[ignore]
+fn new_group_without_keys() { restart_group("missing"); }
+
+#[test]
+#[ignore]
+fn new_group_before_phrase_change() { restart_group("before"); }
+
+#[test]
+#[ignore]
+fn new_group_during_phrase_change() { restart_group("during"); }
+
+#[test]
+#[ignore]
+fn new_group_after_removal() { restart_group("removed"); }
+
+#[test]
+#[ignore]
+fn new_group_after_replacement() { restart_group("replaced"); }
+
+fn restart_group(case: &str) {
+    let (owner, first, dir, old) = creator();
+    let mut keys = old.credential_bytes().unwrap();
+    let mut deployment = old.deployment();
+    deployment.generation = vec![44; 16];
+    let backup = |name: &str| dir.join(name).display().to_string();
+    assert!(owner.prepare_new_group(deployment.clone(), Some(keys.clone()), backup("active"), None, None).is_err());
+    let path = dir.join("copy.sqlite");
+    let (a, mac, previous, path) = if case == "replaced" {
+        owner.initial_sync_backup(path.display().to_string()).unwrap();
+        let copy = Arc::new(Mac::default());
+        let restored = open(&path, copy.clone());
+        let review = restored.review_replica_replacement(keys.clone(), copy.clone()).unwrap();
+        restored.replace_replica_writer(keys.clone(), review, copy).unwrap();
+        advance(61_000);
+        assert!(owner.run_replica_sync(keys.clone(), first.clone(), true, true).is_err());
+        assert!(owner.replica_retired().unwrap());
+        (owner, first, Some(keys), dir.join("a.sqlite"))
+    } else if case == "removed" {
+        let (b, other) = second(&dir, "b");
+        let peer = admit(&owner, &first, &old, &b, &other, backup("before-b"));
+        install(&peer, &other).unwrap();
+        split_test::drain(&b, &other, &peer.1);
+        split_test::drain(&owner, &first, &old);
+        remove_and_switch(&owner, &first, &old, &[peer.1.device.keys.candidate().unwrap().id]);
+        let credentials = peer.1.credential_bytes().unwrap();
+        assert!(peer.0.run_replica_sync(credentials.clone(), other.clone(), true, true).is_err());
+        assert!(peer.0.replica_retired().unwrap());
+        (peer.0, other, Some(credentials), dir.join("b.sqlite"))
+    } else {
+        if case != "during" { owner.initial_sync_backup(path.display().to_string()).unwrap(); }
+        let mac = Arc::new(Mac::default());
+        if case != "missing" {
+            remove_and_switch(&owner, &first, &old, &[]);
+            advance(61_000);
+            let step = owner.run_replica_sync(keys.clone(), first.clone(), true, true).unwrap();
+            let SyncReplicaProgress::Rotated { credentials } = step.progress else { panic!() };
+            keys = credentials;
+            if case == "during" { owner.initial_sync_backup(path.display().to_string()).unwrap(); }
+            owner.create_tab("w".into(), "https://later.test".into()).unwrap();
+            settle_copy(&owner, &first, &mut keys);
+            *mac.pins.lock().unwrap() = first.pins.lock().unwrap().clone();
+        }
+        (open(&path, mac.clone()), mac, (case != "missing").then_some(keys), path)
+    };
+    a.create_folder("w".into(), "docs".into(), "Docs".into(), "home:pinned".into(), 0, vec![]).unwrap();
+    a.create_tab("w".into(), "https://unsent.test/".into()).unwrap();
+    if matches!(case, "before" | "during") {
+        let (device, epoch) = session::previous_writer(previous.clone(), &deployment).unwrap().unwrap();
+        assert!(a.store.is_phrase_copy(device, epoch).unwrap());
+    }
+    let archived_id = archived(&a, "https://archived.test/");
+    a.set_new_tab_row_shown("w".into(), false).unwrap();
+    let shortcut = a.key_bindings().into_iter().find(|k| k.key.is_some()).unwrap();
+    a.set_key_binding(shortcut.command, None).unwrap();
+    a.add_rule("w".into(), crate::Rule {
+        id: "probe".into(),
+        conditions: vec![crate::UrlCondition { style: crate::MatchStyle::Contains, text: "probe.test".into() }],
+        destination: crate::Destination::Space(crate::SpaceTarget::Space("home".into())),
+        profile: crate::Profile::Default,
+    }).unwrap();
+    let before = a.store.replica_local().unwrap();
+    let pending = a.replica_pending().unwrap().edits;
+    assert!(pending > 0);
+    assert!(a.prepare_new_group(old.deployment(), previous.clone(), backup("stale"), None, None).is_err());
+    let g = a.prepare_new_group(deployment.clone(), previous.clone(), backup("new"), None, None).unwrap();
+    let request = &g.genesis.request;
+    let proof = encode(&array([request.value(), bytes(request.sign(&OPERATOR))]));
+    assert!(g.approve_new_group(deployment.clone(), vec![]).is_err());
+    let staged = g.approve_new_group(deployment.clone(), proof.clone()).unwrap();
+    assert!(g.start_new_group(a.clone(), previous.clone(), deployment.clone(), proof.clone(), mac.clone()).is_err());
+    assert_eq!(a.replica_pending().unwrap().edits, pending);
+    NEW_GENERATION.store(true, SeqCst);
+    advance(61_000);
+    mac.lose_reply.lock().unwrap().replace("/v2/groups".into());
+    mac.deny_bootstrap.store(403, SeqCst);
+    assert!(g.start_new_group(a.clone(), previous.clone(), deployment.clone(), proof.clone(), mac.clone()).is_err());
+    assert!(mac.lose_reply.lock().unwrap().is_none());
+    assert!(!a.finish_new_group(staged.credentials.clone()).unwrap());
+    assert_eq!(a.replica_pending().unwrap().edits, pending);
+    mac.deny_bootstrap.store(0, SeqCst);
+    drop((a, g));
+    let a = open(&path, mac.clone());
+    a.create_tab("w".into(), "https://retry.test/".into()).unwrap();
+    let current = a.store.replica_local().unwrap();
+    let retry = a.prepare_new_group(deployment.clone(), previous.clone(), backup("retry"),
+        Some(staged.credentials.clone()), Some(staged.creation)).unwrap();
+    assert_ne!(retry.genesis.request.group, old.epoch.group());
+    assert!(retry.genesis.secrets.recovery.as_ref() != old.secrets.recovery.as_ref());
+    assert!(retry.genesis.secrets.content.as_ref() != old.secrets.content.as_ref());
+    assert_ne!(retry.genesis.keys.candidate().unwrap().id, old.device.keys.candidate().unwrap().id);
+    mac.refuse_pin.store(case == "missing", SeqCst);
+    mac.interrupt_pin.store(case == "removed", SeqCst);
+    let result = retry.start_new_group(a.clone(), previous, deployment, proof, mac.clone());
+    if matches!(case, "missing" | "removed") { assert!(result.is_err()); } else { result.unwrap(); }
+    mac.refuse_pin.store(false, SeqCst);
+    drop(a);
+    let a = open(&path, mac.clone());
+    let mut credentials = staged.credentials;
+    assert!(a.finish_new_group(credentials.clone()).unwrap());
+    let project = ararat_core::sync::records::project;
+    assert!(project(&current).unwrap() == project(&a.store.replica_local().unwrap()).unwrap());
+    assert!(before.is_archived(&archived_id));
+    settle_copy(&a, &mac, &mut credentials);
+    let group = restore_replica_group(credentials.clone(), mac.clone()).unwrap();
+    let (b, second_mac) = second(&dir, "fresh");
+    let admitted = admit(&a, &mac, &group, &b, &second_mac, backup("pair-new"));
+    install(&admitted, &second_mac).unwrap();
+    let mut paired = admitted.1.credential_bytes().unwrap();
+    settle_copy(&b, &second_mac, &mut paired);
+    settle_copy(&a, &mac, &mut credentials);
+    assert!(b.store.replica_local().unwrap().is_archived(&archived_id));
+    assert!(current.items.keys().all(|id| b.store.replica_local().unwrap().items.contains_key(id)));
+    split_test::same_contents(&a, &b);
+    NEW_GENERATION.store(false, SeqCst);
+}
+
+#[test]
+fn approved_new_group_survives_an_interrupted_install() {
+    use ararat_core::sync::crypto::digest;
+    let dir = test_folder::create();
+    let path = |name: &str| dir.join(name).display().to_string();
+    let mac = Arc::new(Mac::default());
+    let store = WorkspaceStore::open_replica_fixture(path("local"), mac.clone()).unwrap();
+    store.register_regular_profiles(vec!["Default".into()]).unwrap();
+    store.create_space("main".into(), "Home".into(), "home".into()).unwrap();
+    store.create_tab("main".into(), "https://offline.test/".into()).unwrap();
+    let generation = [44; 16];
+    let deployment = SyncDeployment {
+        origin: "https://relay.test".into(), generation: generation.to_vec(), operator: public_key(&OPERATOR).to_vec(),
+    };
+    assert!(store.prepare_new_group(deployment.clone(), None, path("repair"), None, None).is_err());
+    mac.pins.lock().unwrap().take();
+    let g = store.prepare_new_group(deployment.clone(), None, path("before"), None, None).unwrap();
+    let proof = encode(&array([g.genesis.request.value(), bytes(g.genesis.request.sign(&OPERATOR))]));
+    assert!(g.approve_new_group(deployment.clone(), vec![]).is_err());
+    let staged = g.approve_new_group(deployment.clone(), proof.clone()).unwrap();
+    let pending = store.replica_pending().unwrap().edits;
+    assert!(pending > 0);
+    *mac.reply.lock().unwrap() = Some(Box::new(|_| (503, Value::Null)));
+    assert!(g.start_new_group(store.clone(), None, deployment.clone(), proof.clone(), mac.clone()).is_err());
+    assert_eq!(store.replica_pending().unwrap().edits, pending);
+    assert!(!store.finish_new_group(staged.credentials.clone()).unwrap());
+    let retry = store.prepare_new_group(deployment.clone(), None, path("after"),
+        Some(staged.credentials.clone()), Some(staged.creation)).unwrap();
+    assert!(retry.provision_request() == g.provision_request());
+    let base = g.genesis.epoch().unwrap().base();
+    let ack = array([bytes(g.genesis.request.group), bytes(digest(&g.genesis.roster))]);
+    let head = Arc::new(Mutex::new(Value::Null));
+    *mac.reply.lock().unwrap() = Some(Box::new(move |q| {
+        if q.url.ends_with("/v1/time") { return (200, array([uint(1_796_000_000), bytes(generation)])) }
+        if q.url.ends_with("/v2/groups") {
+            *head.lock().unwrap() = decode(&q.body, LOG_LIMIT).unwrap().as_array().unwrap()[1].clone();
+            return (200, ack.clone());
+        }
+        assert!(q.url.ends_with("/page"));
+        let cursor = array([bytes(base), uint(1), uint(1), bytes([255; 32])]);
+        (200, array([head.lock().unwrap().clone(), array([]), array([]), cursor, Value::Bool(true), Value::Null]))
+    }));
+    mac.refuse_pin.store(true, SeqCst);
+    assert!(retry.start_new_group(store.clone(), None, deployment, proof, mac.clone()).is_err());
+    let before = tabs(&store);
+    drop(store);
+    mac.refuse_pin.store(false, SeqCst);
+    let store = open(&dir.join("local"), mac);
+    assert!(store.finish_new_group(staged.credentials).unwrap());
+    assert_eq!(tabs(&store), before);
+    assert!(store.replica_pending().unwrap().edits > 0);
+}
+
+#[test]
+#[ignore]
+fn a_copy_that_can_match_the_group_cannot_start_a_new_one() {
+    let (a, mac, dir, group) = creator();
+    let mut keys = group.credential_bytes().unwrap();
+    let path = dir.join("copy.sqlite");
+    a.initial_sync_backup(path.display().to_string()).unwrap();
+    remove_and_switch(&a, &mac, &group, &[]);
+    advance(61_000);
+    let step = a.run_replica_sync(keys.clone(), mac.clone(), true, true).unwrap();
+    let SyncReplicaProgress::Rotated { credentials } = step.progress else { panic!("rotation was not installed") };
+    keys = credentials;
+    a.create_tab("w".into(), "https://later.test".into()).unwrap();
+    settle_copy(&a, &mac, &mut keys);
+    let current = restore_replica_group(keys.clone(), mac.clone()).unwrap();
+    collect_through_head(&mac, &current, || settle_copy(&a, &mac, &mut keys));
+    let copy = Arc::new(Mac::default());
+    *copy.pins.lock().unwrap() = mac.pins.lock().unwrap().clone();
+    let restored = open(&path, copy.clone());
+    let review = restored.review_replica_replacement(keys.clone(), copy.clone()).unwrap();
+    assert!(review.reset.is_some());
+    assert!(restored.store.is_phrase_copy(current.device.keys.candidate().unwrap().id, current.epoch_number()).unwrap());
+    let mut new = restored.replace_replica_writer(keys, review, copy.clone()).unwrap();
+    settle_copy(&restored, &copy, &mut new);
+    split_test::same_contents(&restored, &a);
+}
+
+#[test]
+fn first_group_reopens_the_approved_request_before_the_first_sync_review() {
+    let (store, _, dir) = populated_workspace(1);
+    let path = |name: &str| dir.join(name).display().to_string();
+    let deployment = SyncDeployment {
+        origin: "https://relay.test".into(), generation: vec![44; 16], operator: public_key(&OPERATOR).to_vec(),
+    };
+    let first = store.prepare_replica_genesis(deployment.origin.clone(), deployment.generation.clone(),
+        path("first"), "{}".into()).unwrap();
+    let request = &first.genesis.request;
+    let proof = encode(&array([request.value(), bytes(request.sign(&OPERATOR))]));
+    let staged = first.approve_new_group(deployment.clone(), proof.clone()).unwrap();
+    let approval = first.provision_approval();
+    drop(first);
+    let retry = store.prepare_creation(deployment.clone(), path("retry"), "{}".into(),
+        Some(staged.credentials.clone()), Some(staged.creation.clone())).unwrap();
+    assert_eq!(retry.provision_approval().command, approval.command);
+    assert_eq!(retry.provision_approval().number, approval.number);
+    let approved = retry.approve_new_group(deployment, proof).unwrap();
+    assert!(approved.credentials == staged.credentials && approved.creation == staged.creation);
+    assert!(!store.replica_active());
+}
+
+#[test]
+fn new_group_rechecks_large_items_before_resuming() {
+    let dir = test_folder::create();
+    let path = |name: &str| dir.join(name).display().to_string();
+    let mac = Arc::new(Mac::default());
+    let store = WorkspaceStore::open_replica_fixture(path("local"), mac.clone()).unwrap();
+    store.register_regular_profiles(vec!["Default".into()]).unwrap();
+    store.create_space("main".into(), "Home".into(), "home".into()).unwrap();
+    mac.pins.lock().unwrap().take();
+    let deployment = SyncDeployment {
+        origin: "https://relay.test".into(), generation: vec![44; 16], operator: public_key(&OPERATOR).to_vec(),
+    };
+    let g = store.prepare_new_group(deployment.clone(), None, path("before"), None, None).unwrap();
+    let proof = encode(&array([g.genesis.request.value(), bytes(g.genesis.request.sign(&OPERATOR))]));
+    let staged = g.approve_new_group(deployment.clone(), proof).unwrap();
+    let huge = format!("data:text/html,{}", "x".repeat(1_100_000));
+    let tab = store.create_tab("main".into(), huge).unwrap().selected_id.unwrap();
+    store.rename_tab("main".into(), tab.clone(), "Large report".into()).unwrap();
+    assert!(store.initial_sync_preflight().unwrap().contains("Large report"));
+    assert!(store.prepare_new_group(deployment.clone(), None, path("first"), None, None).is_err());
+    let retry = |name| store.prepare_new_group(deployment.clone(), None, path(name),
+        Some(staged.credentials.clone()), Some(staged.creation.clone()));
+    assert!(retry("blocked").is_err());
+    store.set_tab_url("main".into(), tab, "https://report.test".into()).unwrap();
+    assert!(retry("fixed").unwrap().provision_request() == g.provision_request());
+}
+
+#[test]
+fn new_group_correcting_the_origin_keeps_the_approved_genesis() {
+    let dir = test_folder::create();
+    let path = |name: &str| dir.join(name).display().to_string();
+    let mac = Arc::new(Mac::default());
+    let store = WorkspaceStore::open_replica_fixture(path("local"), mac.clone()).unwrap();
+    mac.pins.lock().unwrap().take();
+    let mut deployment = SyncDeployment {
+        origin: "https://typo.test".into(), generation: vec![44; 16], operator: public_key(&OPERATOR).to_vec(),
+    };
+    let g = store.prepare_new_group(deployment.clone(), None, path("before"), None, None).unwrap();
+    let sign = |g: &SyncGenesisAction| encode(&array([g.genesis.request.value(), bytes(g.genesis.request.sign(&OPERATOR))]));
+    let staged = g.approve_new_group(deployment.clone(), sign(&g)).unwrap();
+    deployment.origin = "https://relay.test".into();
+    let corrected = store.prepare_new_group(deployment.clone(), None, path("corrected"),
+        Some(staged.credentials.clone()), Some(staged.creation)).unwrap();
+    assert_eq!(corrected.genesis.request.origin, deployment.origin);
+    assert_eq!(corrected.genesis.request.group, g.genesis.request.group);
+    assert!(corrected.genesis.roster == g.genesis.roster);
+    assert!(corrected.approve_new_group(deployment.clone(), sign(&g)).is_err());
+    let approved = corrected.approve_new_group(deployment.clone(), sign(&corrected)).unwrap();
+    let resumed = store.prepare_new_group(deployment, None, path("resumed"),
+        Some(staged.credentials), Some(approved.creation)).unwrap();
+    assert!(resumed.provision_request() == corrected.provision_request());
+}
+
+#[test]
+fn new_group_after_a_relaunch_requires_the_old_groups_signed_retirement() {
+    check_retirement(2, true);
+}
+
+#[test]
+fn a_restored_copy_can_start_a_new_group_after_retirement_without_a_phrase_change() {
+    check_retirement(1, true);
+}
+
+#[test]
+fn an_existing_member_can_rejoin_after_signed_retirement() {
+    check_retirement(1, false);
+}
+
+#[test]
+#[ignore]
+fn new_group_pairs_an_existing_member_with_unsent_edits() {
+    use ararat_core::sync::membership::{OperatorAction, OperatorStatement};
+    let (a, first, dir, old) = creator();
+    let path = |name: &str| dir.join(name).display().to_string();
+    let (b, other) = second(&dir, "b");
+    let peer = admit(&a, &first, &old, &b, &other, path("before-b"));
+    install(&peer, &other).unwrap();
+    let old_keys = peer.1.credential_bytes().unwrap();
+    let notice = OperatorStatement {
+        kind: OperatorAction::Retire, origin: loopback().into(),
+        generation: GENERATION, group: old.epoch.group(), roster: None,
+    };
+    let verify = |store: &WorkspaceStore, mac: &Arc<Mac>, credentials| {
+        let body = array([notice.value(), bytes(notice.sign(&OPERATOR))]);
+        *mac.reply.lock().unwrap() = Some(Box::new(move |_| (200, body.clone())));
+        store.verify_group_retirement(credentials, mac.clone()).unwrap();
+        mac.reply.lock().unwrap().take();
+        assert!(store.replica_retired().unwrap());
+    };
+    let keys = old.credential_bytes().unwrap();
+    verify(&a, &first, keys.clone());
+    let mut deployment = old.deployment();
+    deployment.generation = vec![44; 16];
+    NEW_GENERATION.store(true, SeqCst);
+    advance(61_000);
+    let g = a.prepare_new_group(deployment.clone(), Some(keys.clone()), path("before-a"), None, None).unwrap();
+    let request = &g.genesis.request;
+    let proof = encode(&array([request.value(), bytes(request.sign(&OPERATOR))]));
+    let mut next = g.approve_new_group(deployment.clone(), proof.clone()).unwrap().credentials;
+    g.start_new_group(a.clone(), Some(keys), deployment, proof, first.clone()).unwrap();
+    assert!(!a.replica_retired().unwrap());
+    settle_copy(&a, &first, &mut next);
+    let new = restore_replica_group(next.clone(), first.clone()).unwrap();
+    b.create_tab("w".into(), "https://unsent.test/".into()).unwrap();
+    let prior = other.pins.lock().unwrap().clone();
+    verify(&b, &other, old_keys);
+    let joined = admit(&a, &first, &new, &b, &other, path("rejoin"));
+    assert!(*other.pins.lock().unwrap() == prior);
+    assert!(std::path::Path::new(&joined.2).exists());
+    install(&joined, &other).unwrap();
+    assert!(!b.replica_retired().unwrap());
+    settle_copy(&b, &other, &mut joined.1.credential_bytes().unwrap());
+    settle_copy(&a, &first, &mut next);
+    split_test::same_contents(&a, &b);
+    assert!(a.store.replica_local().unwrap().items.values().any(|item| matches!(
+        &item.kind, ararat_core::model::ItemKind::Tab { url, .. } if url == "https://unsent.test/"
+    )));
+    NEW_GENERATION.store(false, SeqCst);
+}
+
+fn check_retired(store: &WorkspaceStore, mac: &Arc<Mac>, group: [u8; 16], keys: Vec<u8>) -> Result<(), CoreError> {
+    use ararat_core::sync::membership::{OperatorAction, OperatorStatement};
+    let notice = OperatorStatement {
+        kind: OperatorAction::Retire, origin: loopback().into(), generation: GENERATION, group, roster: None,
+    };
+    let body = array([notice.value(), bytes(notice.sign(&OPERATOR))]);
+    *mac.reply.lock().unwrap() = Some(Box::new(move |_| (200, body.clone())));
+    let checked = store.verify_group_retirement(keys, mac.clone());
+    mac.reply.lock().unwrap().take();
+    checked
+}
+
+#[test]
+#[ignore]
+fn new_group_pairing_resumes_after_a_relaunch_forgets_the_retirement() { rejoin_after_relaunch(false, false); }
+
+#[test]
+#[ignore]
+fn new_group_recovery_resumes_after_a_relaunch_forgets_the_retirement() { rejoin_after_relaunch(true, false); }
+
+#[test]
+#[ignore]
+fn new_group_pairing_of_a_restored_copy_resumes_after_a_relaunch() { rejoin_after_relaunch(false, true); }
+
+#[test]
+#[ignore]
+fn new_group_recovery_of_a_restored_copy_resumes_after_a_relaunch() { rejoin_after_relaunch(true, true); }
+
+fn rejoin_after_relaunch(phrase: bool, restored: bool) {
+    let (a, first, dir, old) = creator();
+    let path = |name: &str| dir.join(name).display().to_string();
+    let (b, other) = second(&dir, "b");
+    let peer = admit(&a, &first, &old, &b, &other, path("before-b"));
+    install(&peer, &other).unwrap();
+    let mut old_keys = peer.1.credential_bytes().unwrap();
+    drop(peer);
+    settle_copy(&b, &other, &mut old_keys);
+    let file = dir.join(if restored { "copy.sqlite" } else { "b.sqlite" });
+    let b = if restored {
+        b.initial_sync_backup(file.display().to_string()).unwrap();
+        b.create_tab("w".into(), "https://after-backup.test/".into()).unwrap();
+        settle_copy(&b, &other, &mut old_keys);
+        drop(b);
+        open(&file, other.clone())
+    } else { b };
+    let kept = archived(&b, "https://archived.test/");
+    b.create_tab("w".into(), "https://unsent.test/".into()).unwrap();
+
+    let group = old.epoch.group();
+    let keys = old.credential_bytes().unwrap();
+    check_retired(&a, &first, group, keys.clone()).unwrap();
+    let mut deployment = old.deployment();
+    deployment.generation = vec![44; 16];
+    NEW_GENERATION.store(true, SeqCst);
+    advance(61_000);
+    let g = a.prepare_new_group(deployment.clone(), Some(keys.clone()), path("before-a"), None, None).unwrap();
+    let request = &g.genesis.request;
+    let proof = encode(&array([request.value(), bytes(request.sign(&OPERATOR))]));
+    let mut next = g.approve_new_group(deployment.clone(), proof.clone()).unwrap().credentials;
+    g.start_new_group(a.clone(), Some(keys), deployment, proof, first.clone()).unwrap();
+    settle_copy(&a, &first, &mut next);
+    let new = restore_replica_group(next.clone(), first.clone()).unwrap();
+
+    check_retired(&b, &other, group, old_keys.clone()).unwrap();
+    let prior = other.pins.lock().unwrap().clone();
+    let joining = if phrase {
+        advance(61_000);
+        stage_recovery(&b, &other, &new, path("rejoin"), vec![]).unwrap();
+        None
+    } else {
+        Some(admit(&a, &first, &new, &b, &other, path("rejoin")).1.credential_bytes().unwrap())
+    };
+    drop(b);
+    let b = open(&file, other.clone());
+    assert!(!b.replica_retired().unwrap_or(false));
+    if let Some(keys) = &joining {
+        assert!(b.restore_replica_join(keys.clone(), other.clone()).is_err());
+    } else {
+        assert!(b.advance_replica_recovery(None, other.clone()).is_err());
+        assert!(b.cancel_replica_recovery(other.clone()).is_err());
+        assert!(other.recovery_read().unwrap().is_some());
+    }
+    assert!(*other.pins.lock().unwrap() == prior);
+    assert!(b.store.replica_local().unwrap().is_archived(&kept));
+
+    check_retired(&b, &other, group, old_keys.clone()).unwrap();
+    let mut joined = if let Some(keys) = joining {
+        let action = b.restore_replica_join(keys, other.clone()).unwrap();
+        other.interrupt_pin.store(true, SeqCst);
+        assert!(install(&(b.clone(), action.clone(), path("rejoin")), &other).is_err());
+        action.credential_bytes().unwrap()
+    } else { finish_phrase_install(&b, &other) };
+    drop(b);
+    let b = open(&file, other.clone());
+    assert!(!b.replica_retired().unwrap());
+    assert!(check_retired(&b, &other, group, old_keys).is_err());
+    assert!(!b.replica_retired().unwrap());
+    for _ in 0..2 {
+        settle_copy(&b, &other, &mut joined);
+        settle_copy(&a, &first, &mut next);
+    }
+    split_test::same_contents(&a, &b);
+    let shared = a.store.replica_local().unwrap();
+    assert!(shared.is_archived(&kept));
+    assert!(shared.items.values().any(|item| matches!(
+        &item.kind, ararat_core::model::ItemKind::Tab { url, .. } if url == "https://unsent.test/"
+    )));
+    NEW_GENERATION.store(false, SeqCst);
+}
+
+fn check_retirement(epoch: u64, restored: bool) {
+    use ararat_core::sync::membership::{OperatorAction, OperatorStatement};
+    let dir = test_folder::create();
+    let mac = Arc::new(Mac::default());
+    let store = WorkspaceStore::open_replica_fixture(dir.join("copy").display().to_string(), mac.clone()).unwrap();
+    if restored { mac.pins.lock().unwrap().take(); }
+    let mut keys: serde_json::Value = serde_json::from_slice(&fixture_credentials()).unwrap();
+    keys["epoch"] = epoch.into();
+    let keys = serde_json::to_vec(&keys).unwrap();
+    let mut notice = OperatorStatement {
+        kind: OperatorAction::Retire, origin: "https://relay.test".into(),
+        generation: GENERATION, group: [42; 16], roster: None,
+    };
+    let check = |notice: &OperatorStatement, signer| {
+        let body = array([notice.value(), bytes(notice.sign(&signer))]);
+        *mac.reply.lock().unwrap() = Some(Box::new(move |q| {
+            assert!(q.url.contains("/v1/retired/"));
+            (200, body.clone())
+        }));
+        store.verify_group_retirement(keys.clone(), mac.clone()).is_ok()
+    };
+    *mac.before.lock().unwrap() = Some(Box::new(|_, _| true));
+    assert!(store.verify_group_retirement(keys.clone(), mac.clone()).is_err());
+    mac.before.lock().unwrap().take();
+    *mac.reply.lock().unwrap() = Some(Box::new(|_| (404, Value::Null)));
+    assert!(store.verify_group_retirement(keys.clone(), mac.clone()).is_err());
+    assert!(!check(&notice, [46; 32]));
+    notice.group = [41; 16];
+    assert!(!check(&notice, [45; 32]));
+    notice.group = [42; 16];
+    notice.origin = "https://other.test".into();
+    assert!(!check(&notice, [45; 32]));
+    notice.origin = "https://relay.test".into();
+    notice.generation = [44; 16];
+    assert!(!check(&notice, [45; 32]));
+    let deployment = SyncDeployment {
+        origin: notice.origin.clone(), generation: vec![44; 16], operator: public_key(&[45; 32]).to_vec(),
+    };
+    let prepare = || store.prepare_new_group(deployment.clone(), Some(keys.clone()), dir.join("new").display().to_string(), None, None);
+    assert!(!store.replica_retired().unwrap_or(false));
+    if epoch == 1 { assert!(prepare().is_err()); }
+    notice.generation = GENERATION;
+    assert!(check(&notice, [45; 32]));
+    assert!(store.replica_retired().unwrap());
+    prepare().unwrap();
+    notice.generation = [44; 16];
+    assert!(!check(&notice, [45; 32]));
+    drop(store);
+    let reopened = open(&dir.join("copy"), mac.clone());
+    assert!(!reopened.replica_retired().unwrap_or(false));
+}
+
+#[test]
+fn new_group_sends_the_same_request_after_the_origin_is_mistyped_and_restored() {
+    let dir = test_folder::create();
+    let path = |name: &str| dir.join(name).display().to_string();
+    let mac = Arc::new(Mac::default());
+    let store = WorkspaceStore::open_replica_fixture(path("local"), mac.clone()).unwrap();
+    mac.pins.lock().unwrap().take();
+    let deployment = |origin: &str| SyncDeployment {
+        origin: origin.into(), generation: vec![44; 16], operator: public_key(&OPERATOR).to_vec(),
+    };
+    let (right, typo) = (deployment("https://relay.test"), deployment("https://typo.test"));
+    let sign = |g: &SyncGenesisAction| encode(&array([g.genesis.request.value(), bytes(g.genesis.request.sign(&OPERATOR))]));
+    let first = store.prepare_new_group(right.clone(), None, path("first"), None, None).unwrap();
+    let sent = first.approve_new_group(right.clone(), sign(&first)).unwrap();
+    let wrong = store.prepare_new_group(typo.clone(), None, path("wrong"),
+        Some(sent.credentials.clone()), Some(sent.creation.clone())).unwrap();
+    let mistyped = wrong.approve_new_group(typo, sign(&wrong)).unwrap();
+    for credentials in [&sent.credentials, &mistyped.credentials] {
+        let again = store.prepare_new_group(right.clone(), None, path("again"),
+            Some(credentials.clone()), Some(mistyped.creation.clone())).unwrap();
+        let retried = again.approve_new_group(right.clone(), sign(&first)).unwrap();
+        assert!(retried.creation == sent.creation && retried.credentials == sent.credentials);
+        std::fs::remove_file(path("again")).unwrap();
     }
 }

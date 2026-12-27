@@ -1,6 +1,42 @@
 import AppKit
+import AraratEngineAPI
 import AraratKit
 import AraratUI
+
+extension Runtime {
+    func emptyProfileQuitTick() {
+        guard let host, hasUsableHost, host.window().isVisible, host.profileDirectory() == "Default",
+              let seed = sliceRows.first, host.activeItemId() == seed.id, host.hasActiveTab() else { return }
+        if quitPhase == 1 {
+            do {
+                let child = try openRegularWindow(space: snapshot.shownSpaceId)
+                child.host?.window().makeKeyAndOrderFront(nil)
+                child.adapter?.openCommandURL("about:blank?second", expectedSpace: snapshot.shownSpaceId, profile: "Default")
+                quitPhase = 2
+            } catch { fail("Cannot open second window: \(error)") }
+            return
+        }
+        guard children.count == 1, let child = children.first, child.hasUsableHost,
+              let front = child.host, front.window().isVisible else { return }
+        if quitPhase == 2 {
+            guard let item = child.snapshot.selectedId, front.activeItemId() == item,
+                  let tab = (front.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == item }),
+                  tab.url == "about:blank?second", !tab.isLoading else { return }
+            quitPhase = 7
+            child.switchWorkspaceSpace("work")
+            return
+        }
+        guard quitPhase == 7 || (quitPhase == 8 && screenQuitCancelled),
+              NSApp.modalWindow == nil, child.snapshot.shownSpaceId == "work", child.snapshot.selectedId == nil,
+              front.profileDirectory() == "Profile 1", front.hasBrowser(), front.activeItemId() == nil,
+              !front.hasActiveTab(), CheckWindowWait.keyWindowReady(NSApp.isActive && front.window().isKeyWindow, retry: {
+                  front.window().makeKeyAndOrderFront(nil)
+              }) else { return }
+        if quitPhase == 7 { quitBefore = captureCheckRows() }
+        quitPhase = quitPhase == 7 ? 8 : 4
+        keyboardSend(front, command: "quit", key: "q", code: 12, flags: .command, screen: true)
+    }
+}
 
 enum ScreenQuitPath: String {
     case chromium, menu

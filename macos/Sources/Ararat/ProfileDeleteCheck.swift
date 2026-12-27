@@ -93,6 +93,14 @@ final class ProfileDeleteCheck {
                 try await verifyDeletion()
                 try await wait("survivor profile shown after restart") { host.profileDirectory() == survivor }
                 try record("relaunch_profile", true)
+                if source == .removed {
+                    let next = "Profile 3"
+                    try edit { try $0.registerRegularProfiles(directories: [next]) }
+                    let name = try require(snapshot.profiles.first { $0.directory == next }?.name, "next profile name")
+                    try await confirm(next)
+                    try await outcome(.deleted(next, name))
+                    try record("next_profile_deleted", deletion.pending == nil && snapshot.profiles.map(\.directory) == [survivor])
+                }
                 if source == .live { try await verifySurvivor() }
                 try record("restarted", true)
             } else {

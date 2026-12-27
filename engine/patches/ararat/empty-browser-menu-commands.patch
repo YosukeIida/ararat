@@ -11,13 +11,14 @@
  #endif
  
  #if BUILDFLAG(IS_WIN)
-@@ -671,7 +675,34 @@
+@@ -671,7 +675,35 @@
    // crashes, e.g. from Windows sending WM_COMMANDs at random times during
    // window construction.  This probably could use closer examination someday.
    if (browser_->tab_strip_model()->active_index() == TabStripModel::kNoTab) {
 +#if BUILDFLAG(IS_MAC)
 +    switch (id) {
 +      case IDC_CLEAR_BROWSING_DATA:
++      case IDC_EXIT:
 +      case IDC_MANAGE_EXTENSIONS:
 +      case IDC_NAME_WINDOW:
 +      case IDC_NEW_INCOGNITO_WINDOW:

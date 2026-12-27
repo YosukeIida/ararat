@@ -507,6 +507,38 @@ impl Genesis {
         )
     }
 
+    pub fn resume_creation(
+        body: &[u8], operator: &Device, keys: DeviceKeys, secrets: EpochSecrets, target_origin: String,
+    ) -> Result<Self> {
+        let value = decode(body, LOG_LIMIT)?;
+        let [roster, proof, manifest, chunk, capsule] = tuple(&value)?;
+        let [origin, generation, group, hash, signature] = tuple(proof)?;
+        let mut request = OperatorStatement {
+            kind: OperatorAction::Provision,
+            origin: string(origin)?.to_owned(),
+            generation: fixed(generation)?,
+            group: fixed(group)?,
+            roster: Some(fixed(hash)?),
+        };
+        request.verify(operator, &fixed(signature)?)?;
+        super::transport::validate_origin(&target_origin)?;
+        request.origin = target_origin;
+        let roster = binary(roster)?.to_vec();
+        if request.roster != Some(digest(&roster)) {
+            return Err(invalid("The approved group changed."));
+        }
+        let snapshot = Snapshot {
+            manifest: binary(manifest)?.to_vec(),
+            chunks: vec![binary(chunk)?.to_vec()],
+        };
+        let genesis = Self { request, roster, snapshot, capsule: binary(capsule)?.to_vec(), keys, secrets };
+        let epoch = genesis.epoch()?;
+        if !epoch.can_mark_initial_ready(genesis.keys.candidate()?.id) {
+            return Err(invalid("The creator changed."));
+        }
+        Ok(genesis)
+    }
+
     pub fn create_body(&self, operator: &Device, signature: &[u8; 64]) -> Result<Vec<u8>> {
         self.request.verify(operator, signature)?;
         let [chunk] = self.snapshot.chunks.as_slice() else {

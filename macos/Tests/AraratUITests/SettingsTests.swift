@@ -532,10 +532,11 @@ func profilesSettingsKeepsDuplicateLabelsAndSearchEnginesSeparate() async throws
         adapter.open(path: directory.appendingPathComponent("workspace.sqlite").path, json: { sidebar },
                      windowsJSON: { nil }, keyBindingsJSON: { nil }, linkRoutingJSON: { nil }, completion: $0)
     }
-    let imported = try await settingsValue {
+    let result = try await settingsValue {
         adapter.importArc(files: ArcImportFiles(data: OnboardingData(sidebar: sidebar, windows: "",
-            keyBindings: "", routing: "", spaces: [], localState: names)), completion: $0)
+            keyBindings: "", routing: "", spaces: [], localState: names)), mode: .local, completion: $0)
     }
+    let imported = try #require(result)
     var published = initial
     let model = SettingsModel(snapshot: imported.snapshot, adapter: adapter, publish: { published = $0 },
                               resetWidth: {}, keyBindings: KeyBindingsModel(adapter: adapter),

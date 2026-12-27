@@ -417,6 +417,8 @@ impl Replica<'_> {
 
     pub fn retired(&self) -> bool {
         self.image.removed || self.replaced_by().is_some()
+            || self.runtime.and_then(|r| *r.retirement.lock().unwrap())
+                .is_some_and(|scope| self.image.retirement_scope() == Ok(scope))
     }
 
     pub fn confirm_removal(&mut self, roster: &Roster) -> Result<bool> {
@@ -1140,6 +1142,23 @@ impl Replica<'_> {
         }
         state.finish_verified(&State::default(), &changed)?;
         state.check_current(self.state(), &clocks)?;
+        let mut collected = BTreeMap::new();
+        if floor > self.image.revision()? {
+            let opaque = self.state().opaque_keys();
+            let current_opaque = state.opaque_keys();
+            let edited = self.image.pending_tab_changes(true)?;
+            for (key, entry) in self.state().winning() {
+                if key.schema == 1 && key.kind == "item"
+                    && !opaque.contains(key) && !current_opaque.contains(key)
+                    && !edited.contains(&key.id) && !state.winning().contains_key(key)
+                    && !candidate.map().items.contains_key(&keys.name("item", &key.id))
+                    && let Some(tab) = item_body(key, entry.operation.body.as_deref())?
+                    && matches!(tab.kind, records::ItemBodyKind::Tab { .. })
+                {
+                    collected.insert(key.id.clone(), Vec::new());
+                }
+            }
+        }
         if let Some((directory, _)) = downloaded {
             self.image.directory = directory;
         }
@@ -1155,6 +1174,7 @@ impl Replica<'_> {
             }
             None => None,
         };
+        self.image.removed_pages = (!collected.is_empty()).then_some(collected);
         self.image.state = state;
         self.image.map = candidate.map().clone();
         self.cache = candidate.cache;

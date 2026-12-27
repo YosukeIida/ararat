@@ -1325,7 +1325,7 @@ fn rejoin_checks_the_previous_group_and_device() -> Result<()> {
     let writer = Replica::open(&db, &pins)?;
     let old = &writer.image;
     assert!(!writer.retired());
-    assert!(creator::retired(&db, &pins).is_err());
+    assert!(creator::retired(&db, &pins, None).is_err());
     let scope = old.pin.manifest()?;
     let group = fixed::<16>(&tuple::<6>(&scope.scope)?[2])?;
     assert!(old.check_rejoin(group, scope.revision - 1, old.pin.hash(), [8;32]).is_err());
@@ -1911,6 +1911,127 @@ fn install_rejoin(
 }
 
 #[test]
+fn rejoin_purges_a_deleted_tab_before_collection() -> Result<()> {
+    rejoin_deleted_tab(false, false)
+}
+
+#[test]
+fn rejoin_purges_a_deleted_tab_after_collection() -> Result<()> {
+    rejoin_deleted_tab(true, false)
+}
+
+#[test]
+fn interrupted_rejoin_keeps_the_purge_after_collection() -> Result<()> {
+    rejoin_deleted_tab(true, true)
+}
+
+fn rejoin_deleted_tab(collected: bool, interrupt: bool) -> Result<()> {
+    let mut base = rejoin_workspace();
+    let gone = base.selected("w").unwrap().to_owned();
+    base.create_tab("w", "https://edited.test/").unwrap();
+    let edited = base.selected("w").unwrap().to_owned();
+    base.create_tab("w", "https://archived.test/").unwrap();
+    let archived = base.selected("w").unwrap().to_owned();
+    base.create_tab("w", "https://recreated.test/").unwrap();
+    let recreated = base.selected("w").unwrap().to_owned();
+    let mut state = State::default();
+    publish_rejoin(&mut state, &Workspace::default(), &base, 1, None)?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("a.sqlite");
+    let pins = std::sync::Arc::new(Pins::default());
+    crate::storage::Store::open(&path).unwrap().0.write_confirmed(base.to_ops())?;
+    let db = Connection::open(&path)?;
+    let (_, directory, pin) = initial();
+    Replica::install(&db, &*pins, pin, directory, Map::default(), state.clone())?;
+    let (store, mut local) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
+    store.write_confirmed(local.rename_tab(&edited, "Unsent").unwrap())?;
+    store.write_confirmed(local.create_tab("w", "https://local.test/").unwrap())?;
+    let excluded = local.selected("w").unwrap().to_owned();
+    let mut choices = crate::sync::initial::Choices::default();
+    choices.keep_local.insert(Key::v1("item", &excluded));
+    store.with_replica(|mac| {
+        mac.image.removed = true;
+        mac.save()
+    })?;
+    let mut shared = base.clone();
+    for id in [&gone, &edited, &archived, &recreated] {
+        shared.archive_item(id).unwrap();
+    }
+    shared.delete_archive_item(&gone).unwrap();
+    shared.delete_archive_item(&edited).unwrap();
+    shared.delete_archive_item(&recreated).unwrap();
+    publish_rejoin(&mut state, &base, &shared, 2, None)?;
+    state.replace_verified(vec![], "item", &recreated)?;
+    let before = shared.clone();
+    shared.items.insert(recreated.clone(), base.items[&recreated].clone());
+    publish_rejoin(&mut state, &before, &shared, 3, None)?;
+    if collected {
+        for id in [&gone, &edited] { state.replace_verified(vec![], "item", id)?; }
+    }
+    if interrupt {
+        db.execute_batch("CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
+            BEGIN SELECT RAISE(ABORT, 'interrupted'); END")?;
+    }
+    let result = install_rejoin(&store, dir.path(), Map::default(), state, choices);
+    if interrupt {
+        assert!(result.err().unwrap().0.contains("interrupted"));
+        db.execute_batch("DROP TRIGGER interrupt")?;
+    } else {
+        result?;
+    }
+    drop(store);
+    let view = Replica::open(&db, &*pins)?.local_workspace()?;
+    assert!(!view.items.contains_key(&gone));
+    assert!(view.items.values().any(|item| item.title.as_deref() == Some("Unsent")));
+    assert!(view.is_archived(&archived));
+    assert!(view.items.contains_key(&recreated));
+    let local_only = view.selected("w").unwrap();
+    assert_ne!(local_only, excluded);
+    assert!(super::super::store::local_keys(&db)?.contains(&Key::v1("item", local_only)));
+    assert_eq!(view.history_purges.len(), 1);
+    let (profile, id, cutoff) = view.history_purges.values().next().unwrap();
+    assert_eq!(profile, &crate::model::Profile::Default);
+    assert_eq!(id, &gone);
+    assert!(*cutoff > base.items[&gone].lifecycle_changed_at);
+    Ok(())
+}
+
+#[test]
+fn rejoin_keeps_the_history_of_a_deleted_tab_that_stays_on_this_mac() -> Result<()> {
+    for collected in [false, true] {
+        let base = rejoin_workspace();
+        let tab = base.selected("w").unwrap();
+        let mut state = State::default();
+        publish_rejoin(&mut state, &Workspace::default(), &base, 1, None)?;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("a.sqlite");
+        let pins = std::sync::Arc::new(Pins::default());
+        crate::storage::Store::open(&path).unwrap().0.write_confirmed(base.to_ops())?;
+        let (_, directory, pin) = initial();
+        Replica::install(&Connection::open(&path)?, &*pins, pin, directory, Map::default(), state.clone())?;
+        let (store, _) = crate::storage::Store::open_pinned(&path, None, pins).unwrap();
+        store.with_replica(|mac| {
+            mac.image.removed = true;
+            mac.save()
+        })?;
+        let mut shared = base.clone();
+        shared.archive_item(tab).unwrap();
+        shared.delete_archive_item(tab).unwrap();
+        publish_rejoin(&mut state, &base, &shared, 2, None)?;
+        if collected { state.replace_verified(vec![], "item", tab)?; }
+        let mut choices = crate::sync::initial::Choices::default();
+        choices.keep_local.insert(Key::v1("item", tab));
+        let preview = install_rejoin(&store, dir.path(), Map::default(), state, choices)?;
+        let view = store.replica_local()?;
+        let kept = preview.mapping.id(tab);
+        assert_ne!(kept, tab);
+        assert!(view.items.contains_key(&kept));
+        assert!(view.history_purges.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn rejoin_keeps_the_active_pane_when_its_neighbor_closes() -> Result<()> {
     rejoin_selection(true)
 }
@@ -1957,6 +2078,7 @@ fn rejoin_selection(split: bool) -> Result<()> {
     install_rejoin(&store, dir.path(), Map::default(), state, Default::default())?;
     let view = store.replica_local()?;
     assert_eq!(view.selected("w"), Some(active.as_str()));
+    assert!(view.history_purges.is_empty());
     assert_eq!(view.last_selected.get(&active), Some(&at));
     assert_eq!(view.windows["w"].shown_space.as_deref(), Some(if split { "extra" } else { "home" }));
     Ok(())
@@ -3095,4 +3217,62 @@ fn applying_a_tab_edit_reads_the_workspace_once() -> Result<()> {
     assert_eq!(crate::storage::WORKSPACE_LOADS.get(), 1);
     assert_eq!(mac.local_workspace()?.items[&id].kind, edited.items[&id].kind);
     Ok(())
+}
+
+#[test]
+fn new_group_includes_unsent_edits_after_keys_are_lost() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("a.sqlite");
+    let pins = std::sync::Arc::new(Pins::default());
+    let (store, mut local) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
+    let (mut head, directory, _) = initial();
+    head.scope = array([uint(2), bytes([2; 16]), bytes([3; 16]), uint(1), uint(1), bytes([9; 32])]);
+    let old = [4; 32];
+    head.signer = digest(&public_key(&old));
+    let pin = StatePin::from_trusted(&encode(&head.sign(&old)?), vec![(public_key(&old), [1; 16])], &directory, head.signer)?;
+    Replica::install(&Connection::open(&path)?, &*pins, pin, directory, Map::default(), State::default())?;
+    drop(store);
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
+    local.profile_bindings.insert("Default".into(), crate::model::ProfileId([8; 16]));
+    local.profile_names.insert("Default".into(), crate::model::ProfileName { name: "Personal".into(), user_renamed: true });
+    local.retired_profiles.insert(crate::model::ProfileId([5; 16]));
+    local.create_space("w", "Home", "home").unwrap();
+    local.create_tab("w", "https://unsent.test/").unwrap();
+    store.write_confirmed(local.to_ops())?;
+    let backup = dir.path().join("backup.sqlite");
+    let before = store.sync_backup(backup.clone())?;
+    assert!(store.check_new_group([43; 16], Some((head.signer, 1))).is_err());
+    assert!(store.check_new_group([43; 16], None).is_err());
+    *pins.0.lock().unwrap() = None;
+    assert_eq!(store.saved_group_id()?, [3; 16]);
+    assert!(store.check_new_group([2; 16], None).is_err());
+    let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    let make = || {
+        let (_, directory, pin) = initial();
+        Creator { pairing: None, pin, directory, map: Map::default(), state: State::default(), group: [42; 16], client: &client }
+    };
+    let creator = make();
+    let choices = Default::default();
+    let preview = creator.preview(&backup, &choices)?;
+    assert!(creator.install(&store, &backup, &choices, preview.approved_content).is_err());
+    let db = Connection::open(&path)?;
+    db.execute("INSERT INTO sync_profile_removals(message) VALUES('old group')", [])?;
+    db.execute_batch("CREATE TRIGGER interrupt BEFORE INSERT ON sync_replica BEGIN SELECT RAISE(ABORT, 'interrupted'); END;")?;
+    assert!(make().start_new_group(&store, &backup, None).is_err());
+    assert_eq!(store.missing_key_writer()?, Some(head.signer));
+    assert_eq!(store.profile_removals()?.len(), 1);
+    assert!(records::project(&before)? == records::project(&store.replica_local()?)?);
+    db.execute_batch("DROP TRIGGER interrupt")?;
+    make().start_new_group(&store, &backup, None)?;
+    assert_eq!(store.saved_group_id()?, [42; 16]);
+    assert!(store.profile_removals()?.is_empty());
+    assert!(records::project(&before)? == records::project(&store.replica_local()?)?);
+    store.with_replica(|r| {
+        assert_eq!(r.image.pin.stored.local, digest(&public_key(&A)));
+        assert!(r.image.notices.is_empty() && r.image.receipt.is_none() && r.image.handoff.is_none());
+        let queued: BTreeSet<_> = r.image.queue.iter().flat_map(|i| i.ops.iter().map(|op| op.key.clone())).collect();
+        assert!(queued.iter().any(|k| k.kind == "profile_deletion"));
+        assert!(queued.iter().any(|k| k.kind == "item"));
+        Ok(())
+    })
 }

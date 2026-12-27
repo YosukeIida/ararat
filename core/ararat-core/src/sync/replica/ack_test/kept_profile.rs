@@ -52,6 +52,45 @@ fn states(base: &Workspace, shared: &Workspace) -> Result<(State, State)> {
 }
 
 #[test]
+fn rejoining_keeps_work_first_when_its_space_gets_a_new_id() -> Result<()> {
+    let mut base = workspace();
+    base.delete_space("home").unwrap();
+    base.rename_space("extra", "Work").unwrap();
+    base.spaces[1].order = base.spaces[0].order.clone();
+    base.create_tab("w", "https://kept.test/").unwrap();
+    let tab = base.selected("w").unwrap();
+    let mut shared = base.clone();
+    shared.delete_space("extra").unwrap();
+    shared.delete_archive_item(tab).unwrap();
+    shared.profile_names.remove("Default");
+    shared.profile_bindings.remove("Default");
+    shared.retired_profiles.insert(ProfileId([4; 16]));
+    let (prior, mut remote) = states(&base, &shared)?;
+    remote.replace_verified(vec![], "item", tab)?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("share.sqlite");
+    let pins = std::sync::Arc::new(Pins::default());
+    crate::storage::Store::open(&path).unwrap().0.write_confirmed(base.to_ops())?;
+    let (_, directory, pin) = initial();
+    Replica::install(&Connection::open(&path)?, &*pins, pin, directory, Map::default(), prior)?;
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, pins).unwrap();
+    store.with_replica(|mac| {
+        mac.image.removed = true;
+        mac.save()
+    })?;
+    assert_eq!(store.replica_local()?.spaces[0].title, "Work");
+    let preview = install_rejoin(&store, dir.path(), Map::default(), remote, answer(7))?;
+    let joined = store.replica_local()?;
+    assert_eq!(joined.spaces.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Work", "Live"]);
+    let new = preview.mapping.id(tab);
+    assert_ne!(new, tab);
+    assert_eq!(joined.selected("w"), Some(new.as_str()));
+    assert!(joined.items.contains_key(&new));
+    assert!(joined.history_purges.is_empty());
+    Ok(())
+}
+
+#[test]
 fn archive_reuses_the_entire_split_and_keeps_distinct_space_roots() -> Result<()> {
     let mut base = workspace();
     let tab = base.selected("w").unwrap().to_owned();

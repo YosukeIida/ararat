@@ -1143,7 +1143,9 @@ impl Workspace {
         let latest = self.items.values()
             .filter(|item| matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded))
             .map(|item| item.lifecycle_changed_at)
-            .chain(self.history_purges.values().map(|(_, _, at)| *at))
+            .chain(self.history_purges.values()
+                .filter(|(_, id, _)| self.items.contains_key(id))
+                .map(|(_, _, at)| *at))
             .max().unwrap_or(0);
         next(previous).max(latest.saturating_add(1))
     }
@@ -1838,7 +1840,11 @@ impl Workspace {
         changes.iter().filter_map(|op| {
             let (item, changed_at) = match op {
                 Op::Put(Record::Item(item)) if item.lifecycle != Lifecycle::Unloaded => (item, item.lifecycle_changed_at),
-                Op::Delete(crate::model::Kind::Item, id) => (self.items.get(id)?, *deleted_at.get_or_insert_with(|| self.lifecycle_time())),
+                Op::Delete(crate::model::Kind::Item, id) => {
+                    let item = self.items.get(id)?;
+                    let now = *deleted_at.get_or_insert_with(|| self.lifecycle_time());
+                    (item, now.max(item.lifecycle_changed_at.saturating_add(1)))
+                }
                 _ => return None,
             };
             if !matches!(item.kind, ItemKind::Tab { .. }) { return None; }

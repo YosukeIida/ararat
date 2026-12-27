@@ -180,6 +180,8 @@ public final class OnboardingModel: NSObject, ObservableObject {
         case checkingImport
         case importUnavailable(String)
         case defaultBrowser
+        case receiving
+        case confirmImport(String)
         case progress
         case done
         case error(String, mayHaveImported: Bool)
@@ -220,7 +222,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
     public var canImport: Bool { canChooseImport && !importChoices.isEmpty }
     private var checkingExistingSpaces = false
     private var prepareDirectory: ((@escaping WorkspaceAdapter.Completion<PreparedArcImport>) -> Void)?
-    private var importIntoWorkspace: ((ArcImportFiles, @escaping WorkspaceAdapter.Completion<ImportResult>) -> Void)?
+    private var workspace: WorkspaceAdapter?
     private var workspaceChanged: ((ImportResult?) -> Void)?
     private var importBrowserData: ImportBrowserData?
     private var prepared: PreparedArcImport?
@@ -261,7 +263,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
         prepareDirectory = { completion in
             workspace.prepareArcImport(directory: arcDirectory, completion: completion)
         }
-        importIntoWorkspace = workspace.importArc
+        self.workspace = workspace
         self.workspaceChanged = workspaceChanged
         self.importBrowserData = importBrowserData
         checkingExistingSpaces = stage == .whatToImport
@@ -281,7 +283,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
         switch stage {
         case .whatToImport, .checkingImport, .importUnavailable: return 2
         case .defaultBrowser: return 3
-        case .progress: return 4
+        case .receiving, .confirmImport, .progress: return 4
         default: return nil
         }
     }
@@ -309,6 +311,11 @@ public final class OnboardingModel: NSObject, ObservableObject {
     }
 
     public func startFresh() { onFinish?() }
+
+    func importAnyway() {
+        guard case .confirmImport = stage else { return }
+        enterProgress(mode: .confirmed)
+    }
 
     public func restart() {
         prepared = nil
@@ -396,21 +403,41 @@ public final class OnboardingModel: NSObject, ObservableObject {
 
     // MARK: - The import (screen 5)
 
-    /// Screen 5's stage, then the one synchronous core call on the next run-loop turn, so the
-    /// progress screen is drawn first. Not a timer: `RunLoop.main.perform` is the same turn the
-    /// workspace writes use.
-    private func enterProgress() {
+    private func receiveBeforeImport() {
+        importCheckGeneration += 1
+        let generation = importCheckGeneration
+        stage = .receiving
+        let finish: @MainActor @Sendable (Bool) -> Void = { [weak self] current in
+            guard let self, self.stage == .receiving, self.importCheckGeneration == generation else { return }
+            if current { self.enterProgress(mode: .received) }
+            else { self.stage = .confirmImport("Sync couldn’t finish") }
+        }
+        guard let sync = workspace?.workspaceSync else { finish(false); return }
+        let deadline = ContinuousClock.now + .seconds(10)
+        sync.receiveBeforeImport(until: deadline, completion: finish)
+        Task {
+            try await Task.sleep(until: deadline, clock: .continuous)
+            finish(false)
+        }
+    }
+
+    private func enterProgress(mode: ArcImportMode = .local) {
+        if mode == .local, importChoices.contains(.workspace), prepared?.syncActive == true {
+            receiveBeforeImport()
+            return
+        }
         summary = nil
         lines = []
         report = nil
         importingBrowserData = !importChoices.contains(.workspace)
         stage = .progress
-        schedule { [weak self] in self?.performImport() }
+        schedule { [weak self] in self?.performImport(mode: mode) }
     }
 
     public var currentImportStep: String? {
         switch stage {
         case .checkingImport: return "Checking Arc files"
+        case .receiving: return "Receiving changes from your other Macs"
         case .progress:
             guard importingBrowserData else { return "Importing workspace" }
             return "Importing \(selectedBrowserDataNames)"
@@ -425,15 +452,18 @@ public final class OnboardingModel: NSObject, ObservableObject {
             .joined(separator: " and ")
     }
 
-    private func performImport() {
+    private func performImport(mode: ArcImportMode) {
         guard stage == .progress, let prepared else { return }
         let files = prepared.files
-        if let importIntoWorkspace {
+        if let workspace {
             if importChoices.contains(.workspace) {
-                importIntoWorkspace(files) { [weak self] result in
+                workspace.importArc(files: files, mode: mode) { [weak self] result in
                     guard let self else { return }
                     switch result {
-                    case .success(let result):
+                    case .success(nil):
+                        if mode == .local { self.receiveBeforeImport() }
+                        else { self.stage = .confirmImport("These Arc items are already here") }
+                    case .success(let result?):
                         let imported = self.acceptedWorkspace(result)
                         if let imported { self.workspaceChanged?(imported) }
                         self.finishShippingImport(imported, prepared: prepared)
@@ -453,10 +483,10 @@ public final class OnboardingModel: NSObject, ObservableObject {
         }
         do {
             let store = try WorkspaceStore.open(path: storePath)
-            let result = try store.importArcSidebar(windowId: "onboarding", json: files.sidebar,
-                                                    windowsJson: files.windows, keyBindingsJson: files.keyBindings,
-                                                    linkRoutingJson: files.routing, ownerProfile: nil,
-                                                    localStateJson: files.localState)
+            guard let result = try files.apply(to: store, windowID: "onboarding", mode: mode) else {
+                receiveBeforeImport()
+                return
+            }
             finishImport(acceptedWorkspace(result))
         } catch {
             stage = Self.errorStage(error)

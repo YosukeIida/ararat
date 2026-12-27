@@ -13,7 +13,7 @@ import AraratUI
 /// and text metrics the VM's screen scale does not change.
 @MainActor
 final class URLFieldCheckState {
-    static let names = ["fixture", "seed", "host", "ip_host_untruncated", "file", "data", "about_blank", "new_tab",
+    static let names = ["fixture", "seed", "host", "ip_host_untruncated", "file", "data", "about_blank", "new_tab", "new_tab_page", "customize_chrome",
                         "internal", "failed", "long_host", "long_host_narrow", "copy_states",
                         "copy_focus", "placeholder_buttons"]
     static let screens = ["capture_host", "capture_placeholder", "capture_internal", "capture_long_host",
@@ -29,6 +29,7 @@ final class URLFieldCheckState {
     var port: UInt16 = 0
     var fileURL = ""
     var longHost = ""
+    var newTabReady = false
     var phaseStart = 0
     var lastPhase = -1
 
@@ -182,6 +183,19 @@ extension Runtime {
                 wait("new tab page"); return
             }
             check.mark("new_tab")
+            navigate("chrome://new-tab-page/", next: 61)
+        case 61:
+            guard onSeed(), let page = tab(), check.newTabReady else {
+                host.checkNewTabPageReady { check.newTabReady = $0 }
+                wait("new tab page content"); return
+            }
+            check.mark("new_tab_page", !page.crashed && page.networkError == 0)
+            navigate("chrome://customize-chrome-side-panel.top-chrome/", next: 62)
+        case 62:
+            guard onSeed(), loaded("chrome://customize-chrome-side-panel.top-chrome/"), let page = tab() else {
+                wait("customize chrome page"); return
+            }
+            check.mark("customize_chrome", !page.crashed && page.networkError == 0)
             navigate("chrome://settings/", next: 7)
         case 7:
             guard onSeed(), loaded("chrome://settings"), sidebar.urlFieldShowsGear,

@@ -165,7 +165,7 @@ final class SyncSettingsModel: ObservableObject {
     var announceOperation: @MainActor (String) -> Void = SyncSettingsModel.announce
     @Published var choices = SyncSettingsChoices()
     @Published var oversized: [OversizedRecord] = []
-    @Published var provision: SyncProvision?
+    @Published var provision: (SyncProvision, SyncDeployment)?
     @Published var invite: WorkspaceSyncInvite?
     @Published var pairApproval: String?
     @Published var pairing = false
@@ -174,7 +174,7 @@ final class SyncSettingsModel: ObservableObject {
     @Published var rootMode: RootMode?
     fileprivate weak var windowAnchor: NSView?
 
-    enum RootMode: Hashable { case create, pairing, recovery, newPhrase }
+    enum RootMode: Hashable { case create, restart, pairing, recovery, newPhrase }
     enum PhraseReveal {
         case idle
         case authenticating(UUID, RecoveryPhraseAuthentication)
@@ -241,6 +241,7 @@ final class SyncSettingsModel: ObservableObject {
             case .sponsorApproval(let device), .joinApproval(let device): pairApproval = device
             case .pairingFinished: closePairing()
             case .phraseCreated:
+                if rootMode == .restart { rootMode = nil; provision = nil; replacement = nil; error = nil }
                 if windowAnchor?.window?.isVisible == true { revealPhrase() }
             }
         }
@@ -270,9 +271,36 @@ final class SyncSettingsModel: ObservableObject {
         }
     }
 
+    func beginCreation(_ mode: RootMode, deployment: SyncDeployment? = nil) {
+        provision = nil
+        rootMode = mode
+        choices = SyncSettingsChoices()
+        run({ try JSONDecoder().decode([OversizedRecord].self, from: Data($0.preflight().utf8)) }) {
+            self.oversized = $0
+            if $0.isEmpty, let deployment { self.createRequest(deployment) }
+        }
+    }
+
+    var canRequestApproval: Bool {
+        oversized.allSatisfy { rootMode == .create && $0.allowed && choices.keepLocal.contains($0.key) }
+    }
+
+    func createRequest(_ deployment: SyncDeployment) {
+        let restart = rootMode == .restart
+        let choices = self.choices
+        run({ sync in
+            if restart { return try sync.prepareNewGroup(deployment: deployment) }
+            return try sync.prepareCreate(deployment: deployment, choices: choices.json())
+        }) { self.provision = ($0, deployment) }
+    }
+
     private func failed(_ error: Error) {
         if error is WorkspaceSync.ReplacementRequired { return }
         let message = (error as? CoreError)?.storeMessage ?? error.localizedDescription
+        if rootMode == .restart && message == "Resolve preflight exclusions before creating a group." {
+            beginCreation(.restart)
+            return
+        }
         if (rootMode == .newPhrase && message != "Recovery phrase rejected") || message == "Finish the pending recovery first" { rootMode = nil }
         if message == "Finish the pending recovery first", status.error == WorkspaceSyncStatus.alreadyJoined { return }
         if status.operationMessage == WorkspaceSyncStatus.devicesChanged,
@@ -284,6 +312,9 @@ final class SyncSettingsModel: ObservableObject {
     func operationMessage(_ message: String) -> String {
         if rootMode == .create && message == "Relay returned HTTP 409" {
             return "This sync server already has a group. Pair with a Mac in that group, or ask the operator to set up a new generation."
+        }
+        if rootMode == .restart && (message == "Relay returned HTTP 409" || message == "Relay generation changed") {
+            return "Check the deployment generation. If it already has a group, the operator must set up a new generation."
         }
         return SyncSettingsPane.statusMessage(message, pairing: status.resumingPairing || pairing,
             groupChange: status.active || status.changingGroup || rootMode == .recovery || rootMode == .newPhrase || status.recoverySelection != nil, rotating: status.rotating)
@@ -660,6 +691,7 @@ struct SyncSettingsPane: View {
     @State private var confirmation: SyncResetReview?
     @State private var modal: Confirmation?
     @State private var confirmPairingExit = false
+    @State private var confirmNewGroup = false
     @State private var words = ""
     @State private var recoveryList: SyncDeviceList?
     @State private var lost: Set<Data> = []
@@ -759,6 +791,7 @@ struct SyncSettingsPane: View {
             }
             if model.status.damage != nil { operations }
             else if model.status.recovery == .unavailable || model.status.resumingPairing && !model.status.setupAvailable {}
+            else if model.rootMode == .restart && model.status.canStartNewGroup { setupCard }
             else if let preview = model.preview { previewCard(preview) }
             else if model.rootMode == .recovery || model.rootMode == .newPhrase { recoverySetup }
             else if model.status.recovery.blocksSync || model.status.rotating || model.status.rotation == .review || model.status.restoredWriter != nil { operations }
@@ -770,13 +803,6 @@ struct SyncSettingsPane: View {
             }
             else if model.status.active {
                 deviceCard
-                if let deployment = model.status.deployment {
-                    card("Deployment details", disableWhenBusy: false) {
-                        LabeledContent("Sync server origin", value: deployment.origin)
-                        LabeledContent("Deployment generation", value: WorkspaceSync.base64url(deployment.generation))
-                        LabeledContent("Operator public key", value: WorkspaceSync.base64url(deployment.operator))
-                    }.textSelection(.enabled)
-                }
             }
             else if (model.status.canSetUp || model.status.canRejoin) && !model.status.receiving {
                 if model.status.updateNotice {
@@ -787,6 +813,36 @@ struct SyncSettingsPane: View {
                     }
                 }
                 setupCard
+            }
+            if model.status.damage == nil && (model.status.deployment != nil || model.status.groupID != nil) {
+                card("Deployment details", disableWhenBusy: false) {
+                    if let deployment = model.status.deployment {
+                        LabeledContent("Sync server origin", value: deployment.origin)
+                        LabeledContent("Deployment generation", value: WorkspaceSync.base64url(deployment.generation))
+                        LabeledContent("Operator public key", value: WorkspaceSync.base64url(deployment.operator))
+                    }
+                    if let group = model.status.groupID {
+                        let id = WorkspaceSync.base64url(group)
+                        LabeledContent("Group ID", value: id)
+                            .background { SettingsMarker(id: "sync-group-id", text: id) }
+                    }
+                }.textSelection(.enabled)
+            }
+            if model.status.canStartNewGroup && model.rootMode == nil && !model.pairing && model.preview == nil {
+                Button("Start a New Sync Group…") { confirmNewGroup = true }
+                    .disabled(model.busy)
+                    .background { SettingsMarker(id: "sync-new-group", text: Self.newGroupConfirmation) }
+                    .alert("Start a new sync group?", isPresented: $confirmNewGroup) {
+                        Button("Continue", role: .destructive) {
+                            let saved = model.status.deployment ?? Self.defaultServer
+                            origin = saved.origin
+                            operatorKey = WorkspaceSync.base64url(saved.operator)
+                            generation = ""
+                            customServer = false
+                            model.beginCreation(.restart)
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: { Text(verbatim: Self.newGroupConfirmation) }
             }
             if model.pairing || model.status.resumingPairing { pairingCard }
         }
@@ -857,6 +913,8 @@ struct SyncSettingsPane: View {
         }
     }
 
+    nonisolated static let newGroupConfirmation = "If you have another Mac in the group or your recovery phrase, use that first. Try Review Replacement… or Match Sync Group… first if available. You can’t go back to the old group. Everything in this Mac’s workspace, including unsent edits, will start the new group. Pair each other Mac again."
+
     private var setupCard: some View {
         card("Set up sync", marker: "sync-setup") {
             if model.rootMode == nil {
@@ -864,15 +922,7 @@ struct SyncSettingsPane: View {
                     deploymentFields
                     let create = "Create a sync group"
                     Button(create) {
-                        withDeployment { deployment in
-                            model.provision = nil
-                            model.choices = SyncSettingsChoices()
-                            model.run({ try JSONDecoder().decode([OversizedRecord].self, from: Data($0.preflight().utf8)) }) {
-                                model.rootMode = .create
-                                model.oversized = $0
-                                if $0.isEmpty { createRequest(deployment) }
-                            }
-                        }
+                        withDeployment { model.beginCreation(.create, deployment: $0) }
                     }
                     .background { SettingsMarker(id: "sync-create", text: create) }
                     .id("sync-create")
@@ -896,7 +946,7 @@ struct SyncSettingsPane: View {
                         ? "Waiting for your other Mac to finish pairing." : "Click Approve Pairing to continue."
                     Text(waiting).background { SettingsMarker(id: "sync-setup-waiting", text: waiting) }
                 } else {
-                    if mode == .create { createControls }
+                    if mode == .create || mode == .restart { createControls }
                     if mode == .pairing { joinControls }
                     Button("Back") {
                         pairingCode = ""
@@ -935,13 +985,6 @@ struct SyncSettingsPane: View {
         .disabled(invitation == nil || Self.pastedCode(pairingCode).utf8.count != 8)
     }
 
-    private func createRequest(_ deployment: SyncDeployment) {
-        let choices = model.choices
-        model.run({ try $0.prepareCreate(deployment: deployment, choices: choices.json()) }) {
-            model.provision = $0
-        }
-    }
-
     private func copy(_ value: String) {
         NSPasteboard.general.clearContents()
         if !NSPasteboard.general.setString(value, forType: .string) {
@@ -952,14 +995,23 @@ struct SyncSettingsPane: View {
     }
 
     @ViewBuilder private var createControls: some View {
+        let restart = model.rootMode == .restart
+        if restart && model.provision == nil {
+            Text("Enter the new deployment generation from your sync server operator.")
+            deploymentFields
+        }
         ForEach(model.oversized, id: \.key) { record in
-            if model.choices.keepLocal.contains(record.key) {
+            if model.rootMode == .restart {
+                OversizedNotice(record: record, keep: nil)
+            } else if model.choices.keepLocal.contains(record.key) {
                 Button("Include \(record.name) Again") { model.choices.keepLocal.remove(record.key) }
             } else {
                 OversizedNotice(record: record) { model.choices.exclude(record) }
             }
         }
-        if let provision = model.provision {
+        if let (provision, server) = model.provision {
+            serverLine(server)
+            if restart { Text("Pasting the signed proof starts the new group with this Mac’s workspace.") }
             Text("Run this command on the operator’s Mac. Check that the numbers match before typing y.")
             HStack {
                 ScrollView(.horizontal) {
@@ -975,15 +1027,20 @@ struct SyncSettingsPane: View {
                     model.error = "Copy the proof from sync-operator and paste it again."
                     return
                 }
-                let choices = model.choices
-                model.run({ try $0.importProof(proof, choices: choices.json()) }) { model.preview = $0 }
+                if restart {
+                    model.run { try $0.startNewGroup(proof: proof) }
+                } else {
+                    let choices = model.choices
+                    model.run({ try $0.importProof(proof, choices: choices.json()) }) { model.preview = $0 }
+                }
             }
         } else {
             if !model.oversized.isEmpty {
+                if restart { Button("Check Again") { model.beginCreation(.restart) } }
                 Button("Review Later") { model.rootMode = nil }
             }
-            Button("Create a sync group") { withDeployment(createRequest) }
-                .disabled(model.oversized.contains { !$0.allowed || !model.choices.keepLocal.contains($0.key) })
+            Button(restart ? "Request Approval" : "Create a sync group") { withDeployment(model.createRequest) }
+                .disabled(!model.canRequestApproval || restart && generation.isEmpty)
         }
     }
 
@@ -1103,7 +1160,7 @@ struct SyncSettingsPane: View {
     }
 
     private func withDeployment(_ action: (SyncDeployment) -> Void) {
-        guard customServer else { return action(setupServer) }
+        guard customServer || model.rootMode == .restart else { return action(setupServer) }
         guard let generation = WorkspaceSync.decodeBase64url(generation, count: 16),
               let key = WorkspaceSync.decodeBase64url(operatorKey, count: 32) else {
             model.error = "Enter a 22-character generation and a 43-character operator public key in unpadded base64url."
@@ -1112,12 +1169,19 @@ struct SyncSettingsPane: View {
         action(SyncDeployment(origin: origin, generation: generation, operator: key))
     }
 
+    private func deploymentField(_ title: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.callout).background { SettingsMarker(id: "sync-field-\(title)", text: title) }
+            TextField(title, text: text).labelsHidden()
+        }
+    }
+
     @ViewBuilder private var deploymentFields: some View {
-        if customServer {
-            TextField("Sync server origin", text: $origin)
-            TextField("Deployment generation", text: $generation)
-            TextField("Operator public key", text: $operatorKey)
-            Button("Use original server") { customServer = false }
+        if customServer || model.rootMode == .restart {
+            deploymentField("Sync server origin", text: $origin)
+            deploymentField("Deployment generation", text: $generation)
+            deploymentField("Operator public key", text: $operatorKey)
+            if model.rootMode != .restart { Button("Use original server") { customServer = false } }
         } else {
             if setupServer == Self.defaultServer {
                 Text("The Ararat sync server is private. Its operator must approve new groups.")
@@ -1383,6 +1447,9 @@ struct SyncSettingsPane: View {
     }
 
     nonisolated static func statusMessage(_ error: String, pairing: Bool = false, groupChange: Bool = false, rotating: Bool = false) -> String {
+        if error == "The relay already hosts a different genesis." {
+            return "This sync server already has a group for this generation. Its operator must set up a new deployment generation."
+        }
         if error == "Pairing failed." { return "Pairing failed. Create a new invitation and try again." }
         if error == "Sync group is full" { return fullInvitation }
         if error == "Recovery needs a free slot or an explicit removal" { return fullRecovery }

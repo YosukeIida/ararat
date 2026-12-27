@@ -1180,6 +1180,7 @@ fn year_of_created_and_adopted_tabs() {
                         ws.items.remove(&old);
                         ws.last_selected.remove(&old);
                     }
+                    ws.history_purges.clear();
                     last = next;
                 }
             }

@@ -279,7 +279,8 @@ fn pending_activity(db: &Connection, now: &Sample) -> Result<BTreeMap<String, (u
 impl crate::storage::Store {
     fn uses_mac_clock(&self, pins: std::sync::Arc<dyn PinStorage>) -> Result<bool> {
         if self.relay_unknown.load(std::sync::atomic::Ordering::Acquire) { return Ok(true); }
-        self.sync_transaction(move |tx| Ok(creator::retired(tx, pins.as_ref()).is_ok_and(|image| image.is_some())))
+        let retirement = self.retirement();
+        self.sync_transaction(move |tx| Ok(creator::retired(tx, pins.as_ref(), retirement).is_ok_and(|image| image.is_some())))
     }
 
     pub fn read_archive_clock(&self, transport: &dyn crate::sync::transport::Transport, origin: Option<&str>) -> Result<()> {

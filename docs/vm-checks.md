@@ -626,6 +626,14 @@ It resizes the window with Peek open, verifies that the veil consumes
 a click outside the preview, and checks the floating sidebar, command bar,
 and Find above Peek. C1 also checks that the veil covers both panes of a split.
 
+`peek_accessibility`, `peek_accessibility_dismissed` and `fullscreen_peek_accessibility`
+read the window through `AXUIElement`, as VoiceOver does. With Peek open, its page is the
+only page in the tree. Direct calls to `accessibilityChildren()` cannot replace
+this read: `isAccessibilityHidden()` called inside an `accessibilityChildren()`
+override makes AppKit answer another process with `kAXErrorAttributeUnsupported`,
+while direct calls still return every child. C2 leaves the workspace page out
+of the tree even without Peek, so the dismissed check compares pages on C1 only.
+
 In fullscreen, C1 checks that the selected pane's ring sits above the page
 and below Peek. The ring passes clicks through, so a hit test alone misses
 a line across the address and page text. After Escape, the ring must still
@@ -1072,9 +1080,9 @@ download request. It enters the search in the command bar, delivers the
 external URL through Launch Services, and waits for the Arc import report
 after clicking Not Now.
 
-Four more launches stop with SIGKILL after the intent is saved, after
+Five more launches stop with SIGKILL after the intent is saved, after
 Chromium windows and history writes have drained, after Chromium
-unregisters the target (before its directory is gone when possible), and after the workspace commits deletion. The runner
+unregisters the target (before its directory is gone when possible), right after the directory is removed but before Local State records it, and after the workspace commits deletion. The runner
 requires the expected checkpoint and signal status before relaunching
 the same fixture. It checks the resulting workspace, `archive_preserved`,
 Chromium registry, and directory cleanup after every relaunch.
@@ -1638,6 +1646,16 @@ recorder and synthetic key-down events. The browser receives one old ⌘Q before
 the first attempt. The check does not count renderer deliveries or send key-up
 events. Physical input, Cmd+Q after a failed or cancelled
 Sparkle install, logout and restart still need manual checks.
+
+### Quit from an empty Space in another profile
+
+Run the command above with `flag=--ararat-quit-confirm-check=empty-profile`.
+The check opens two windows with tabs in Default, then switches the front
+window to Work in Profile 1. It waits for that profile's Browser to exist
+with no active tab. Sending ⌘Q earlier would miss the empty Browser's command
+handling. Cancel must leave both windows open with Work still in front.
+The next ⌘Q must show confirmation again and accepting it must quit Ararat.
+Require exit 0, `ok=true` and `quit_confirmation_panels=[true,true]`.
 
 ## Update states in Settings → About
 
