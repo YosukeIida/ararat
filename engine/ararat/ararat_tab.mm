@@ -1130,10 +1130,18 @@ static bool IsTouchIDLoginFixture(content::WebContents* contents,
 
 - (BOOL)checkFillPasswordFixture:(void (^)(NSString*))completion {
   if (!IsPasswordLoginFixture(contents_)) return NO;
+  const auto contents = contents_->GetWeakPtr();
   contents_->GetPrimaryMainFrame()->ExecuteJavaScriptWithUserGestureForTests(
       u"typeof fillAraratPasswordFixture === 'function' ? "
       u"fillAraratPasswordFixture() : 'missing_script'",
       base::BindOnce(^(base::Value value) {
+        const std::string* text =
+            value.is_dict() ? value.GetDict().FindString("type") : nullptr;
+        if (text && contents) {
+          contents->Replace(base::UTF8ToUTF16(*text));
+          completion(@"typing");
+          return;
+        }
         completion(value.is_string() ? base::SysUTF8ToNSString(value.GetString())
                                      : @"no_renderer_result");
       }), content::ISOLATED_WORLD_ID_GLOBAL);
