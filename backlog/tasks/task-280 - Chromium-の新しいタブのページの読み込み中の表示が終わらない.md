@@ -1,0 +1,22 @@
+---
+id: TASK-280
+title: Chromium の新しいタブのページの読み込み中の表示が終わらない
+status: To Do
+assignee: []
+created_date: '2026-12-27T11:27:42Z'
+labels: []
+dependencies: []
+priority: low
+ordinal: 286000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+chrome://new-tab-page/ で，ページは出るが読み込みが終わらない．ungoogled の block-requests.patch の if ((true)) return; が，Google bar の取得を返事なしで終えるため．直し方の案: callback に TRANSIENT_ERROR と空の値を渡してから戻る（エンジンの build が要る）．data/gate039-peek/result.md．TASK-279 と一緒に直せる
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 ページを開いて数秒で読み込み中の表示が終わる
+<!-- AC:END -->

@@ -4,7 +4,7 @@ title: 標準の窓（BrowserView）が前提の Chromium の処理を洗い出�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T02:53:38Z'
-updated_date: '2026-12-27T10:23:20Z'
+updated_date: '2026-12-27T11:27:42Z'
 labels: []
 dependencies: []
 priority: medium
@@ -39,4 +39,6 @@ design の調査（読んだだけで，再現は未確認）: storage_pressure_
 2026-12-27: 直しが届いた（pstack/browserview-gaps/work，89cb0369．docs/reviews/2026-12-27-browserview-gaps.ja.md に，着く物と着かない物の表）．親が差分を読んだ．エンジンの作り直しと VM の確認が残る．0.0.12 向け
 
 2026-12-27: VM の手の確認は合格（0.0.11 が落ちる 2 ページで落ちない）．toasts も合格．検査 urlfield が phase 61 で時間切れ．peek-ax-redo が原因を見ている
+
+2026-12-27: 検査 urlfield の時間切れは，検査の側を直して（6c981dcc）全項目合格．原因は，ungoogled の block-requests.patch が Google bar の取得の返事を返さず，chrome://new-tab-page/ の読み込み中の表示が終わらないこと
 <!-- SECTION:NOTES:END -->
