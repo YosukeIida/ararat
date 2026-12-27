@@ -289,6 +289,32 @@ final class PeekCheck {
         }
     }
 
+    private func checkPeekAccessibility(in window: NSWindow, previewURL: String?, docked: Bool) async throws {
+        _ = NSApp.accessibilityRole()
+        for renderer in renderers(in: window) { _ = renderer.accessibilityRole() }
+        let peekButtons: Set<String> = ["Close Peek", "Open as Tab"]
+        try await wait("window accessibility tree for \(previewURL ?? "dismissed Peek")") {
+            var buttons = Set<String>()
+            var pages = [String]()
+            var pending = window.accessibilityChildren() ?? []
+            while let child = pending.popLast() {
+                guard let element = child as? NSAccessibilityProtocol else { continue }
+                if element.accessibilityRole() == Self.webAreaRole {
+                    pages.append(element.accessibilityURL()?.absoluteString ?? "")
+                    continue
+                }
+                if element.accessibilityRole() == .button, let label = element.accessibilityLabel(),
+                   previewURL == nil || element.isAccessibilityEnabled() {
+                    buttons.insert(label)
+                }
+                pending += NSAccessibility.unignoredChildren(from: element.accessibilityChildren() ?? [])
+            }
+            guard !docked || buttons.contains("Toggle Sidebar") else { return false }
+            guard let previewURL else { return buttons.isDisjoint(with: peekButtons) }
+            return buttons.isSuperset(of: peekButtons) && pages == [previewURL]
+        }
+    }
+
     private func checkOverlay(_ runtime: Runtime, base: String, conditions: inout [String: Bool]) async throws {
         let window = host.window()
         guard let container = runtime.container, let sidebar = runtime.sidebar else {
@@ -396,6 +422,8 @@ final class PeekCheck {
         conditions["floating_sidebar_above_peek"] = true
         try key("s", code: 1, flags: .command, in: window, trace: "dock sidebar")
         try await wait("sidebar docked again") { container.sidebarState == "docked" && !container.sidebarAnimating }
+        try await checkPeekAccessibility(in: window, previewURL: preview.url, docked: true)
+        conditions["peek_accessibility"] = true
 
         try key("l", code: 37, flags: .command, in: window, trace: "open command bar")
         func abovePeek(_ child: NSWindow) -> Bool {
@@ -472,6 +500,8 @@ final class PeekCheck {
                 Self.fixtureFocus(tab.title).documentHasFocus == true && Self.fixtureFocus(tab.title).mouseDownTarget == "a#link"
         }
         conditions["veil_consumes_click"] = true
+        try await checkPeekAccessibility(in: window, previewURL: nil, docked: true)
+        conditions["peek_accessibility_dismissed"] = true
     }
 
     private func checkRoutes(_ runtime: Runtime, fixtureServer: PromptFixtureServer, base: String, remote: String,
@@ -981,7 +1011,7 @@ final class PeekCheck {
                     "new_child_windows": newChildren().map(\.windowNumber),
                     "preview_candidates": NSApp.windows.filter { !existingWindows.contains($0.windowNumber) }.map { candidate in
                         ["window": candidate.windowNumber, "parent_window": candidate.parent?.windowNumber as Any? ?? NSNull(),
-                         "visible": candidate.isVisible, "renderers": printRenderers(in: candidate).map { view in
+                         "visible": candidate.isVisible, "renderers": renderers(in: candidate).map { view in
                              let children = printAccessibilityChildren(of: view)
                              return ["child_count": children.count, "children": children.map { child in
                                  let element = child as? NSAccessibilityProtocol
@@ -1080,7 +1110,7 @@ final class PeekCheck {
         return "\(prefix)_first_responder=\(name) \(prefix)_in_print_renderer=\(matches)"
     }
 
-    private func printRenderers(in window: NSWindow) -> [NSView] {
+    private func renderers(in window: NSWindow) -> [NSView] {
         var views = window.contentView.map { [$0] } ?? []
         var renderers: [NSView] = []
         while let view = views.popLast() {
@@ -1096,7 +1126,7 @@ final class PeekCheck {
     }
 
     private func printPreview(in window: NSWindow) -> (NSView, any NSAccessibilityProtocol)? {
-        for view in printRenderers(in: window) {
+        for view in renderers(in: window) {
             for case let area as NSAccessibilityProtocol in printAccessibilityChildren(of: view) {
                 let url = area.accessibilityURL()
                 if area.accessibilityRole() == Self.webAreaRole, url?.scheme == "chrome", url?.host == "print" {
@@ -1221,6 +1251,8 @@ final class PeekCheck {
             }
         }
         conditions[c2 ? "c2_single_pane" : "c1_split_source"] = true
+        try await checkPeekAccessibility(in: window, previewURL: base + "shift", docked: false)
+        conditions["fullscreen_peek_accessibility"] = true
         try key("\u{1b}", code: 53, in: window, trace: "dismiss fullscreen Peek")
         try await wait("Esc dismissed Peek in fullscreen") { runtime.peek.checkPresented == nil }
         if sibling != nil {
