@@ -116,6 +116,7 @@ NSDictionary* AraratCheckMouseInputRouter(content::WebContents* contents) {
     return @{@"widget_present": @NO};
   return @{@"widget_present": @YES, @"routing_id": @(widget->GetRoutingID()),
            @"process_id": @(widget->GetProcess()->GetDeprecatedID()),
+           @"context_menu_open": @(contents->IsShowingContextMenu()),
            @"active": @(active), @"blocked": @(blocked), @"ignoring": @(ignoring)};
 }
 
@@ -1030,6 +1031,7 @@ static NSString* TranslationArguments(NSArray<NSString*>* arguments) {
 - (void)checkFullscreenRequest:(BOOL)enter {
   auto* command = base::CommandLine::ForCurrentProcess();
   if (!contents_ || (command->GetSwitchValueASCII("ararat-check") != "fullscreen" &&
+                     command->GetSwitchValueASCII("ararat-screen") != "window-drag" &&
                      command->GetSwitchValueASCII("ararat-screen") != "fullscreen" &&
                      command->GetSwitchValueASCII("ararat-check") != "keyboard" &&
                      command->GetSwitchValueASCII("ararat-screen") != "keyboard")) return;

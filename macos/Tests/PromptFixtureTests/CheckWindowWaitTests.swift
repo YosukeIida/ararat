@@ -2,6 +2,19 @@ import Foundation
 import Testing
 @testable import Ararat
 
+@MainActor @Test func httpWarningAcceptsClicksWithParentKeyOnlyWhenTheButtonIsExposed() {
+    defer { CheckWindowWait.beginTick() }
+    func ready(key: Int?, hit: Int = 2, active: Bool = true) -> Bool {
+        CheckWindowWait.httpWarningReady(active: active, key: key, parent: 1, warning: 2, hit: hit)
+    }
+    #expect(ready(key: 1))
+    #expect(ready(key: 2))
+    #expect(!ready(key: 1, hit: 3))
+    #expect(!ready(key: 3))
+    #expect(!ready(key: nil))
+    #expect(!ready(key: 1, active: false))
+}
+
 @MainActor @Test func windowWaitRetriesFocusAndRequiresANewObservation() {
     var hostIsKey = false
     var requests = 0

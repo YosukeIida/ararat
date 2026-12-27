@@ -1499,7 +1499,8 @@ final class PeekCheck {
 
     nonisolated static func mouseRouterReady(_ state: [String: Any]) -> Bool {
         state["widget_present"] as? Bool == true && state["active"] as? Bool == true &&
-            state["blocked"] as? Bool == false && state["ignoring"] as? Bool == false
+            state["blocked"] as? Bool == false && state["ignoring"] as? Bool == false &&
+            state["context_menu_open"] as? Bool == false
     }
 
     private func waitForHit(_ page: (any ARCheckPageAPI)?, y: CGFloat, step: String) async throws {
@@ -1731,7 +1732,17 @@ extension PeekCheck {
                     runtime.watchLinkMenu(copyCommand: command)
                     defer { runtime.stopWatchingLinkMenu() }
                     try click(page, y: y, right: true, trace: step)
-                    try await wait(step) { runtime.linkMenuConfirmedTitle == command && matches(command, pageURL: pageURL) }
+                    try await wait(step, onTimeout: {
+                        var snapshot = focusSnapshot(window: page.view?.window, tab: page as? any ARTabAPI)
+                        snapshot["input_router"] = page.checkMouseInputRouter()
+                        snapshot["tracking_ended"] = runtime.linkMenuObserver == nil
+                        snapshot["clipboard_matches"] = matches(command, pageURL: pageURL)
+                        return snapshot
+                    }) {
+                        runtime.linkMenuConfirmedTitle == command && runtime.linkMenuObserver == nil &&
+                            Self.mouseRouterReady(page.checkMouseInputRouter()) &&
+                            matches(command, pageURL: pageURL)
+                    }
                     conditions[step] = true
                 }
             }
@@ -1754,8 +1765,9 @@ extension PeekCheck {
                 in: host.window(), trace: "open private window")
         try await wait("private tab") {
             guard let child = runtime.children.first(where: { $0.isPrivateWindow }),
-                  let host = child.host, host.isPrivateWindow(), host.window().isKeyWindow,
-                  let item = host.activeItemId(), child.snapshot.selectedId == item else { return false }
+                  let host = child.host, host.isPrivateWindow() else { return false }
+            if !host.window().isVisible { host.window().makeKeyAndOrderFront(nil) }
+            guard host.window().isKeyWindow, let item = host.activeItemId(), child.snapshot.selectedId == item else { return false }
             return tabs(host).contains { $0.itemId == item && !$0.isLoading }
         }
         guard let child = runtime.children.first(where: { $0.isPrivateWindow }) else {
@@ -1766,7 +1778,7 @@ extension PeekCheck {
         try await wait("private video") { privateTab.title == "Copy ready" }
         try await exercise(privateTab, "private")
 
-        runtime.openLittleWindow(url: url)
+        runtime.openLittleWindow(url: url) { $0?.makeKeyAndOrderFront(nil) }
         var little: (any ARTabAPI)?
         try await wait("Little Window video") {
             guard let host = runtime.popups.first(where: { $0.littleWindow != nil })?.host else { return false }
