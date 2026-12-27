@@ -4,7 +4,7 @@ title: Chromium の新しいタブのページの Customize Chromium が，押�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T10:23:16Z'
-updated_date: '2026-12-27T12:13:11Z'
+updated_date: '2026-12-27T12:22:11Z'
 labels: []
 dependencies: []
 priority: low
@@ -26,4 +26,6 @@ chrome://new-tab-page/ を直接開いた時だけ見えるボタン．0.0.12 �
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-27: Codex（close-twice-ntp）に出した．0.0.13 向け
+
+2026-12-27: 直しが届いた（pstack/close-twice-ntp/work，93eafa15）．親が差分を読んだ．0.0.13 向け．残り: Swift，エンジンの build，VM
 <!-- SECTION:NOTES:END -->

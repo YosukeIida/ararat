@@ -1,10 +1,10 @@
 ---
 id: TASK-262
 title: ショートカットをリセットすると，新しい版の Mac が書いた値も消える
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T14:29:59Z'
-updated_date: '2026-12-26T20:10:51Z'
+updated_date: '2026-12-27T12:22:11Z'
 labels: []
 dependencies: []
 priority: low
@@ -26,4 +26,6 @@ TASK-214 の 4-7 の監査（reports/old-log-4-7-audit-final.txt）で見つか�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-27: 直し（data/task262-reset.patch）は外した．混ざった版の行に削除の記録が残り，鍵の交代が Rotation deletion mismatch で必ず失敗する（再現は data/task262-rotation-test.patch．reports/stale-edits-review-final.txt の指摘 2）．rotation.rs と base.rs の判定も一緒に揃える必要がある．schema 2 を書く版を出す前に，全部の Mac がその直しを持つこと．今の利用者には起きない
+
+2026-12-27: Codex（sync-rules-small）に出した．0.0.13 向け
 <!-- SECTION:NOTES:END -->

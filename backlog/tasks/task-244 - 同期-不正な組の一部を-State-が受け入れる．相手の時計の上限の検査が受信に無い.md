@@ -1,9 +1,10 @@
 ---
 id: TASK-244
 title: '同期: 不正な組の一部を State が受け入れる．相手の時計の上限の検査が受信に無い'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T05:40:39Z'
+updated_date: '2026-12-27T12:22:11Z'
 labels: []
 dependencies: []
 priority: low
@@ -21,3 +22,9 @@ TASK-214 の監査（reports/old-log-audit-final.txt）で見つかった．1. �
 - [ ] #1 1 を拒否する，または仕様書が動作と合う．公開済みの版が送る形を拒否しないことを確かめる
 - [ ] #2 2 の検査が要るかが決まっている
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-27: Codex（sync-rules-small）に出した．0.0.13 向け
+<!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: Chromium の新しいタブのページの読み込み中の表示が終�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T11:27:42Z'
-updated_date: '2026-12-27T12:13:12Z'
+updated_date: '2026-12-27T12:22:11Z'
 labels: []
 dependencies: []
 priority: low
@@ -26,4 +26,6 @@ chrome://new-tab-page/ で，ページは出るが読み込みが終わらない
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-27: Codex（close-twice-ntp）に出した．0.0.13 向け
+
+2026-12-27: 直しが届いた（pstack/close-twice-ntp/work，5e56c8cf）．親が差分を読んだ．0.0.13 向け．残り: Swift，エンジンの build，VM
 <!-- SECTION:NOTES:END -->

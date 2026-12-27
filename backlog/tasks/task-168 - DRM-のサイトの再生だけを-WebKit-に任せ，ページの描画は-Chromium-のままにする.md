@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: Blocked
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-27T12:15:53Z'
+updated_date: '2026-12-27T12:22:11Z'
 labels: []
 dependencies: []
 priority: medium
@@ -46,4 +46,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 - TASK-169 と，Cra などの方式は，ページの描画ごと WebKit に替える別の仕組みである．この task では作らない．
 
 2026-12-27 保留: owner の判断待ち．Preview で再生できるようになった後も，この別方式が要るか．試作に使うアカウントはどれか
+
+2026-12-27: owner の指摘: Spotify は今の方式では聞けないはず．訂正: Preview で再生できたのは Shaka のデモだけで，Spotify と Netflix を Ararat で試した記録は無い．owner に，手元の Preview で Spotify を試す手順と，だめなら試作を始めるかを聞いた
 <!-- SECTION:NOTES:END -->

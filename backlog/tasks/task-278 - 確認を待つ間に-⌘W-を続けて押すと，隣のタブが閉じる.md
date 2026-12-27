@@ -4,7 +4,7 @@ title: 確認を待つ間に ⌘W を続けて押すと，隣のタブが閉じ�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T10:23:15Z'
-updated_date: '2026-12-27T12:13:11Z'
+updated_date: '2026-12-27T12:22:11Z'
 labels: []
 dependencies: []
 priority: low
@@ -26,4 +26,6 @@ beforeunload の確認を待つ間に，⌘W を 0.1 秒の間隔でもう 1 回
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-27: Codex（close-twice-ntp）に出した．0.0.13 向け
+
+2026-12-27: 直しが届いた（pstack/close-twice-ntp/work，613f34ba）．親が差分を読んだ．0.0.13 向け．残り: Swift，エンジンの build，VM
 <!-- SECTION:NOTES:END -->
