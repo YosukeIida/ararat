@@ -1983,6 +1983,67 @@ fn rejoin_keeps_private_rows_until_included_again() -> Result<()> {
 }
 
 #[test]
+fn a_tab_included_again_stays_included_after_another_tab_changes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("a.sqlite");
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, std::sync::Arc::new(Pins::default())).unwrap();
+    store.write_confirmed(first_join_workspace().to_ops())?;
+    Connection::open(&path)?.execute("INSERT INTO sync_local_key VALUES ('item','one')", [])?;
+    let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    let (_, directory, pin) = initial();
+    let creator = Creator { pairing: None, pin, directory, map: Map::default(), state: State::default(), group: [42; 16], client: &client };
+    let backup = dir.path().join("before.sqlite");
+    store.sync_backup(backup.clone())?;
+    let mut choices = creator.preview(&backup, &Default::default())?.choices;
+    let one = Key::v1("item", "one");
+    assert!(choices.keep_local.remove(&one));
+    let shared = creator.preview(&backup, &choices)?;
+    assert!(shared.added.contains(&one));
+    let mut local = store.replica_local()?;
+    store.write_confirmed(local.set_tab_url("two", "https://two.test/next").unwrap())?;
+    assert!(!store.replica_backup_matches(&backup)?);
+    let refreshed = dir.path().join("after.sqlite");
+    store.sync_backup(refreshed.clone())?;
+    assert!(creator.preview(&refreshed, &shared.choices)?.added.contains(&one));
+    Ok(())
+}
+
+#[test]
+fn rejoining_keeps_the_shared_pane_beside_a_private_pane_in_sync() -> Result<()> {
+    let mut local = first_join_workspace();
+    with_split(&mut local);
+    let mut shared = local.clone();
+    shared.items.remove("one");
+    let mut state = State::default();
+    publish_rejoin(&mut state, &Workspace::default(), &shared, 1, None)?;
+    let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    for state in [state, State::default()] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("a.sqlite");
+        let (store, _) = crate::storage::Store::open_pinned(&path, None, std::sync::Arc::new(Pins::default())).unwrap();
+        store.write_confirmed(local.to_ops())?;
+        let db = Connection::open(&path)?;
+        db.execute("INSERT INTO sync_local_key VALUES ('item','one')", [])?;
+        let backup = dir.path().join("before.sqlite");
+        store.sync_backup(backup.clone())?;
+        let (_, directory, pin) = initial();
+        let creator = Creator { pairing: None, pin, directory, map: Map::default(), state, group: [42; 16], client: &client };
+        let preview = creator.preview(&backup, &Default::default())?;
+        assert!(preview.ready());
+        let private = preview.mapping.id("one");
+        assert_eq!(preview.local_only, BTreeSet::from([Key::v1("item", &private)]), "{}", preview.review()?["summary"]);
+        assert!(preview.batches.iter().flatten().all(|op| !op.key.id.contains(&private)
+            && !op.body.as_ref().is_some_and(|raw| String::from_utf8_lossy(raw).contains(&private))));
+        let approval = preview.approved_content;
+        creator.install(&store, &backup, &Default::default(), approval)?;
+        let after = store.replica_local()?;
+        assert_eq!(after.children("split").iter().map(|item| &item.id).collect::<BTreeSet<_>>(), BTreeSet::from([&private, &"two".to_owned()]));
+        assert!(!super::super::store::local_keys(&db)?.contains(&Key::v1("item", "two")));
+    }
+    Ok(())
+}
+
+#[test]
 fn rejoin_purges_a_deleted_tab_before_collection() -> Result<()> {
     rejoin_deleted_tab(false, false)
 }

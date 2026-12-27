@@ -243,6 +243,53 @@ fn archiving_the_whole_split_on_another_mac_includes_its_private_pane() {
 }
 
 #[test]
+fn a_private_pane_archived_with_its_split_stays_archived_when_the_other_mac_deletes_the_split() {
+    let (mut world, shared) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let second = mac.open_tab("https://second.test/");
+    mac.edit(|w| w.make_split(&second, &shared, SplitSide::Right).unwrap().0);
+    let private = private_tab(mac);
+    mac.edit(|w| w.make_split(&private, &shared, SplitSide::Right).unwrap().0);
+    let split = mac.workspace.outermost_split(&shared).unwrap();
+    world.settle().unwrap();
+    world.macs[0].edit(|w| w.archive_item(&split).unwrap());
+    world.settle().unwrap();
+    assert!(world.macs[0].workspace.is_archived(&private));
+    world.macs[1].edit(|w| w.delete_archive_item(&split).unwrap());
+    world.settle().unwrap();
+    let local = &world.macs[0].workspace;
+    assert!(!local.items.contains_key(&split));
+    assert!(local.is_archived(&private));
+}
+
+#[test]
+fn repeated_width_changes_on_the_other_mac_do_not_shift_a_private_pane() {
+    let (mut world, first) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let second = mac.open_tab("https://second.test/");
+    mac.edit(|w| w.make_split(&second, &first, SplitSide::Right).unwrap().0);
+    let split = mac.workspace.outermost_split(&first).unwrap();
+    let private = private_tab(mac);
+    mac.edit(|w| w.make_split(&private, &first, SplitSide::Right).unwrap().0);
+    mac.edit(|w| w.set_split_factors(&split, vec![
+        (first.clone(), 0.13), (private.clone(), 0.61), (second.clone(), 0.26),
+    ]).unwrap());
+    world.settle().unwrap();
+    for step in 1..20 {
+        let share = f64::from(step) / 20.0;
+        world.macs[1].edit(|w| w.set_split_factors(&split, vec![
+            (first.clone(), share), (second.clone(), 1.0 - share),
+        ]).unwrap());
+        world.settle().unwrap();
+        let widths = world.macs[0].workspace.split_factors(&split).unwrap();
+        assert_eq!(widths.iter().map(|(id, _)| id).collect::<Vec<_>>(), [&first, &private, &second]);
+        assert!((widths[1].1 - 0.61).abs() < 1e-9);
+        assert!((widths[0].1 / (widths[0].1 + widths[2].1) - share).abs() < 1e-9);
+        assert_eq!(world.macs[0].store().replica_pending().unwrap().edits, 0);
+    }
+}
+
+#[test]
 fn syncing_a_split_keeps_the_width_of_its_private_pane() {
     let (mut world, shared) = World::with_shared_tab();
     let mac = &mut world.macs[0];
