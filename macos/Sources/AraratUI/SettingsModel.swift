@@ -288,6 +288,7 @@ public final class SettingsModel: ObservableObject {
             ("Ardia GPL-3.0 Licence", "Ardia-LICENSE"),
             ("Ardia Apache-2.0 Licence", "Ardia-LICENSE.Apache-2.0"),
             ("Ardia NOTICE", "Ardia-NOTICE"),
+            ("Compass BSD-3-Clause Licence", "Compass-LICENSE"),
             ("Cra MIT Licence", "Cra-LICENSE"),
             ("Yab Apache-2.0 Licence", "Yab-LICENSE"),
             ("Yab NOTICE", "Yab-NOTICE"),
