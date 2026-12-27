@@ -181,6 +181,22 @@ fn a_private_pane_between_shared_panes_preserves_their_order_and_relative_widths
 }
 
 #[test]
+fn a_private_tab_moves_to_another_today_when_the_other_mac_deletes_its_space() {
+    let mut world = World::new(2);
+    let mac = &mut world.macs[0];
+    mac.edit(|w| w.create_space("w", "Trip", "trip").unwrap());
+    let private = private_tab(mac);
+    assert_eq!(mac.workspace.items[&private].membership.parent.as_deref(), Some("trip:today"));
+    world.settle().unwrap();
+    world.macs[1].edit(|w| w.delete_space("trip").unwrap());
+    world.settle().unwrap();
+    let local = &world.macs[0].workspace;
+    assert_eq!(local.items[&private].membership.parent.as_deref(), Some("home:today"));
+    assert!(!local.is_archived(&private));
+    assert!(!world.macs[1].workspace.items.contains_key(&private));
+}
+
+#[test]
 fn a_private_tab_stays_in_today_when_the_other_mac_deletes_its_folder() {
     let mut world = World::new(2);
     let mac = &mut world.macs[0];

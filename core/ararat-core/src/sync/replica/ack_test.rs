@@ -2005,6 +2005,69 @@ fn a_tab_included_again_stays_included_after_another_tab_changes() -> Result<()>
     let refreshed = dir.path().join("after.sqlite");
     store.sync_backup(refreshed.clone())?;
     assert!(creator.preview(&refreshed, &shared.choices)?.added.contains(&one));
+    store.write_confirmed(local.create_tab("w", "https://new.test/").unwrap())?;
+    let more = dir.path().join("more.sqlite");
+    store.sync_backup(more.clone())?;
+    let next = creator.preview(&more, &shared.choices)?;
+    assert!(next.added.contains(&one));
+    assert_ne!(next.approved_content, shared.approved_content);
+    store.write_confirmed(local.archive_item("one").unwrap())?;
+    store.write_confirmed(local.delete_archive_item("one").unwrap())?;
+    let gone = dir.path().join("gone.sqlite");
+    store.sync_backup(gone.clone())?;
+    let next = creator.preview(&gone, &next.choices)?;
+    assert!(!next.added.contains(&one));
+    assert!(next.review()?["saved_local"].as_array().unwrap().is_empty());
+    assert!(creator.preview(&more, &next.choices)?.choices.keep_local.contains(&one));
+    Ok(())
+}
+
+#[test]
+fn rejoin_offers_saved_rules_and_settings_under_their_review_names() -> Result<()> {
+    use crate::model::{ArchiveAfter, Profile, Theme};
+    use crate::routing::{Destination, MatchStyle, Rule, SpaceTarget, UrlCondition};
+    use crate::sync::initial::review_workspace;
+    let mut local = first_join_workspace();
+    let destination = Destination::Space(SpaceTarget::Space("home".into()));
+    local.add_rule(Rule {
+        id: "rule".into(), profile: Profile::Default, destination: destination.clone(),
+        conditions: vec![UrlCondition { style: MatchStyle::Contains, text: "probe.test".into() }],
+    }).unwrap();
+    local.set_default_destination(destination).unwrap();
+    local.settings.theme = Theme::Dark;
+    local.set_archive_after(Profile::Default, ArchiveAfter::Days7);
+    let rows = [
+        (Key::v1("routing_rule", "rule"), "link rule probe.test"),
+        (Key::v1("routing_default", "workspace"), "Default link destination"),
+        (Key::v1("settings", "workspace"), "Settings"),
+        (Key::v1("archive_after", &"04".repeat(16)), "Archive Today tabs in Home"),
+    ];
+    let saved = rows.iter().map(|(key, _)| key.clone()).collect::<BTreeSet<_>>();
+    let review = |choices: &_| review_workspace([42; 16], &local, choices, &State::default(), None, saved.clone());
+    let preview = review(&Default::default())?;
+    let info = preview.review()?;
+    let mut choices = preview.choices;
+    for (key, name) in rows {
+        assert!(info["saved_local"].as_array().unwrap().contains(&serde_json::json!({"key": key, "name": name})), "{info}");
+        assert!(choices.keep_local.remove(&key));
+        assert!(review(&choices)?.added.contains(&key));
+    }
+    Ok(())
+}
+
+#[test]
+fn changing_the_profile_match_requires_including_a_tab_again() -> Result<()> {
+    use crate::sync::initial::review_workspace;
+    let local = first_join_workspace();
+    let mut state = State::default();
+    publish_rejoin(&mut state, &Workspace::default(), &on_another_mac(&rejoin_workspace()), 1, None)?;
+    let tab = Key::v1("item", "one");
+    let review = |choices: &_| review_workspace([42; 16], &local, choices, &state, None, BTreeSet::from([tab.clone()]));
+    let mut choices = review(&Default::default())?.choices;
+    assert!(choices.keep_local.remove(&tab));
+    assert!(review(&choices)?.added.contains(&tab));
+    choices.profiles.insert("04".repeat(16), "05".repeat(16));
+    assert!(review(&choices)?.choices.keep_local.contains(&tab));
     Ok(())
 }
 
@@ -2040,6 +2103,58 @@ fn rejoining_keeps_the_shared_pane_beside_a_private_pane_in_sync() -> Result<()>
         assert_eq!(after.children("split").iter().map(|item| &item.id).collect::<BTreeSet<_>>(), BTreeSet::from([&private, &"two".to_owned()]));
         assert!(!super::super::store::local_keys(&db)?.contains(&Key::v1("item", "two")));
     }
+    Ok(())
+}
+
+#[test]
+fn rejoin_keeps_pane_order_and_relative_widths_on_both_macs() -> Result<()> {
+    for resize in [false, true] {
+        rejoin_private_pane(resize)?;
+    }
+    Ok(())
+}
+
+fn rejoin_private_pane(resize: bool) -> Result<()> {
+    use crate::sync::initial::{Choice, Choices, Resolution};
+    let mut shared = first_join_workspace();
+    with_split(&mut shared);
+    let mut choices = Choices::default();
+    if resize {
+        choices.values.push(Resolution { key: Key::v1("item", "split"), field: "kind".into(), choice: Choice::Local });
+    } else {
+        shared.set_split_factors("split", vec![("one".into(), 1.0), ("two".into(), 3.0)]).unwrap();
+    }
+    let mut state = State::default();
+    publish_rejoin(&mut state, &Workspace::default(), &shared, 1, None)?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("a.sqlite");
+    let pins = std::sync::Arc::new(Pins::default());
+    crate::storage::Store::open(&path).unwrap().0.write_confirmed(shared.to_ops())?;
+    let db = Connection::open(&path)?;
+    let (_, directory, pin) = initial();
+    Replica::install(&db, &*pins, pin, directory, Map::default(), state.clone())?;
+    let (store, mut local) = crate::storage::Store::open_pinned(&path, None, pins).unwrap();
+    let (ops, added) = local.add_split_pane("one", crate::model::SplitSide::Right).unwrap();
+    db.execute("INSERT INTO sync_local_key VALUES ('item',?1)", [&added.pane])?;
+    store.write_confirmed(ops)?;
+    store.write_confirmed(local.set_split_factors("split", vec![
+        ("one".into(), 1.0), (added.pane.clone(), 4.0), ("two".into(), 3.0),
+    ]).unwrap())?;
+    store.with_replica(|mac| {
+        mac.image.removed = true;
+        mac.save()
+    })?;
+    let preview = install_rejoin(&store, dir.path(), Map::default(), state.clone(), choices)?;
+    let here = store.replica_local()?;
+    let private = preview.mapping.id(&added.pane);
+    assert!(preview.batches.iter().flatten().filter_map(|op| op.body.as_ref()).all(|raw| {
+        let body = String::from_utf8_lossy(raw);
+        !body.contains(&private) && !body.contains(&added.pane)
+    }));
+    assert_eq!(here.split_factors("split").unwrap(), [("one".into(), 0.125), (private, 0.5), ("two".into(), 0.375)]);
+    let there = published_join(state, &shared, &preview)?.workspace(&shared)?;
+    assert_eq!(there.split_factors("split").unwrap(), [("one".into(), 0.25), ("two".into(), 0.75)]);
+    assert_eq!(pages(&there, false), pages(&shared, false));
     Ok(())
 }
 
@@ -2910,7 +3025,7 @@ fn first_join(
     shared: &Workspace, local: &Workspace,
     mut answer: impl FnMut(&crate::sync::initial::Conflict) -> crate::sync::initial::Choice,
 ) -> Result<(FirstJoin, Vec<(String, String)>)> {
-    use crate::sync::initial::{Choices, Resolution, publication_operations, remote_records};
+    use crate::sync::initial::{Choices, Resolution};
     let mut state = State::default();
     if !shared.spaces.is_empty() { publish_rejoin(&mut state, &Workspace::default(), shared, 1, None)?; }
     let dir = tempfile::tempdir()?;
@@ -2947,7 +3062,18 @@ fn first_join(
             choices.values.push(Resolution { key: q.key.clone(), field: q.field.clone(), choice });
         }
     };
-    let mut after = state.clone();
+    let after = published_join(state, shared, &preview)?;
+    let there = after.workspace(shared)?;
+    creator.install(&store, &backup, &choices, preview.approved_content)?;
+    let installed = store.replica_local()?;
+    installed.check_tree().unwrap();
+    let here = after.workspace(&installed)?;
+    here.check_tree().unwrap();
+    Ok((FirstJoin { store, here, there, path, pins, _dir: dir }, asked))
+}
+
+fn published_join(mut after: State, shared: &Workspace, preview: &crate::sync::initial::Preview) -> Result<State> {
+    use crate::sync::initial::{publication_operations, remote_records};
     let seen: Vec<_> = (!shared.spaces.is_empty()).then(|| Dot { epoch: 1, device: [1; 32], seq: 1 }.into()).into_iter().collect();
     for (n, ops) in preview.batches.iter().enumerate() {
         let device = [2; 32];
@@ -2960,13 +3086,7 @@ fn first_join(
         }
         after.merge_verified(Dot { epoch: 1, device, seq }.into(), &seen, clock, fields)?;
     }
-    let there = after.workspace(shared)?;
-    creator.install(&store, &backup, &choices, preview.approved_content)?;
-    let installed = store.replica_local()?;
-    installed.check_tree().unwrap();
-    let here = after.workspace(&installed)?;
-    here.check_tree().unwrap();
-    Ok((FirstJoin { store, here, there, path, pins, _dir: dir }, asked))
+    Ok(after)
 }
 
 fn same_on_both_macs(join: &FirstJoin, case: &str) -> Result<()> {

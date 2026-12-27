@@ -978,6 +978,24 @@ fn kept_approval_survives_activity_and_page_titles_but_not_a_rename() -> Result<
 }
 
 #[test]
+fn adding_a_tab_while_resharing_a_profile_keeps_the_included_tab() -> Result<()> {
+    let mut local = workspace();
+    let (prior, remote) = states(&local, &retire(&local))?;
+    local.create_tab("w", "https://private.test/").unwrap();
+    let tab = Key::v1("item", local.selected("w").unwrap());
+    let review = |local: &_, choices: &_| crate::sync::initial::review_workspace(
+        [1; 16], local, choices, &remote, Some(&prior), BTreeSet::from([tab.clone()]),
+    );
+    let mut choices = review(&local, &answer(7))?.choices;
+    assert!(choices.keep_local.remove(&tab));
+    local.create_tab("w", "https://new.test/").unwrap();
+    assert!(!review(&local, &choices)?.choices.keep_local.contains(&tab));
+    choices.kept = answer(8).kept;
+    assert!(review(&local, &choices)?.choices.keep_local.contains(&tab));
+    Ok(())
+}
+
+#[test]
 fn remote_activity_preserves_location_and_exclusion_answers() -> Result<()> {
     let mut base = workspace();
     let tab = base.selected("w").unwrap().to_owned();

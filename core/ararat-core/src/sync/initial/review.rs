@@ -156,7 +156,8 @@ impl Catalog {
                 _ => "tab",
             },
             "routing_rule" => "link rule",
-            _ => "space",
+            "space" => "space",
+            _ => return self.label(key),
         };
         format!("{kind} {}", self.label(key))
     }
@@ -562,7 +563,8 @@ impl Preview {
                 _ => key.id.clone(),
             };
             mapped.insert(target.clone());
-            if self.saved_local.contains(key) && matches!(key.kind.as_str(), "item" | "space")
+            if self.saved_local.contains(key)
+                && matches!(key.kind.as_str(), "item" | "space" | "routing_rule" | "routing_default" | "settings" | "archive_after")
                 && row["kind"]["type"] != "split"
                 && !row["profile"].as_str().is_some_and(|id| self.original_exclusions.contains(&Key::v1("profile_name", id)))
                 && !local.owner.get(&key.id).is_some_and(|id| self.original_exclusions.contains(&Key::v1("space", id)))

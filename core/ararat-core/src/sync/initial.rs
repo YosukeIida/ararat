@@ -114,6 +114,10 @@ impl Mapping {
     }
 
     pub(super) fn record(&self, key: &Key, raw: &[u8]) -> Result<(Key, Vec<u8>)> {
+        self.map_record(key, raw, &BTreeSet::new())
+    }
+
+    fn map_record(&self, key: &Key, raw: &[u8], excluded: &BTreeSet<Key>) -> Result<(Key, Vec<u8>)> {
         let mut key = key.clone();
         let Some(body) = records::parse(&key, raw)? else {
             return Ok((key, raw.to_vec()));
@@ -134,6 +138,7 @@ impl Mapping {
                 body.membership.previous_parent = self.option(body.membership.previous_parent);
                 body.source_today = self.option(body.source_today);
                 if let ItemBodyKind::Split { width_factors, .. } = &mut body.kind {
+                    width_factors.retain(|(pane, _)| !excluded.contains(&Key::v1("item", pane)));
                     for (pane, _) in width_factors {
                         *pane = self.id(pane);
                     }
@@ -658,18 +663,16 @@ fn preview_state(
         ))?);
         inputs.insert("kept".into(), wire::hex(&context));
     }
-    if pair_count != choices.profiles.len() + choices.directories.len()
-        || choices.inputs.get("kept") != inputs.get("kept")
-    {
+    let lost_pair = pair_count != choices.profiles.len() + choices.directories.len();
+    if lost_pair || choices.inputs.get("kept") != inputs.get("kept") {
         choices.values.clear();
-        choices.keep_local.clear();
-        choices.inputs.remove("keep_local");
+        choices.keep_local.retain(|key| defaults.contains(key));
     }
     if !saved_local.is_empty() {
         let context = wire::hex(&digest(&serde_json::to_vec(&(
-            group, &saved_local, &choices.profiles, &choices.directories, review_version(&source, None)?,
+            group, &saved_local, &defaults, &choices.profiles, &choices.directories, &choices.kept,
         ))?));
-        if choices.inputs.get("keep_local") != Some(&context) {
+        if lost_pair || choices.inputs.get("keep_local") != Some(&context) {
             choices.keep_local.extend(defaults);
         }
         inputs.insert("keep_local".into(), context);
@@ -744,7 +747,7 @@ fn preview_state(
     let mut conflicts = Vec::new();
     let implicit = preflight_batches(&source)?.1;
     let mut original_exclusions = choices.keep_local.clone();
-    dependents(&source, &local_items, &mut original_exclusions, true)?;
+    dependents(&source, &local_items, &mut original_exclusions, Some(&saved_local))?;
     for (id, item) in &local.items {
         if !matches!(item.kind, ItemKind::Container) && !source.contains_key(&Key::v1("item", id)) {
             original_exclusions.insert(Key::v1("item", id));
@@ -1090,7 +1093,7 @@ fn preview_state(
         } else {
             body
         };
-        let (key_after, mut body) = mapping.record(key, body)?;
+        let (key_after, mut body) = mapping.map_record(key, body, &original_exclusions)?;
         if key.kind == "item"
             && (new_item || !extra_panes.is_empty()
                 || !remote_items.contains_key(&key.id) && local.is_archived(&key.id))
@@ -1936,7 +1939,7 @@ fn merge_value(
 pub(super) fn exclude_local_edits(records: &mut Projection, excluded: &mut BTreeSet<Key>) -> Result<()> {
     if excluded.is_empty() { return Ok(()); }
     let items = items(records)?;
-    dependents(records, &items, excluded, false)?;
+    dependents(records, &items, excluded, None)?;
     for (id, mut item) in items {
         if let ItemBodyKind::Split { width_factors, .. } = &mut item.kind {
             let count = width_factors.len();
@@ -1949,7 +1952,7 @@ pub(super) fn exclude_local_edits(records: &mut Projection, excluded: &mut BTree
     Ok(())
 }
 
-fn dependents(records: &Projection, items: &BTreeMap<String, ItemBody>, excluded: &mut BTreeSet<Key>, whole_splits: bool) -> Result<()> {
+fn dependents(records: &Projection, items: &BTreeMap<String, ItemBody>, excluded: &mut BTreeSet<Key>, saved_local: Option<&BTreeSet<Key>>) -> Result<()> {
     if excluded.is_empty() { return Ok(()); }
     let spaces = spaces(records)?;
     let owners = owners(&spaces, items);
@@ -1986,7 +1989,7 @@ fn dependents(records: &Projection, items: &BTreeMap<String, ItemBody>, excluded
         }
         for (parent, panes) in &splits {
             if panes.iter().all(|key| excluded.contains(key))
-                || whole_splits && panes.iter().any(|key| excluded.contains(key))
+                || saved_local.is_some_and(|saved| panes.iter().any(|key| excluded.contains(key) && !saved.contains(key)))
             {
                 excluded.insert(Key::v1("item", parent));
             }

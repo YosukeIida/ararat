@@ -613,7 +613,8 @@ fn activate_locked(
             if !repairs.is_empty() {
                 super::store::write(&tx, &repairs, Some(pins))?;
             }
-            repairs.extend(image.repair_pending(&mut workspace, &incoming, private)?);
+            let open = private.into_iter().filter(|key| !local.is_archived(&key.id)).collect();
+            repairs.extend(image.repair_pending(&mut workspace, &incoming, open)?);
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis() as u64;
             let protected = workspace.protect_repaired_today(&repairs, relay_now);

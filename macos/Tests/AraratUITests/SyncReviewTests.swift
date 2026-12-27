@@ -150,6 +150,45 @@ import Testing
     }
 }
 
+@Test @MainActor func syncReviewIncludesAndKeepsSavedLocalRecordsIndividually() throws {
+    _ = NSApplication.shared
+    let settings = SyncRecordKey(kind: "settings", schema: 1, id: "workspace")
+    let tab = SyncRecordKey(kind: "item", schema: 1, id: "one")
+    var choices = SyncSettingsChoices()
+    choices.keepLocal = [tab, settings]
+    choices.inputs = ["keep_local": "saved"]
+    let json = """
+    {"mapping_options":{"local":{"profiles":[]},"shared":{"profiles":[]}},"profiles":{},
+     "missing":[],"summary":[],"questions":[],"oversized":[],"blockers":[],"choices":\(try choices.json()),
+     "saved_local":[{"key":{"kind":"settings","schema":1,"id":"workspace"},"name":"Settings"},
+                    {"key":{"kind":"item","schema":1,"id":"one"},"name":"tab One"}]}
+    """
+    let preview = SyncInitialPreview(approval: Data(), readiness: true, previewJson: json)
+    choices = try .restored(preview, answers: nil)
+    let window = OffscreenKeyWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600),
+                                    styleMask: .borderless, backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    func button(_ element: any NSAccessibilityProtocol, named name: String) -> (any NSAccessibilityProtocol)? {
+        if element.accessibilityRole() == .button,
+           element.accessibilityLabel() == name || element.accessibilityTitle() == name { return element }
+        for child in NSAccessibility.unignoredChildren(from: element.accessibilityChildren() ?? []) {
+            if let child = child as? any NSAccessibilityProtocol, let match = button(child, named: name) { return match }
+        }
+        return nil
+    }
+    for title in ["Include Settings Again", "Keep Settings on This Mac"] {
+        let host = NSHostingView(rootView: SyncReviewCard(preview: preview, notice: nil, choices: choices,
+                                                          update: { choices = $0 }, later: {}, approve: {}))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let control = try #require(button(host, named: title))
+        #expect(control.accessibilityPerformPress())
+        #expect(choices.keepLocal.contains(settings) == title.hasPrefix("Keep"))
+        #expect(choices.keepLocal.contains(tab))
+        #expect(choices.inputs["keep_local"] == "saved")
+    }
+}
+
 @Test func syncReviewCountsOnlyVisibleQuestions() throws {
     let catalog = SyncReview.Catalog(profiles: [])
     let question = SyncReview.Question(key: .init(kind: "space", schema: 1, id: "work"),

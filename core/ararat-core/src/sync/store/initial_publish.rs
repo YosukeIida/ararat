@@ -206,10 +206,22 @@ pub(in crate::sync) fn apply_mapping(
             }
             ops.extend(records::deletion(local, key));
         }
-        if (pending.contains(&placed) || !preview.choices.kept.is_empty() && reviewed.contains_key(&placed))
+        let private_widths = match local.items.get(&key.id).map(|item| &item.kind) {
+            Some(ItemKind::Split { width_factors, .. }) if key.kind == "item" => width_factors.iter()
+                .filter(|(id, _)| preview.original_exclusions.contains(&Key::v1("item", id)))
+                .map(|(id, width)| (mapping.id(id), *width)).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        if (pending.contains(&placed) || !removed && !private_widths.is_empty()
+            || !preview.choices.kept.is_empty() && reviewed.contains_key(&placed))
             && (key != &placed || body != owned || preview.local_only.contains(&placed))
-            && let Some(body) = records::parse(&placed, owned)?
+            && let Some(mut body) = records::parse(&placed, owned)?
         {
+            if reviewed.contains_key(&placed) && let records::Body::Item(item) = &mut body
+                && let records::ItemBodyKind::Split { width_factors, .. } = &mut item.kind
+            {
+                width_factors.extend(private_widths);
+            }
             ops.extend(records::materialize(local, &bindings, &placed, body, now)?);
         }
     }
