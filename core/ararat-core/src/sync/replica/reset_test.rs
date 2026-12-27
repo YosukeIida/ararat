@@ -5256,6 +5256,99 @@ fn unsent_tab_notice_cost() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn thirty_days_away_purges_only_previously_shared_tabs_after_collection() -> Result<()> {
+    collected_tab_history(false, false)
+}
+
+#[test]
+fn matching_other_macs_purges_only_previously_shared_tabs_after_collection() -> Result<()> {
+    collected_tab_history(true, false)
+}
+
+#[test]
+fn replacing_an_old_copy_replays_the_collected_tab_purge_after_interruption() -> Result<()> {
+    collected_tab_history(false, true)
+}
+
+fn collected_tab_history(review: bool, replace: bool) -> Result<()> {
+    let (db, pins) = setup()?;
+    db.execute_batch("CREATE TABLE records(kind TEXT,id TEXT,body TEXT,PRIMARY KEY(kind,id));
+        CREATE TABLE journal(kind TEXT,id TEXT,body TEXT);")?;
+    db.execute_batch(crate::sync::store::SCHEMA)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    confirmed(&mut mac)?;
+    let mut local = Workspace::default();
+    local.register_profile_bindings(vec!["Default".into()], false).unwrap();
+    local.create_space("w", "Home", "home").unwrap();
+    local.create_tab("w", "https://gone.test/").unwrap();
+    let gone = local.selected("w").unwrap().to_owned();
+    local.create_tab("w", "https://moved.test/").unwrap();
+    let moved = local.selected("w").unwrap().to_owned();
+    local.create_tab("w", "https://restored.test/").unwrap();
+    let restored = local.selected("w").unwrap().to_owned();
+    local.archive_item(&restored).unwrap();
+    local.history_purges.clear();
+    local.create_tab("w", "https://late.test/").unwrap();
+    let late = local.selected("w").unwrap().to_owned();
+    let mut ops = Vec::new();
+    for (key, body) in records::project(&local)? {
+        ops.extend(records::expand(&Operation { key, verb: Verb::Create, body: Some(body) }, None)?);
+    }
+    local.create_tab("w", "https://local.test/").unwrap();
+    let tx = db.unchecked_transaction()?;
+    crate::storage::write_ops(&tx, &local.to_ops(), false)?;
+    tx.commit()?;
+    let old = mac.image.state.clone();
+    let dot = merge::Dot { epoch: 1, device: [3; 32], incarnation: [4; 16], seq: 1 };
+    mac.image.state.merge_verified(dot, &[], Clock { millis: 1, counter: 0, device: dot.device }, ops)?;
+    mac.persist(Change::Receive {
+        rotated: false, state: &old, map: &mac.image.map.clone(), released: BTreeSet::new(),
+        local_deletions: BTreeMap::new(), foreign: BTreeSet::new(), removed: 0,
+    })?;
+    let mut edited = mac.local_workspace()?;
+    let before = edited.clone();
+    edited.restore_item("w", &restored).unwrap();
+    edited.move_item(&moved, "home:pinned", 0, false).unwrap();
+    mac.queue_workspace(&before, &edited)?;
+    let tx = db.unchecked_transaction()?;
+    crate::storage::write_ops(&tx, &edited.to_ops(), false)?;
+    tx.commit()?;
+    let (pin, head) = successor()?;
+    if replace {
+        db.execute_batch("CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
+            BEGIN SELECT RAISE(ABORT, 'interrupted'); END")?;
+        let keys = ItemKeys::new(&READ, [42; 16], 1);
+        let pages = receive::Pages { head: 2, ..Default::default() };
+        assert!(mac.install_current(&keys, 2, pin, vec![], pages, head, sample(1), None,
+            Some(reset::ResetOrigin::Replacement(pins.read()?))).is_err());
+        let before = mac.local_workspace()?;
+        assert!(before.items.contains_key(&gone) && before.history_purges.is_empty());
+        db.execute_batch("DROP TRIGGER interrupt")?;
+        assert_eq!(mac.save().unwrap_err().0, "Reopen interrupted sync writer");
+        edited.rename_tab(&late, "Edited after staging").unwrap();
+        let tx = db.unchecked_transaction()?;
+        capture(&tx, &before, &edited, None, None)?;
+        crate::storage::write_ops(&tx, &edited.to_ops(), false)?;
+        tx.commit()?;
+    } else {
+        let relay = pages(2, head);
+        if review {
+            assert!(poll(&mut mac, &relay, 1).is_err());
+            mac.decide(mac.review().unwrap(), true)?;
+        }
+        assert_eq!(poll(&mut mac, &relay, if review { 1 } else { 30 })?, Progress::Current);
+    }
+    let saved = Replica::open(&db, &pins)?.local_workspace()?;
+    assert!(!saved.items.contains_key(&gone));
+    assert_eq!(saved.items.contains_key(&late), replace);
+    let expected = if replace { BTreeSet::from([&gone]) } else { BTreeSet::from([&gone, &late]) };
+    assert_eq!(saved.history_purges.values().map(|(_, id, _)| id).collect::<BTreeSet<_>>(), expected);
+    assert_eq!(saved.history_purges.len(), expected.len());
+    assert_eq!(Replica::open(&db, &pins)?.local_workspace()?.history_purges, saved.history_purges);
+    Ok(())
+}
+
 fn thirty_days_away(packed_restore: bool) -> Result<()> {
     let file = tempfile::NamedTempFile::new().unwrap();
     let pins = std::sync::Arc::new(Pins::default());

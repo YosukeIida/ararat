@@ -6857,7 +6857,11 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
         a.show_space("w".into(), "home".into()).unwrap();
         a.create_tab("w".into(), "https://rejoin.test".into()).unwrap();
     }
-    a.run_replica_sync(current.credential_bytes().unwrap(), mac.clone(), true, true).unwrap();
+    let sync = || { a.run_replica_sync(current.credential_bytes().unwrap(), mac.clone(), true, true).unwrap(); };
+    sync();
+    if !another && copy.is_none() {
+        collect_through_head(&mac, &current, || { advance(61_000); sync(); });
+    }
     assert!(!tabs(&a).contains(&returning));
     let (a, mac, current) = if another {
         SECOND_GROUP.store(true, SeqCst);
@@ -6924,6 +6928,8 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
         (b, Some(id))
     } else { (open(&path, other.clone()), None) };
     assert!(!b.replica_retired().unwrap());
+    assert_eq!(b.store.replica_local().unwrap().history_purges.values().map(|(_, id, _)| id).collect::<Vec<_>>(),
+        if another { vec![] } else { vec![&returning] });
     let new = joined.device.keys.candidate().unwrap().id;
     assert_ne!(old, new);
     assert_eq!(joined.replica_devices().unwrap().len(), 2);
@@ -7189,10 +7195,62 @@ fn collected_copy(rotate: bool, pinned: bool, delayed: bool) {
     assert_eq!(result.pending, 0);
     assert!(copy.log.lock().unwrap().iter().filter(|row| row.2.ends_with("/ack") && row.3 == 200).count() >= 2);
     assert!(!tabs(&restored).contains(&gone));
+    assert_eq!(restored.store.replica_local().unwrap().history_purges.values()
+        .filter(|(_, id, _)| id == &gone).count(), 1);
     assert_eq!(tabs(&restored).into_iter().collect::<std::collections::BTreeSet<_>>(),
                tabs(&a).into_iter().collect());
     assert_eq!(copy.log.lock().unwrap().iter().filter(|row| row.2.ends_with("/membership") && row.3 == 200).count(), 1);
     assert!(matches!(sync(), Err(CoreError::Sync { message, .. }) if message == "Writer replaced"));
+}
+
+#[test]
+#[ignore]
+fn replacement_keeps_history_of_a_tab_made_again_under_its_id() { replaced_copy_history(false); }
+
+#[test]
+#[ignore]
+fn replacement_after_rotation_keeps_history_of_a_tab_made_again_under_its_id() { replaced_copy_history(true); }
+
+fn replaced_copy_history(rotate: bool) {
+    use ararat_core::model::{Op, Record};
+    let (a, mac, dir, group) = creator();
+    let mut keys = group.credential_bytes().unwrap();
+    let open_tab = |url: &str| {
+        let before = tabs(&a);
+        a.create_tab("w".into(), url.into()).unwrap();
+        tabs(&a).into_iter().find(|id| !before.contains(id)).unwrap()
+    };
+    let [gone, remade, stored] = ["https://gone.test", "https://remade.test", "https://stored.test"].map(open_tab);
+    assert_eq!(a.run_replica_sync(keys.clone(), mac.clone(), true, true).unwrap().pending, 0);
+    let path = dir.join("old.sqlite");
+    rusqlite::Connection::open(dir.join("a.sqlite")).unwrap()
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+    let row = a.workspace.lock().unwrap().items[&remade].clone();
+    for id in [&gone, &remade, &stored] { a.archive_item("w".into(), id.clone()).unwrap(); }
+    for id in [&gone, &remade] { a.delete_archive_item("w".into(), id.clone()).unwrap(); }
+    let collect = || collect_through_head(&mac, &group, || {
+        advance(61_000);
+        assert_eq!(a.run_replica_sync(keys.clone(), mac.clone(), true, true).unwrap().pending, 0);
+    });
+    collect();
+    let op = Op::Put(Record::Item(row));
+    a.store.write_confirmed(vec![op.clone()]).unwrap();
+    a.workspace.lock().unwrap().apply(&op);
+    collect();
+    if rotate {
+        switch_epoch(&a, &mac, &group);
+    }
+    let copy = Arc::new(Mac::default());
+    *copy.pins.lock().unwrap() = mac.pins.lock().unwrap().clone();
+    let restored = open(&path, copy.clone());
+    let approved = restored.review_replica_replacement(keys.clone(), copy.clone()).unwrap();
+    assert!(approved.reset.is_some());
+    keys = restored.replace_replica_writer(keys.clone(), approved, copy.clone()).unwrap();
+    assert_eq!(restored.run_replica_sync(keys, copy, true, true).unwrap().matched, Some(0));
+    let saved = restored.store.replica_local().unwrap();
+    assert!(!saved.items.contains_key(&gone));
+    assert!(saved.items.contains_key(&remade) && saved.is_archived(&stored));
+    assert_eq!(saved.history_purges.values().map(|(_, id, _)| id).collect::<Vec<_>>(), [&gone]);
 }
 
 fn stage_recovery(workspace: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &SyncGroupAction, backup: String, lost: Vec<Vec<u8>>) -> Result<(), CoreError> {

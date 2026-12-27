@@ -4983,6 +4983,24 @@ func resetVerificationFailureMessage(_ reason: String) async throws {
 }
 
 @Test @MainActor
+func reimportExplainsWhySendingWaitsAndRetriesAutomatically() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    store.pollError = .Sync(message: "Waiting for deletion collection", kind: .other)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.error != nil && !model.status.receiving }
+    #expect(syncErrorText(model.status) == "The sync server still has a deletion record for an item you imported again. Your edits stay on this Mac. Ararat will retry automatically.")
+    store.pollError = nil
+    sync.tick(now: .now + .seconds(305))
+    try await waitUntil { model.status.error == nil && model.status.membershipAvailable }
+    #expect(store.polls.count == 2)
+}
+
+@Test @MainActor
 func signedRosterDepartureFloorMessage() async throws {
     let (path, platform, store, slot) = try statusParts()
     store.recordPolls = true
