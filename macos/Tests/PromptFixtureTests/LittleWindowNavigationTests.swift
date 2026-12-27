@@ -42,8 +42,8 @@ import Testing
         return openPopup?(url, profile, frame, external, untrusted) ?? false
     }
     @objc func refreshPeekPreferences() {}
-    @objc(configureBlocked:pending:fallback:crashAfterDrainForCheck:)
-    func configureBlocked(_ directories: [String], pending: String?, fallback: String?, crash: Bool) {}
+    @objc(configureBlocked:pending:fallback:checkpointForCheck:)
+    func configureBlocked(_ directories: [String], pending: String?, fallback: String?, checkpoint: String?) {}
     @objc(close) func close() { closeRequests += 1 }
     @objc(window) func window() -> NSWindow { value }
     @objc(isClosing) func isClosing() -> Bool { closing }

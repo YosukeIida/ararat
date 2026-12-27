@@ -15,7 +15,7 @@ final class StartupProfiles: NSObject, ARProfileDeletionAPI {
     var begin: (@MainActor () -> Bool)?
     var progress: (@MainActor (ARProfileDeletionPhase) -> Void)?
     var finish: (@MainActor (ARProfileDeletionResult, String?) -> Void)?
-    func configureBlocked(_ directories: [String], pending: String?, fallback: String?, crashAfterDrainForCheck: Bool) {
+    func configureBlocked(_ directories: [String], pending: String?, fallback: String?, checkpointForCheck: String?) {
         blocked = directories
         self.fallback = fallback
     }

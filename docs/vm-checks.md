@@ -1008,7 +1008,7 @@ after clicking Not Now.
 
 Four more launches stop with SIGKILL after the intent is saved, after
 Chromium windows and history writes have drained, after Chromium
-unregisters the target, and after the workspace commits deletion. The runner
+unregisters the target (before its directory is gone when possible), and after the workspace commits deletion. The runner
 requires the expected checkpoint and signal status before relaunching
 the same fixture. It checks the resulting workspace, `archive_preserved`,
 Chromium registry, and directory cleanup after every relaunch.

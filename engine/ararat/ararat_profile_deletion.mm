@@ -236,7 +236,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
   BOOL helper_started_;
   BOOL history_drained_;
   BOOL registration_saved_;
-  BOOL crash_after_drain_for_check_;
+  NSString* checkpoint_for_check_;
   NSUInteger generation_;
   ARProfileDeletionPhase phase_;
   __weak NSWindow* original_key_window_;
@@ -246,9 +246,8 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
 }
 
 - (void)configureBlocked:(NSArray<NSString*>*)directories pending:(NSString*)pending fallback:(NSString*)fallback
-  crashAfterDrainForCheck:(BOOL)crashAfterDrainForCheck {
-  crash_after_drain_for_check_ = crashAfterDrainForCheck;
-  resume_deletion = pending != nil;
+  checkpointForCheck:(NSString*)checkpoint {
+  checkpoint_for_check_ = [checkpoint copy];
   forbidden = [NSMutableSet set];
   for (NSString* directory in directories) [forbidden addObject:Key(directory)];
   g_ararat_forbid_profile_window = &Blocked;
@@ -307,6 +306,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
     ScopedListPrefUpdate deleted(local_state, prefs::kProfilesDeleted);
     deleted->Append(name);
   }
+  resume_deletion = pending || !local_state->GetList(prefs::kProfilesDeleted).empty();
 }
 
 - (NSArray<NSString*>*)regularDirectories {
@@ -484,13 +484,20 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
     return;
   }
   if (disk == Disk::kDirectory) {
+    if ([checkpoint_for_check_ isEqual:@"unregistered"] && name == "Default") {
+      local_state->CommitPendingWrite(base::BindOnce([] {
+        std::fprintf(stderr, "ararat-trace: profiledelete checkpoint=unregistered\n");
+        kill(getpid(), SIGKILL);
+      }));
+      return;
+    }
     [self setPhase:ARProfileDeletionPhaseDeleting];
     target_keep_alive_.reset();
     const auto now = base::TimeTicks::Now();
     if ((removing_ && removing_->load()) || (now >= deadline_ && !AfterStartupTaskUtils::IsBrowserStartupComplete()))
       deadline_ = now + base::Seconds(30);
     if (now >= deadline_)
-      [self finish:@"Chromium has not removed this profile directory. Retry to check again." result:ARProfileDeletionResultFailed];
+      [self finish:@"Chromium has not removed this profile directory. Quit and reopen Ararat to try again." result:ARProfileDeletionResultFailed];
     else
       [self poll];
     return;
@@ -654,7 +661,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
     return;
   }
   if (!ValidDirectory(manager, target_)) { [self finish:@"The profile directory changed." result:ARProfileDeletionResultFailed]; return; }
-  if (crash_after_drain_for_check_ && target_.BaseName().value() == "Default") {
+  if ([checkpoint_for_check_ isEqual:@"drained"] && target_.BaseName().value() == "Default") {
     std::fprintf(stderr, "ararat-trace: profiledelete checkpoint=drained\n");
     kill(getpid(), SIGKILL);
   }
