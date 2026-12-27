@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::model::{Id, Item, ItemKind, Kind, Lifecycle, Op, Profile, ProfileDeletionState, Record, Settings, SplitSide, WindowState, Workspace};
+use crate::model::{Id, Item, ItemKind, Kind, Lifecycle, Op, Profile, ProfileDeletionState, Record, Settings, SidebarTree, SplitSide, WindowState, Workspace};
 
 pub const HISTORY_LIMIT: usize = 50;
 
@@ -949,8 +949,9 @@ impl Workspace {
             return Err(EditError("This space is needed to finish deleting a profile.".into()));
         }
         let neighbour = &self.spaces[if index + 1 < self.spaces.len() { index + 1 } else { index - 1 }].id;
+        let tree = SidebarTree::new(self);
         let changing: HashSet<_> = [&space.pinned, &space.today].into_iter().chain(space.favorites.iter())
-            .flat_map(|root| self.outline_entries(root).into_iter().map(|(_, item, _)| item.id.clone())).collect();
+            .flat_map(|root| tree.outline_entries(root).into_iter().map(|(_, item, _)| item.id.clone())).collect();
         let changed_at = self.lifecycle_time();
         let mut ids: Vec<_> = changing.iter().collect();
         ids.sort();
@@ -1155,6 +1156,7 @@ impl Workspace {
     }
 
     pub fn archive_except(&self, waiting: &HashSet<Id>) -> Vec<&crate::model::Item> {
+        let tree = std::cell::LazyCell::new(|| SidebarTree::new(self));
         let mut items: Vec<_> = self
             .items
             .values()
@@ -1164,7 +1166,7 @@ impl Workspace {
                         || self.item_profile_is_retired(&item.id))
                     && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. })
                     && (!matches!(item.kind, ItemKind::Split { .. })
-                        || self
+                        || tree
                             .outline_entries(&item.id)
                             .iter()
                             .any(|(_, child, _)| !waiting.contains(&child.id) && matches!(child.kind, ItemKind::Tab { .. })))
@@ -1419,7 +1421,7 @@ impl Workspace {
             }.into()))?;
         let space_id = space.id.clone();
         let new_profile = space.profile.clone();
-        self.place_restored_item(&mut item, space, stranded);
+        self.place_restored_item(&mut item, space, stranded, || self.children(&space.today).first().copied());
         let now = self.lifecycle_time();
         let mut ops = self.expand_ancestors(item.membership.parent.as_deref());
         let mut next = self.clone();
@@ -1429,7 +1431,8 @@ impl Workspace {
         item.archive = None;
         item.lifecycle_changed_at = now;
         ops.push(Op::Put(Record::Item(item)));
-        for (_, member, _) in self.outline_entries(id) {
+        let members = if self.children(id).is_empty() { Vec::new() } else { self.outline_entries(id) };
+        for (_, member, _) in members {
             if !self.ancestors(&member.id).take_while(|ancestor| ancestor.id != id)
                 .all(|ancestor| ancestor.profile_id == self.items[id].profile_id) { continue; }
             let mut member = member.clone();
@@ -1469,10 +1472,10 @@ impl Workspace {
         exact.or_else(|| self.fallback_today(item, owner, profile, source))
     }
 
-    fn place_restored_item(&self, item: &mut Item, space: &crate::model::Space, stranded: bool) {
+    fn place_restored_item<'a>(&self, item: &mut Item, space: &crate::model::Space, stranded: bool, first: impl FnOnce() -> Option<&'a Item>) {
         if stranded || item.membership.parent.as_deref().is_none_or(|parent|
             self.destination_space(item, parent, item.profile_id, Some(&space.profile), true).is_none()) {
-            item.membership.order = crate::order::key_between(None, self.children(&space.today).first().map(|item| item.membership.order.as_str()));
+            item.membership.order = crate::order::key_between(None, first().map(|item| item.membership.order.as_str()));
             item.membership.previous_parent = item.membership.parent.replace(space.today.clone());
         }
     }
@@ -1630,7 +1633,8 @@ impl Workspace {
         self.check_tree().map_err(EditError)?;
         let today = self.spaces.iter().find(|entry| entry.id == space).map(|entry| entry.today.clone())
             .ok_or_else(|| EditError(format!("unknown space {space}")))?;
-        let outline = self.outline_entries(&today);
+        let tree = SidebarTree::new(self);
+        let mut outline = tree.outline_entries(&today);
         let start = if let Some(anchor) = below {
             let mut view = self.clone();
             view.repair_tree();
@@ -1647,7 +1651,7 @@ impl Workspace {
                 && !item.membership.parent.as_ref().and_then(|id| self.items.get(id)).is_some_and(|parent| matches!(parent.kind, ItemKind::Split { .. }))
                 && match item.kind {
                     ItemKind::Tab { .. } => true,
-                    ItemKind::Split { .. } => self.has_open_tab(&item.id),
+                    ItemKind::Split { .. } => tree.has_open_tab(&item.id),
                     _ => false,
                 }
         }).collect();
@@ -1656,8 +1660,14 @@ impl Workspace {
         let now = self.lifecycle_time();
         let mut next = self.clone();
         let mut ops = Vec::new();
+        let mut closing_from_end = below.is_some();
         for position in positions {
             ops.extend(next.finish_listed_item(&outline[position].1.id, true, "tabs", now, Some((&outline, position)))?);
+            if closing_from_end {
+                closing_from_end = !outline[position + 1..].iter().skip_while(|(depth, _, _)| *depth > 0)
+                    .any(|(_, item, visible)| *visible && matches!(item.kind, ItemKind::Tab { .. }));
+                if closing_from_end { outline.truncate(position); }
+            }
         }
         let items = ops.iter().filter_map(|op| match op {
             Op::Put(Record::Item(item)) if item.lifecycle == Lifecycle::Archived && item.lifecycle_changed_at == now => Some(item.clone()),
@@ -1671,17 +1681,18 @@ impl Workspace {
         self.check_tree().map_err(EditError)?;
         let now = self.lifecycle_time();
         let mut ops = Vec::new();
+        let tree = SidebarTree::new(self);
         for original in &batch.items {
             let Some(item) = self.items.get(&original.id) else { continue };
             let mut item = item.clone();
             if &item != original || item.lifecycle != Lifecycle::Archived || item.lifecycle_changed_at != batch.changed_at { continue; }
             let profile = self.placement_profile(&item);
             let Some(space) = self.restore_space(&item, item.profile_id, profile.as_ref(), false) else { continue };
-            self.place_restored_item(&mut item, space, false);
+            self.place_restored_item(&mut item, space, false, || tree.children(&space.today).first().copied());
             item.lifecycle = Lifecycle::Unloaded;
             item.archive = None;
             item.lifecycle_changed_at = now;
-            for (_, member, _) in self.outline_entries(&item.id) {
+            for (_, member, _) in tree.outline_entries(&item.id) {
                 let was_grouped = member.archive.as_ref().is_some_and(|info| info.group.as_deref() == Some(item.id.as_str()));
                 if was_grouped || (member.lifecycle == Lifecycle::Open && self.ancestors(&member.id).take_while(|ancestor| ancestor.id != item.id)
                     .all(|ancestor| matches!(ancestor.lifecycle, Lifecycle::Open | Lifecycle::Unloaded))) {
@@ -1779,11 +1790,11 @@ impl Workspace {
             ops.retain(|op| matches!(op, Op::Put(Record::Item(item)) if item.id == id));
         }
         ops.extend(purge);
-        let mut windows: Vec<_> = self.windows.values().cloned().collect();
+        let mut windows: Vec<_> = self.windows.values().collect();
         windows.sort_by(|a, b| a.id.cmp(&b.id));
         let eligible = |item: &Item| !changing.contains(&item.id) && (today || item.lifecycle == Lifecycle::Open);
-        for mut state in windows {
-            let before = state.clone();
+        for before in windows {
+            let mut state = before.clone();
             if state.selected.as_ref().is_some_and(|selected| changing.contains(selected)
                 || self.items.get(selected).is_some_and(|item| matches!(item.kind, ItemKind::Split { .. })
                     && self.ancestors(id).any(|ancestor| ancestor.id == *selected)
@@ -1800,6 +1811,8 @@ impl Workspace {
                 }
                 let in_space = |id: &str| state.shown_space.as_deref().is_some_and(|space| self.is_in_space(id, space));
                 let candidate = |id: &str| {
+                    #[cfg(any(test, feature = "test-counts"))]
+                    crate::model::SUCCESSOR_PROBES.with(|count| count.set(count.get() + 1));
                     let item = self.items.get(id)?;
                     (matches!(item.kind, ItemKind::Tab { .. }) && eligible(item)
                         && in_space(id) && self.ancestors(id).take_while(|row| !matches!(row.kind, ItemKind::Container))
@@ -1815,7 +1828,7 @@ impl Workspace {
             }
             // A later Today close can still select an unloaded row from history.
             state.history.retain(|id| !changing.contains(id));
-            if state != before {
+            if state != *before {
                 state.changed_at = changed_at;
                 ops.push(Op::Put(Record::Window(state)));
             }
@@ -2064,9 +2077,10 @@ impl Workspace {
         let protected = view.archive_selection_protection();
         let mut expired = std::collections::HashMap::new();
         let mut outlines = Vec::new();
+        let tree = SidebarTree::new(&view);
         for space in &view.spaces {
             let threshold = view.archive_after.get(&space.profile).copied().unwrap_or_default().millis() / 60_000;
-            let outline = view.outline_entries(&space.today);
+            let outline = tree.outline_entries(&space.today);
             for (_, item, _) in &outline {
                 if !matches!(item.kind, ItemKind::Tab { .. }) || view.is_archived(&item.id) {
                     continue;
@@ -2111,9 +2125,10 @@ impl Workspace {
         let mut stamp = None;
         let mut outlines = Vec::new();
         let mut ops = Vec::new();
+        let tree = SidebarTree::new(self);
         for space in &self.spaces {
             let threshold = self.archive_after.get(&space.profile).copied().unwrap_or_default().millis();
-            let outline = self.outline_entries(&space.today);
+            let outline = tree.outline_entries(&space.today);
             for (_, item, _) in &outline {
                 if matches!(item.kind, ItemKind::Tab { .. }) && matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
                 {
