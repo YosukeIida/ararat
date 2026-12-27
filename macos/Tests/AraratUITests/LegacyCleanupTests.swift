@@ -265,11 +265,17 @@ func pendingResetKeepsTheCandidateWhenOnlyItsRecoveryGroupChanged() throws {
     let sync = WorkspaceSync(store: store, path: path, platform: pins, slot: current, installed: {})
     let deployment = SyncDeployment(origin: "https://relay.test", generation: Data(repeating: 3, count: 16),
                                     operator: Data(repeating: 4, count: 32))
-    #expect(try !sync.prepareCreate(deployment: deployment, choices: "{}").isEmpty)
+    let provision = try sync.prepareCreate(deployment: deployment, choices: "{}")
+    #expect(provision.command.hasPrefix("sync-operator approve "))
+    let link = try syncPairingLink(deployment: deployment, rendezvous: Data(count: 16))
     var requested = false
     pins.onRequest = { requested = true }
+    #expect(throws: CoreError.self) { try sync.importProof("unrelated text", choices: "{}") }
+    #expect(throws: CoreError.self) { try sync.joinPair(link: "ararat-sync:AAAAAAAAAAAAAAAAAAAAAA", code: "12345678") }
+    #expect(throws: CoreError.self) { try sync.joinPair(link: link, code: "") }
+    #expect(!requested)
     #expect(throws: (any Error).self) {
-        try sync.joinPair(deployment: deployment, link: "AAAAAAAAAAAAAAAAAAAAAA", code: "12345678")
+        try sync.joinPair(link: link, code: "12345678")
     }
     #expect(requested)
 }

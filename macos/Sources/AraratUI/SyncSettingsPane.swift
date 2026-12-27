@@ -165,7 +165,7 @@ final class SyncSettingsModel: ObservableObject {
     var announceOperation: @MainActor (String) -> Void = SyncSettingsModel.announce
     @Published var choices = SyncSettingsChoices()
     @Published var oversized: [OversizedRecord] = []
-    @Published var provision: Data?
+    @Published var provision: SyncProvision?
     @Published var invite: WorkspaceSyncInvite?
     @Published var pairApproval: String?
     @Published var pairing = false
@@ -646,7 +646,9 @@ struct SyncSettingsPane: View {
     }
 
     @StateObject private var model: SyncSettingsModel
-    @State private var origin = "https://ararat-sync.iodine2.net"
+    private static let defaultServer = defaultSyncDeployment()
+    @State private var customServer = false
+    @State private var origin = ""
     @State private var generation = ""
     @State private var operatorKey = ""
     @State private var pairingLink = ""
@@ -855,12 +857,17 @@ struct SyncSettingsPane: View {
         card("Set up sync", marker: "sync-setup") {
             if model.rootMode == nil {
                 if !model.status.canRejoin {
+                    deploymentFields
                     let create = "Create a sync group"
                     Button(create) {
-                        model.rootMode = .create
-                        model.choices = SyncSettingsChoices()
-                        model.run({ try JSONDecoder().decode([OversizedRecord].self, from: Data($0.preflight().utf8)) }) {
-                            model.oversized = $0
+                        withDeployment { deployment in
+                            model.provision = nil
+                            model.choices = SyncSettingsChoices()
+                            model.run({ try JSONDecoder().decode([OversizedRecord].self, from: Data($0.preflight().utf8)) }) {
+                                model.rootMode = .create
+                                model.oversized = $0
+                                if $0.isEmpty { createRequest(deployment) }
+                            }
                         }
                     }
                     .background { SettingsMarker(id: "sync-create", text: create) }
@@ -885,29 +892,51 @@ struct SyncSettingsPane: View {
                         ? "Waiting for your other Mac to finish pairing." : "Click Approve Pairing to continue."
                     Text(waiting).background { SettingsMarker(id: "sync-setup-waiting", text: waiting) }
                 } else {
-                    deploymentFields
                     if mode == .create { createControls }
-                    if mode == .pairing {
-                        TextField("Pairing link or rendezvous ID", text: $pairingLink)
-                        SecureField("Pairing code", text: $pairingCode)
-                        Button("Start pairing") {
-                            withDeployment { deployment in
-                                let link = pairingLink
-                                let code = Self.pastedCode(pairingCode)
-                                pairingCode = ""
-                                model.run({ try $0.joinPair(deployment: deployment, link: link, code: code) }) {
-                                    model.pairing = true
-                                }
-                            }
-                        }
-                        .disabled(pairingCode.isEmpty || pairingLink.isEmpty)
-                    }
+                    if mode == .pairing { joinControls }
                     Button("Back") {
                         pairingCode = ""
+                        pairingLink = ""
+                        model.provision = nil
+                        model.error = nil
                         model.rootMode = nil
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder private var joinControls: some View {
+        let link = pairingLink
+        let invitation = try? parseSyncPairingLink(link: link)
+        TextField("Paste pairing link", text: $pairingLink)
+            .onChange(of: pairingLink) { pairingCode = "" }
+        if let invitation {
+            Text("Check the server against your other Mac before pairing.")
+            serverLine(invitation.deployment)
+        } else if !link.isEmpty {
+            Text("Update Ararat on both Macs and paste a new pairing link.")
+        }
+        SecureField("8-digit code", text: $pairingCode)
+        Button("Start pairing") {
+            let code = Self.pastedCode(pairingCode)
+            pairingCode = ""
+            model.run({ try $0.joinPair(link: link, code: code) }) { model.pairing = true }
+        }
+        .disabled(invitation == nil || Self.pastedCode(pairingCode).utf8.count != 8)
+    }
+
+    private func createRequest(_ deployment: SyncDeployment) {
+        let choices = model.choices
+        model.run({ try $0.prepareCreate(deployment: deployment, choices: choices.json()) }) {
+            model.provision = $0
+        }
+    }
+
+    private func copy(_ value: String) {
+        NSPasteboard.general.clearContents()
+        if !NSPasteboard.general.setString(value, forType: .string) {
+            model.error = "Couldn’t copy. Select the text and copy it again."
         }
     }
 
@@ -919,40 +948,30 @@ struct SyncSettingsPane: View {
                 OversizedNotice(record: record) { model.choices.exclude(record) }
             }
         }
-        if !model.oversized.isEmpty {
-            Button("Review Later") { model.rootMode = nil }
-        }
-        Button("Export public provisioning request…") {
-            withDeployment { deployment in
+        if let provision = model.provision {
+            Text("Run this command on the operator’s Mac. Check that the numbers match before typing y.")
+            HStack {
+                ScrollView(.horizontal) {
+                    Text(verbatim: provision.command).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                }
+                Button("Copy") { copy(provision.command) }
+            }
+            Text("Check number: \(provision.number)").monospacedDigit()
+            Text("Paste the proof from sync-operator.")
+            Button("Paste") {
+                guard let proof = NSPasteboard.general.string(forType: .string), proof.utf8.count <= 5464 else {
+                    model.error = "Copy the proof from sync-operator and paste it again."
+                    return
+                }
                 let choices = model.choices
-                model.run({ try $0.prepareCreate(deployment: deployment, choices: choices.json()) }) { request in
-                    model.provision = request
-                    let panel = NSSavePanel()
-                    panel.nameFieldStringValue = "Ararat Sync Provisioning.cbor"
-                    if panel.runModal() == .OK, let url = panel.url {
-                        do { try request.write(to: url, options: .atomic) }
-                        catch { model.error = error.localizedDescription }
-                    }
-                }
+                model.run({ try $0.importProof(proof, choices: choices.json()) }) { model.preview = $0 }
             }
-        }
-        .disabled(model.oversized.contains { !$0.allowed || !model.choices.keepLocal.contains($0.key) })
-        if model.provision != nil {
-            Button("Import signed operator proof…") {
-                withDeployment { deployment in
-                    let panel = NSOpenPanel()
-                    panel.allowsMultipleSelection = false
-                    guard panel.runModal() == .OK, let url = panel.url else { return }
-                    let choices = model.choices
-                    model.run({
-                        let handle = try FileHandle(forReadingFrom: url)
-                        defer { try? handle.close() }
-                        let proof = try handle.read(upToCount: 4097) ?? Data()
-                        guard proof.count <= 4096 else { throw CoreError.Store(message: "The operator proof is too large.") }
-                        return try $0.importProof(proof, deployment: deployment, choices: choices.json())
-                    }) { model.preview = $0 }
-                }
+        } else {
+            if !model.oversized.isEmpty {
+                Button("Review Later") { model.rootMode = nil }
             }
+            Button("Create a sync group") { withDeployment(createRequest) }
+                .disabled(model.oversized.contains { !$0.allowed || !model.choices.keepLocal.contains($0.key) })
         }
     }
 
@@ -1019,9 +1038,11 @@ struct SyncSettingsPane: View {
                     Image(nsImage: qr).interpolation(.none).resizable().frame(width: 132, height: 132)
                         .accessibilityLabel("Pairing link QR code")
                 }
-                Text(invite.link).textSelection(.enabled)
+                Text(verbatim: invite.link).textSelection(.enabled)
+                Button("Copy Link") { copy(invite.link) }
                 Text(invite.code).font(.system(.title3, design: .monospaced))
                 Text("Expires at \(invite.expires.formatted(date: .omitted, time: .shortened)).")
+                Text("If the link isn’t recognized, update Ararat on both Macs and create a new invitation.")
             }
             if let identity = model.pairApproval {
                 Text("Verify that both Macs show this device ID before approving.")
@@ -1060,7 +1081,13 @@ struct SyncSettingsPane: View {
         }
     }
 
+    private var setupServer: SyncDeployment {
+        if model.status.canRejoin, let saved = model.status.deployment { return saved }
+        return Self.defaultServer
+    }
+
     private func withDeployment(_ action: (SyncDeployment) -> Void) {
+        guard customServer else { return action(setupServer) }
         guard let generation = WorkspaceSync.decodeBase64url(generation, count: 16),
               let key = WorkspaceSync.decodeBase64url(operatorKey, count: 32) else {
             model.error = "Enter a 22-character generation and a 43-character operator public key in unpadded base64url."
@@ -1070,11 +1097,32 @@ struct SyncSettingsPane: View {
     }
 
     @ViewBuilder private var deploymentFields: some View {
-        TextField("Sync server origin", text: $origin)
-        TextField("Deployment generation", text: $generation)
-        TextField("Operator public key", text: $operatorKey)
-        Text("Use unpadded base64url for the generation (22 characters) and public key (43 characters).")
-            .font(.caption)
+        if customServer {
+            TextField("Sync server origin", text: $origin)
+            TextField("Deployment generation", text: $generation)
+            TextField("Operator public key", text: $operatorKey)
+            Button("Use original server") { customServer = false }
+        } else {
+            if setupServer == Self.defaultServer {
+                Text("The Ararat sync server is private. Its operator must approve new groups.")
+            } else {
+                serverLine(setupServer)
+            }
+            Button("Use another sync server…") {
+                origin = setupServer.origin
+                generation = WorkspaceSync.base64url(setupServer.generation)
+                operatorKey = WorkspaceSync.base64url(setupServer.operator)
+                customServer = true
+            }
+        }
+    }
+
+    private func serverLine(_ server: SyncDeployment) -> some View {
+        let label = server == Self.defaultServer ? "Ararat sync server"
+            : "\(server.origin) · \(WorkspaceSync.base64url(server.operator))"
+        return ScrollView(.horizontal) {
+            Text(verbatim: label).font(.caption.monospaced()).textSelection(.enabled)
+        }
     }
 
 

@@ -943,6 +943,7 @@ private final class ApprovalSponsor: SyncPairingSponsor, @unchecked Sendable {
 }
 
 private final class ApprovalGroup: SyncGroupAction, @unchecked Sendable {
+    override func deployment() -> SyncDeployment { defaultSyncDeployment() }
     let sponsor = ApprovalSponsor(noHandle: .init())
     override func createInvitation(platform: SyncPlatform) throws -> SyncPairingInvitation {
         SyncPairingInvitation(sponsor: sponsor, rendezvous: Data(count: 16), code: "12345678", expires: 0)
@@ -1013,6 +1014,7 @@ func approveAgainAfterSyncRecovers() async throws {
 }
 
 private final class FailingSponsor: SyncGroupAction, @unchecked Sendable {
+    override func deployment() -> SyncDeployment { defaultSyncDeployment() }
     var failure = CoreError.Sync(message: "Relay request failed", kind: .temporaryNetwork)
     private(set) var requests = 0
 
@@ -2789,6 +2791,25 @@ func stoppedSecondRestoreNamesItsEarlierEntry(entry: String, restart: Bool) asyn
         : nil))
 }
 
+@Test @MainActor
+func rejoiningKeepsTheSavedServerWhenALinkNamesAnother() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.retired = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick(force: true)
+    try await waitUntil { model.status.canRejoin }
+    #expect(model.status.deployment?.origin == "https://relay.test")
+    let link = try syncPairingLink(deployment: defaultSyncDeployment(), rendezvous: Data(count: 16))
+    #expect(throws: CoreError.Store(message: "Use a link from another Mac on your sync server.")) {
+        try sync.joinPair(link: link, code: "12345678")
+    }
+    #expect(model.status.deployment?.origin == "https://relay.test")
+    #expect(!slot.contains(.pairing) && !slot.contains(.rejoin))
+}
+
 @Test(arguments: [true, false]) @MainActor
 func pairingAgainNamesTheEarlierEntryInDevices(listed: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
@@ -4440,7 +4461,7 @@ func cancelRecoveryWithChangedPhrase() async throws {
     if state != "absent" {
         let deployment = SyncDeployment(origin: "http://127.0.0.1:1", generation: Data(count: 16), operator: Data(count: 32))
         #expect(throws: CoreError.self) {
-            try sync.joinPair(deployment: deployment, link: WorkspaceSync.base64url(Data(count: 16)), code: "00000000")
+            try sync.joinPair(link: syncPairingLink(deployment: deployment, rendezvous: Data(count: 16)), code: "00000000")
         }
     }
     #expect(model.status.movedNotice == nil)
