@@ -31,6 +31,7 @@ fn reimport_waits_for_the_server_to_collect_the_deletion_then_sends() {
         inner: &'a LocalState,
         deletion: Value,
         collected: bool,
+        acks: std::cell::RefCell<Vec<Value>>,
     }
     impl Transport for Relay<'_> {
         fn execute(&self, request: Request) -> Result<Response, StoreError> {
@@ -39,6 +40,7 @@ fn reimport_waits_for_the_server_to_collect_the_deletion_then_sends() {
             if request.url.ends_with("/ack") {
                 let ack = decode(&request.body, LOG_LIMIT)?;
                 let row = if ack.is_null() { Value::Null } else {
+                    self.acks.borrow_mut().push(tuple::<5>(&tuple::<2>(&ack)[0])[2].clone());
                     let time = tuple::<5>(&tuple::<2>(&ack)[0])[4].clone();
                     array([ack.clone(), ack, time])
                 };
@@ -72,7 +74,7 @@ fn reimport_waits_for_the_server_to_collect_the_deletion_then_sends() {
     world.macs[0].edit(|x| x.delete_folder("folder-docs").unwrap());
     world.send(0);
     let deletion = world.relay.commits.borrow().last().unwrap().clone();
-    let mut relay = Relay { inner: &world.relay, deletion, collected: false };
+    let mut relay = Relay { inner: &world.relay, deletion, collected: false, acks: Default::default() };
     let sync = |mac: &Mac, relay: &Relay| mac.store().with_replica(|r| {
         let client = archive_client(relay, mac.seed);
         r.periodic_sync(&client, &CONTENT, &CONTENT, world.clock / 1000, 128, &mac.workspace).sync
@@ -83,10 +85,23 @@ fn reimport_waits_for_the_server_to_collect_the_deletion_then_sends() {
     world.macs[0].edit(bring);
     assert_eq!(sync(&world.macs[0], &relay).unwrap_err().0, "Waiting for deletion collection");
     assert_eq!(world.macs[0].store().replica_pending().unwrap().sealed, 0);
+    let late = world.macs[0].open_tab("https://edited-while-waiting.test");
+    relay.acks.borrow_mut().clear();
+    for tick in 1..=8 {
+        let result = world.macs[0].store().with_replica(|r| {
+            let client = archive_client(&relay, world.macs[0].seed);
+            r.periodic_sync(&client, &CONTENT, &CONTENT, world.clock / 1000 + tick * 15, 128, &world.macs[0].workspace).sync
+        });
+        assert!(match result { Err(e) => e.0 == "Waiting for deletion collection", Ok(p) => matches!(p, ararat_core::sync::replica::Progress::Wait(_)) });
+    }
+    let head = &tuple::<2>(&tuple::<2>(&relay.deletion)[0])[1];
+    let deleted = tuple::<7>(&tuple::<2>(head)[0])[1].as_integer().unwrap();
+    assert!(!relay.acks.borrow().is_empty());
+    assert!(relay.acks.borrow().iter().all(|position| position.as_integer().unwrap() >= deleted));
     relay.collected = true;
     sync(&world.macs[0], &relay).unwrap();
     world.converge().unwrap();
-    assert!(world.macs[1].workspace.items.contains_key(&tab));
+    assert!(world.macs[1].workspace.items.contains_key(&tab) && world.macs[1].workspace.items.contains_key(&late));
     assert_eq!(world.macs[1].workspace.items["tab-spec"].membership.parent.as_deref(), Some("folder-docs"));
 }
 

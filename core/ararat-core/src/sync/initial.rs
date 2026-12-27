@@ -2369,6 +2369,76 @@ fn initial_order_preserves_both_lists_between_common_rows() {
 }
 
 #[test]
+fn macs_that_rejoin_in_turn_keep_the_shared_space_order() {
+    type Rows = Vec<(String, String)>;
+    fn list(rows: &[(String, String)]) -> Projection {
+        rows.iter().map(|(order, id)| {
+            (Key::v1("space", id), serde_json::to_vec(&serde_json::json!({"order":order})).unwrap())
+        }).collect()
+    }
+    fn sorted(rows: &Projection) -> Rows {
+        let mut rows: Rows = rows.iter().map(|(key, raw)| {
+            (serde_json::from_slice::<Value>(raw).unwrap()["order"].as_str().unwrap().to_owned(), key.id.clone())
+        }).collect();
+        rows.sort();
+        rows
+    }
+    let mut seed = 7u64;
+    let mut next = |n: u64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    let (mut kept, mut moved) = (0, 0);
+    for _ in 0..5_000 {
+        let tied = next(2) == 0;
+        let orders = |next: &mut dyn FnMut(u64) -> u64, i: usize| {
+            if tied { ["F", "V"][next(2) as usize].to_owned() } else { format!("{}V", (b'B' + i as u8) as char) }
+        };
+        let mut shared = Vec::new();
+        for (i, id) in ["b", "d", "m"].iter().enumerate() {
+            if next(3) != 0 { shared.push((orders(&mut next, i), (*id).to_owned())); }
+        }
+        let mut shared = list(&shared);
+        if shared.is_empty() { continue; }
+        for mac in 0..2 {
+            let mut names = BTreeMap::new();
+            let mut rows = Vec::new();
+            for (i, id) in ["a", "b", "c", "d"].iter().enumerate() {
+                let new = if next(2) == 0 { format!("{}{mac}{id}", ["A", "k", "z"][next(3) as usize]) } else { (*id).to_owned() };
+                rows.push((orders(&mut next, i), (*id).to_owned()));
+                names.insert((*id).to_owned(), new);
+            }
+            rows.sort();
+            let before: Vec<_> = rows.iter().map(|(_, id)| names[id].clone()).collect();
+            let renamed: Rows = rows.into_iter().map(|(order, id)| (order, names[&id].clone())).collect();
+            let original = names.iter().filter(|(old, new)| old != new).map(|(old, new)| (new.as_str(), old.as_str())).collect();
+            let mut local = list(&renamed);
+            let mut plain = local.clone();
+            align_orders(&mut local, &shared, &original).unwrap();
+            align_orders(&mut plain, &shared, &BTreeMap::new()).unwrap();
+            if !tied { assert_eq!(local, plain); }
+            let anchors: Vec<_> = before.iter().filter(|id| shared.contains_key(&Key::v1("space", id))).collect();
+            let common: Vec<_> = sorted(&shared).into_iter().filter(|(_, id)| before.contains(id)).collect();
+            let agreed = anchors.iter().map(|id| id.as_str()).eq(common.iter().map(|(_, id)| id.as_str()));
+            let room = common.windows(2).all(|pair| pair[0].0 < pair[1].0);
+            let mut merged = local.clone();
+            merged.extend(shared.clone());
+            if agreed {
+                kept += 1;
+                assert!(shared.iter().all(|(key, raw)| local.get(key).is_none_or(|own| own == raw)));
+                let after: Vec<_> = sorted(&merged).into_iter().map(|(_, id)| id).filter(|id| before.contains(id)).collect();
+                if room { assert_eq!(after, before); }
+            } else {
+                moved += 1;
+                assert_eq!(local, list(&renamed));
+            }
+            shared = merged;
+        }
+    }
+    assert!(kept > 500 && moved > 500);
+}
+
+#[test]
 fn second_approval_places_the_local_space_between_updated_neighbours() {
     let mut local = Workspace::default();
     local.profile_bindings.insert("Default".into(), ProfileId([4; 16]));

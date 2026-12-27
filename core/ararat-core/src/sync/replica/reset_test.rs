@@ -5325,6 +5325,7 @@ fn collected_tab_history(review: bool, replace: bool) -> Result<()> {
         let before = mac.local_workspace()?;
         assert!(before.items.contains_key(&gone) && before.history_purges.is_empty());
         db.execute_batch("DROP TRIGGER interrupt")?;
+        assert_eq!(mac.save().unwrap_err().0, "Reopen interrupted sync writer");
         edited.rename_tab(&late, "Edited after staging").unwrap();
         let tx = db.unchecked_transaction()?;
         capture(&tx, &before, &edited, None, None)?;
