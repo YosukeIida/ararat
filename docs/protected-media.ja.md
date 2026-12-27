@@ -822,7 +822,7 @@ Araratの描画（C1，タブのviewをページのカードに置く方式．`d
 | 0 | Chromium 159への更新が済んだエンジンで，4つのpatchの枠だけを入れる．hookは未設定のままにする | buildが通る．hookが未設定の時，既存の検査の結果が変わらない | 不要 | vizに触る必要が出る．patchのファイルが15個を超えた時は，止めずに，増えた理由と範囲を報告する |
 | 1 | Chromiumの側の全部．User-Agent，Safariの層，鍵の方式，URL用のdemuxer，renderer，Mojoの窓口，CDM，世代，上限，記録の制限．再生ページは，検査の時だけ使う偽の物（WKWebViewを使わず，通知と応答を検査が指示する）にする | 下の「段階1の合格条件」 | 不要 | 一覧の外の文書に変化が出て，1日で直らない |
 | 2 | 本物の再生ページ（非永続のdata store），プレイリストの再構成，区間の取得，content rule list．手元のサーバーの，暗号化していないHLSと，`skd`の鍵のタグを持つHLSを再生する | 下の「段階2の合格条件」 | 不要 | 画面に出さない窓でも，画面の外の窓でも，`_setWindowOcclusionDetectionEnabled:`を使っても音が続かない．WebKitからのhttpかhttpsの接続を0件にできない．手元のアドレスかプロキシ経由の接続に，HTTPの要求が届くのを止められない |
-| 3 | ownerが，Developer IDで署名したbuildと，普段使いでないアカウントで行う．この確認のためだけに作成したユーザーデータのディレクトリ（`--user-data-dir`と`--ararat-db`）を使い，プロキシは使わない．確認の後に，ディレクトリごと消す．前半は記録だけで，2.2節の形（タグの名前，範囲の書き方，区間の数，URLのホスト名）と，同時のプレイヤーの数を記録し，WebKitには渡さない．後半は，構文と許可するホストを確定したbuildで，1曲を再生し，`createSession`のデータの先頭も記録する | 同じ曲を，シークせず，曲送りせずに30秒再生する．鍵が使える状態の通知が届き，10秒を過ぎても実際の音が続く | 必要 | ライセンスサーバーが鍵の要求を拒否する．ログインで追加の確認か制限が出る．どちらの場合も，同じアカウントで再試行しない |
+| 3 | ownerが，Developer IDで署名したbuildと，普段使いでないアカウントで行う．この確認のためだけに作成したユーザーデータのディレクトリ（`--user-data-dir`と`--ararat-db`）を使い，プロキシは使わない．確認の後に，ディレクトリごと消す．前半は記録だけで，2.2節の形（タグの名前，範囲の書き方，区間の数，URLのホスト名）と，同時のプレイヤーの数を記録し，WebKitには渡さない．後半は，構文と許可するホストを確定したbuildで，1曲を再生し，`createSession`のデータの先頭も記録する．手順は下の「段階3の手順（案）」 | 同じ曲を，シークせず，曲送りせずに30秒再生する．鍵が使える状態の通知が届き，10秒を過ぎても実際の音が続く | 必要 | ライセンスサーバーが鍵の要求を拒否する．ログインで追加の確認か制限が出る．どちらの場合も，同じアカウントで再試行しない |
 | 4 | 永続のdata store，所有の記録，プロファイルの削除，閲覧データの消去（3.7節） | 指定したデータが消え，対象でないプロファイルと，期間より前にしか使っていないdata storeが残る．2時間前から再生中のdata storeが，「直近の1時間」の消去で消える．複製したユーザーデータのディレクトリで起動しても，元のdata storeが残る．削除の途中の終了の後，次の起動で削除が完了する．WebKitの失敗と，所有の記録を失った状態が，Araratの画面の失敗の表示まで届く | Spotifyの端末の識別の確認にだけ必要 | 削除の後にdata storeのディレクトリが残り，再試行でも消えない |
 | 5 | 設定の切り替え，再生用のデータを全部消す操作（3.7節），通知の文，Site controls | 理由ごとの文が表示される．設定を切ると，サイトの動作が今と同じに戻る．全部消す操作の後，所有の記録を失った状態が解ける | 不要 | なし |
 | 6 | ownerが，同じアカウントで行う．1時間の連続の再生，曲送り，シーク，再起動の後の再生，4.2節の状態，クラッシュ | 下の「段階6の合格条件」 | 必要 | 制限が出る．1時間のうちに止まり，原因がSpotifyの側にある |
@@ -922,6 +922,152 @@ macOS 27.2.1，Chromium 159.0.8154.113で，本物の再生ページと手元の
 | WebKitが自分で止まった時 | 再生ページの`<video>`を直接止めると，ページの要素が一時停止になり，再開すると再生中に戻った |
 | 同じ区間の要求 | WebKitは，同じ区間を2回要求する事がある．Chromiumは，そのたびに取得する |
 | 機能が無効の製品 | 段階2の前のエンジンと，ページから見える値，要求のheader，読み込むライブラリ（1,160個）が一致した．WebKitはリンクしておらず，有効にした場合も，最初の再生ページを作成するまで読み込まない |
+
+### 段階3の手順（案）
+
+ownerが行う．agentは，Spotifyへの接続，ログイン，再生を行わない．agentに渡すのは，下の「記録する物」だけで，アカウントの名前，メールアドレス，曲名，URLの全体は渡さない．
+
+#### 用意する物
+
+- Developer IDで署名し，公証を受けたbuild．前半は段階2のbuildをそのまま使う．許可するメディアのホストの一覧が空なので，どのプレイリストもbrowserが拒否し，WebKitには何も渡らない．後半は，前半の記録から構文とホストを確定したbuildを使う．
+- 普段使いでないSpotifyのアカウント（「ownerが決める事」の6）．
+- プロキシを使わない接続．システム設定のプロキシと，通信をプロキシに流すVPNのアプリを切る．
+
+#### 起動
+
+普段のAraratを終了してから，ターミナルで次を実行する．前半と後半で，`D`に同じディレクトリを使う．
+
+```sh
+D="$HOME/ararat-stage3"
+mkdir -p -m 700 "$D"
+/Applications/Ararat.app/Contents/MacOS/Ararat \
+  --user-data-dir="$D/profile" --ararat-db="$D/workspace.sqlite" \
+  --use-mock-keychain --no-first-run \
+  --enable-features=AraratProtectedMedia \
+  --enable-logging=stderr --vmodule='*ararat_protected_media*=1' 2>> "$D/log.txt"
+```
+
+`--use-mock-keychain`は，本物のKeychainに項目を作らないために付ける．この時，Cookieは固定の鍵で暗号化されるので，`$D`の中のログインの情報は，保護されていないのと同じである．`$D`を他人に渡さず，クラウドと同期するフォルダーに置かず，確認の後に消す．
+
+#### 前半（記録だけ）
+
+1. `https://open.spotify.com/`を開き，ログインする．`accounts.spotify.com`は通常のUser-Agentで開き，ログインの後に，プレイヤーのページが1回読み込み直される場合がある．
+2. DevToolsのConsoleで`navigator.userAgent`を確認する．`Version/26.1 Safari/605.1.15`で終わらなければ，機能が有効になっていないので止める．
+3. 曲を再生する前に，Consoleに次を貼り付ける．プレイリストと鍵の要求の形だけを出力し，値（URLの経路，鍵のURI，曲名）は出力しない．Consoleは，ページを読み込み直すと消えるので，読み込み直した時は貼り直す．
+
+   ```js
+   (() => {
+     const count = (items) => items.reduce(
+         (all, item) => ({...all, [item]: (all[item] || 0) + 1}), {});
+     const shapeOf = (line) => {
+       const [, tag, value = ''] = line.match(/^(#EXT[^:]*):?(.*)$/);
+       if (tag === '#EXTINF') return tag;
+       if (tag === '#EXT-X-BYTERANGE') return tag + ':' + value.replace(/\d+/g, '9');
+       if (tag === '#EXT-X-PLAYLIST-TYPE') return tag + ':' + value;
+       const names = [...value.matchAll(/([A-Z][A-Z0-9-]*)=("?)(skd:|https:|\d+@|\d+"|SAMPLE-AES(?:-CTR)?|AES-128|NONE)?/g)]
+           .map(([, name, , start = '']) => name + '=' + start.replace(/\d+/g, '9').replace('"', ''));
+       return [tag, ...names].join(' ');
+     };
+     const report = (...what) => console.log('ARARAT ' + JSON.stringify(what));
+     const describe = (url) => {
+       const comma = url.indexOf(',');
+       const head = url.slice(0, comma);
+       if (!head.startsWith('data:')) return {scheme: url.split(':')[0]};
+       const body = url.slice(comma + 1);
+       const lines = (head.endsWith('base64') ? atob(body) : decodeURIComponent(body))
+           .split(/\r?\n/).filter(Boolean);
+       const uris = [...lines.filter((line) => !line.startsWith('#')),
+                     ...lines.flatMap((line) => line.match(/https?:[^"]+/g) || [])];
+       const sizes = lines.flatMap((line) => line.match(/BYTERANGE[=:]"?(\d+)/)?.[1] || []);
+       return {
+         head,
+         characters: url.length,
+         tags: count(lines.filter((line) => line.startsWith('#EXT')).map(shapeOf)),
+         hosts: count([...new Set(uris)].map((uri) => {
+           try { return new URL(uri).protocol + new URL(uri).host; } catch { return 'relative'; }
+         })),
+         largestRange: Math.max(0, ...sizes),
+       };
+     };
+     const elements = new Set();
+     const requests = [];
+     const listen = EventTarget.prototype.addEventListener;
+     const src = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+     Object.defineProperty(HTMLMediaElement.prototype, 'src', {...src, set(url) {
+       if (!elements.has(this)) {
+         elements.add(this);
+         listen.call(this, 'webkitneedkey', (event) => {
+           requests.push(new Uint8Array(event.initData));
+           report('needkey', event.initData.byteLength);
+         });
+       }
+       report('src', describe(String(url)), 'elements', elements.size,
+              'playing', [...elements].filter((element) => !element.paused).length);
+       src.set.call(this, url);
+     }});
+     const create = WebKitMediaKeys.prototype.createSession;
+     WebKitMediaKeys.prototype.createSession = function(type, data) {
+       const bytes = new Uint8Array(data);
+       report('createSession', type, bytes.length, 'starts with the request',
+              requests.map((request) => request.every((byte, i) => byte === bytes[i])));
+       const session = create.apply(this, arguments);
+       for (const name of ['webkitkeymessage', 'webkitkeyadded', 'webkitkeyerror']) {
+         listen.call(session, name, () => report(name, session.error?.code || 0));
+       }
+       return session;
+     };
+     report('recording');
+   })();
+   ```
+
+4. 曲を1つ再生する．音は出ず，ページがエラーを表示する見込みである．Spotifyが自動で次の曲を試す場合があるので，5秒ほどで一時停止する．再生ボタンを何度も押さない．
+5. Consoleの`ARARAT`で始まる行をコピーし，`$D/shape.txt`に保存する．Araratを終了する．
+
+`src`の行が1つも出ない時は，Spotifyが`data:`のHLSを使っていない．この方式は成り立たないので止める．
+
+#### 前半の後にagentが行う事
+
+`shape.txt`の`tags`にあるタグと`hosts`にあるホストだけを，プレイリストの構文と，許可するホストの一覧に入れる．入れる前に，ホストの名前がSpotifyかその配信事業者の物である事を，ownerに確認する．検査に，同じ形のプレイリスト（値は作り物）を加え，段階2の検査を全部流し直す．
+
+#### 後半（1曲の再生）
+
+1. 確定したbuildを，同じ`$D`で，上と同じ引数で起動する．
+2. 音量を小さくし，プレイヤーのページを開き，Consoleに同じscriptを貼り付ける．
+3. 曲を1つ再生し，40秒そのまま待つ．シーク，曲送り，一時停止をしない．最初の約10秒は暗号化されていない見込みなので，10秒を過ぎた後の音で判定する．
+4. 一時停止し，Consoleの`ARARAT`の行を`$D/play.txt`に保存する．Araratを終了する．
+
+#### 記録する物
+
+| 物 | 使い道 |
+| --- | --- |
+| `shape.txt`（タグの名前，範囲の書き方，区間の数，ホスト名，同時の要素の数） | 4.1節の構文とホストの一覧，2.2節の「次の曲の先読み」 |
+| `play.txt`（`needkey`，`createSession`のデータが要求で始まるか，`webkitkeymessage`，`webkitkeyadded`，`webkitkeyerror`とその番号） | 鍵が使える状態になったか，3.6節の決まり8が成り立つか．`createSession`は鍵の要求の後に呼ばれるので，前半では記録できない |
+| `log.txt`のうち，`Protected media`を含む行（区間の取得の成否，エラーの番号，HTTPの状態の番号，バイト数） | 区間の取得が，CORSと4.1節の6の条件を通ったか |
+| 音が聞こえた秒数，止まった時の画面の表示の有無 | 合格の判定 |
+| 再生中に，コントロールセンターの「再生中」に出る項目の数と，アプリの名前 | WebKitは自分をNow Playingに登録する（2.2節）．Chromiumの項目と2つ並ぶかを見る |
+
+`log.txt`には，Chromiumのほかの記録も入り，開いたページのURLが含まれる場合がある．agentには，`grep 'Protected media' "$D/log.txt"`の結果だけを渡す．
+
+合格は，同じ曲の実際の音が30秒続き，`webkitkeyadded`が出て，`webkitkeyerror`が出ない事である．
+
+#### 止める条件
+
+次のどれかが起きたら，その場で一時停止してAraratを終了し，記録だけを渡す．設定や手順を変えて試し直さない．
+
+- ログインで，追加の確認，画像の確認，パスワードの再設定，制限の通知が出る．または，Spotifyからアカウントについてのメールが届く．
+- `webkitkeyerror`が出る，または`webkitkeymessage`の後に，ライセンスの要求がエラーになる．同じアカウントで再試行しない．
+- 10秒を過ぎた所で音が止まる事が，2回続けて起きる．
+- Araratが異常終了する．
+- `log.txt`の`Protected media segment refused`が3回以上続く．CORSの許可が無いか，応答の形が想定と違う．
+
+#### 後で消す物
+
+| 物 | 消し方 |
+| --- | --- |
+| `$D`（ログインの情報，ページのデータ，記録） | 渡す記録を取り出した後，Araratが終了している事を確認し，Finderでゴミ箱に入れて空にする |
+| WebKitの側 | 非永続のdata storeなので，終了と一緒に消える．確認として，起動の前と後に`ls ~/Library/WebKit ~/Library/Caches`の結果を保存して比べる．増えたディレクトリがあれば，消さずに報告する |
+| Spotifyの側 | 端末の一覧に，確認で使った端末が残る場合がある．Spotifyのアカウントの画面で「すべての端末からログアウト」を行う |
+| macOSの設定 | 窓の位置などのアプリの設定は，普段のAraratと同じ場所に保存される．Spotifyの情報は入らない |
 
 ### 段階6の合格条件
 
