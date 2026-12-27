@@ -875,6 +875,21 @@ Both JSON responses reported `elements_complete=false`, so an omitted
 element cannot be assumed absent. Actual accessibility focus and VoiceOver
 speech remain unverified.
 
+## Local Network permission after it is answered
+
+After staging the bundle at `~/ararat-app/Ararat.app`, run this as `lume` in the guest:
+
+```sh
+bash vm-run-in-console.sh 150 /bin/bash vm-local-network-prompt.sh ~/ararat-app/Ararat.app
+```
+
+The base already holds a Don't Allow decision for this path. The check registers the
+network helper with LaunchServices so that macOS checks its DNS traffic, then opens and
+quits Ararat 12 times in a row. It fails if macOS asks for the permission again, or if a
+launch hard-links the main executable, because macOS can then see the app at a path that
+has no saved decision. Exit 3 means that macOS blocked no connection, so the check could
+not tell.
+
 ## Settings screenshot after reversing the space wheel
 
 Run `screen-settings-spaces+png` in the VM exit suite on macOS 26.4 and 27.

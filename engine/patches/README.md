@@ -60,6 +60,13 @@ plain permission dialog, where Allow signs in with the first account without
 naming it. With the feature off, Chromium treats such a request as an autofill
 request, as 158 did.
 
+`ararat/disable-code-sign-clone.patch` turns off Chromium's hard link to the main
+executable in a temporary `code_sign_clone` directory. Once the link exists, macOS can
+report it as the running app's path. The path is new on each launch, so macOS can ask
+again for a Local Network permission that the user has already answered. The link
+protects a browser whose bundle is replaced while it runs. Sparkle replaces Ararat
+after it quits.
+
 `ararat/stop-keyless-safe-browsing-updates.patch` skips the V4 Safe Browsing
 local-list timer for an empty API key or the unset token `dummytoken` used
 when Ararat ships without a configured key. A fake-clock test covers both

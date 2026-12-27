@@ -22,6 +22,8 @@ genericのパッチはタグ159.0.8154.112-1からバイト単位で同一のま
 
 `ararat/disable-ambient-sign-in.patch`は，Chromium 159がorigin trialのために有効にしたWebAuthnのambient sign-inを無効にする．アカウントの一覧はChromiumのツールバーに付くバブルで表示される．Araratのウィンドウでは要求が通常の権限ダイアログに届き，Allowを押すと，アカウント名を示さずに先頭のアカウントでサインインする．無効にすると，Chromiumは158と同じく，この要求を自動入力の要求として扱う．
 
+`ararat/disable-code-sign-clone.patch`は，Chromiumが一時フォルダ`code_sign_clone`に主実行ファイルのハードリンクを作る機能を無効にする．リンクができると，macOSはそれを実行中のアプリのパスとして返すことがある．パスは起動のたびに変わるので，利用者が答え済みのローカルネットワークの許可を，macOSがもう一度確認することがある．このリンクは，実行中にbundleが置き換えられるブラウザのためのものである．SparkleはAraratの終了後に置き換える．
+
 `ararat/stop-keyless-safe-browsing-updates.patch` は，キーが未設定を表す `dummytoken` か空文字列の場合に Safe Browsing V4 のローカルリスト更新タイマーを開始しない．Ararat の出荷構成はキーを設定していないため，`dummytoken` が使われる．テストでは偽時計で両方の値を検査し，起動直後，アイドル中，再起動後の URL ローダーへの要求を数える．
 
 `disable-ai`がPDFビューアのSearchify通知を削除するため，その通知を検証するブラウザテストは除外する．
