@@ -16,6 +16,7 @@ use ararat_core::sync::{
     membership::{AdmissionTarget, Candidate, DeviceKeys, EpochSecrets, Genesis},
     pairing::{Joiner, JoinerChannel, Sponsor, SponsorChannel},
     roster::Roster,
+    setup,
     transport::Client,
     wire::{self, Device},
 };
@@ -41,6 +42,17 @@ fn to_json<T: serde::Serialize>(value: &T) -> Result<String, CoreError> {
 pub struct SyncGenesisAction {
     genesis: Genesis,
     backup: PathBuf,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncProvision {
+    pub command: String,
+    pub number: String,
+}
+
+#[uniffi::export]
+pub fn decode_sync_proof(proof: String) -> Result<Vec<u8>, CoreError> {
+    setup::decode_text(proof.trim()).map_err(|_| invalid("Copy the proof from sync-operator and paste it again."))
 }
 
 #[derive(uniffi::Object)]
@@ -139,6 +151,18 @@ impl SyncGenesisAction {
         wire::encode(&self.genesis.request.value())
     }
 
+    pub fn provision_approval(&self) -> SyncProvision {
+        use ararat_core::sync::transport::base64url;
+        let request = &self.genesis.request;
+        let mut command = format!("sync-operator approve {}", base64url(&self.provision_request()));
+        let generation = base64url(&request.generation);
+        if request.origin != setup::DEFAULT_ORIGIN || generation != setup::DEFAULT_GENERATION {
+            let origin = request.origin.replace('\'', "'\\''");
+            command.push_str(&format!(" '{origin}' {generation}"));
+        }
+        SyncProvision { command, number: request.approval_number() }
+    }
+
     pub fn backup_path(&self) -> String {
         self.backup.to_string_lossy().into_owned()
     }
@@ -151,7 +175,8 @@ impl SyncGenesisAction {
     ) -> Result<Arc<SyncGroupAction>, CoreError> {
         let operator = sync_fixed(operator_key)?;
         let genesis = &self.genesis;
-        let signature = genesis.request.import_signature(&operator, &proof)?;
+        let signature = genesis.request.import_signature(&operator, &proof)
+            .map_err(|_| invalid("Proof rejected. Check the server and paste the proof for this request."))?;
         let platform = Platform(platform);
         let client = Client::new(
             &platform,
@@ -386,6 +411,36 @@ pub struct SyncPairingInvitation {
     pub rendezvous: Vec<u8>,
     pub code: String,
     pub expires: u64,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncPairingLink {
+    pub deployment: SyncDeployment,
+    pub rendezvous: Vec<u8>,
+}
+
+#[uniffi::export]
+pub fn sync_pairing_link(deployment: SyncDeployment, rendezvous: Vec<u8>) -> Result<String, CoreError> {
+    Ok(setup::PairingLink {
+        origin: deployment.origin,
+        generation: sync_fixed(deployment.generation)?,
+        operator: sync_fixed(deployment.operator)?,
+        rendezvous: sync_fixed(rendezvous)?,
+    }.link())
+}
+
+#[uniffi::export]
+pub fn parse_sync_pairing_link(link: String) -> Result<SyncPairingLink, CoreError> {
+    let link = setup::PairingLink::parse(link.trim())
+        .map_err(|_| invalid("Update Ararat on both Macs and paste a new pairing link."))?;
+    Ok(SyncPairingLink {
+        deployment: SyncDeployment {
+            origin: link.origin,
+            generation: link.generation.to_vec(),
+            operator: link.operator.to_vec(),
+        },
+        rendezvous: link.rendezvous.to_vec(),
+    })
 }
 
 #[derive(uniffi::Object)]

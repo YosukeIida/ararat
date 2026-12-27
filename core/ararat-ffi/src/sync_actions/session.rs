@@ -32,6 +32,25 @@ pub struct SyncDeployment {
     pub operator: Vec<u8>,
 }
 
+#[uniffi::export]
+pub fn default_sync_deployment() -> SyncDeployment {
+    SyncDeployment {
+        origin: setup::DEFAULT_ORIGIN.into(),
+        generation: setup::decode_text(setup::DEFAULT_GENERATION).unwrap(),
+        operator: setup::decode_text(setup::DEFAULT_OPERATOR).unwrap(),
+    }
+}
+
+#[uniffi::export]
+pub fn sync_credential_deployment(bytes: Vec<u8>) -> Result<SyncDeployment, CoreError> {
+    let saved = Credentials::read(bytes)?;
+    Ok(SyncDeployment {
+        origin: saved.origin.clone(),
+        generation: saved.generation.to_vec(),
+        operator: saved.operator.to_vec(),
+    })
+}
+
 #[derive(uniffi::Record)]
 pub struct SyncDeviceStatus {
     pub id: Vec<u8>,
