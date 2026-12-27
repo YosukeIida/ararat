@@ -171,6 +171,20 @@ fn a_private_pane_between_shared_panes_preserves_their_order_and_relative_widths
 }
 
 #[test]
+fn syncing_a_split_keeps_the_width_of_its_private_pane() {
+    let (mut world, shared) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let private = private_tab(mac);
+    mac.edit(|w| w.make_split(&private, &shared, SplitSide::Right).unwrap().0);
+    let split = mac.workspace.outermost_split(&shared).unwrap();
+    world.settle().unwrap();
+    let widths = vec![(shared, 0.25), (private, 0.75)];
+    world.macs[0].edit(|w| w.set_split_factors(&split, widths.clone()).unwrap());
+    world.settle().unwrap();
+    assert_eq!(world.macs[0].workspace.split_factors(&split).unwrap(), widths);
+}
+
+#[test]
 fn moving_a_private_pane_inside_a_shared_split_sends_nothing() {
     let (mut world, first) = World::with_shared_tab();
     let mac = &mut world.macs[0];
