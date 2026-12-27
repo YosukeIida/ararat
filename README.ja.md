@@ -1,6 +1,9 @@
 # Ararat
 
-Arc の操作感を Chromium の上に作る macOS ブラウザ．設計中．
+Arc の操作感を Chromium の上に作る macOS ブラウザ．Stable と Preview を公開している．
+
+名前は，ノアの箱舟（Ark）が流れ着いたアララト山に由来する．Ark は，操作感の元になった
+ブラウザの Arc と同じ音である．
 
 ライセンスは GPL-3.0（`LICENSE`）．
 
