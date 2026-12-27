@@ -1,10 +1,10 @@
 ---
 id: TASK-216
 title: C2 の描画方式で Peek を開くと，アクセシビリティの一覧が空になる
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T04:00:42Z'
-updated_date: '2026-12-27T06:47:58Z'
+updated_date: '2026-12-27T16:38:55Z'
 labels:
   - unit:peek-c2-accessibility
 dependencies: []
@@ -20,8 +20,8 @@ TASK-215 の VM の確認（reports/verify-vm-after-sync-3.txt の手順 6）で
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 C2 で Peek を開いている間も，Peek のボタンがアクセシビリティの一覧に出る
-- [ ] #2 Peek の後ろの操作できない部分は，一覧に出ないか，操作できないと分かる
+- [x] #1 C2 で Peek を開いている間も，Peek のボタンがアクセシビリティの一覧に出る
+- [x] #2 Peek の後ろの操作できない部分は，一覧に出ないか，操作できないと分かる
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -37,4 +37,10 @@ TASK-215 の VM の確認（reports/verify-vm-after-sync-3.txt の手順 6）で
 2026-12-27: Codex（peek-c2-ax）に出した．0.0.12 向け
 
 2026-12-27: 直しが届いた（pstack/peek-c2-ax/work，cbc14f53）．Swift の試験と VM の確認が残る．0.0.12 向け
+
+2026-12-27: VM で不合格（C1 と C2 で一覧が空．0.0.11 の C1 より悪い）．0.0.12 の束から外した．peek-ax-redo が，空になる理由から調べ直している
+
+2026-12-27: やり直した直し（4da05c80）が VM の C1，C2，分割の上で合格し，0.0.12 の束に入れた．前の直しが失敗した理由: 一覧を返す途中で isAccessibilityHidden() を読むと，別のプロセスからの要求が失敗する（data/gate039-peek/result.md）．残り: 公開前の全 VM
+
+2026-12-28: 0.0.12 で公開した（30536293）．束の全試験（Swift 1,649，中継 1,124，Rust 1,535）と，全 VM（macOS 27 と 26.4，各 194 件）が合格
 <!-- SECTION:NOTES:END -->

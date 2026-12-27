@@ -1,10 +1,10 @@
 ---
 id: TASK-054
 title: Today に多くのタブがあるときの Clear Today を速くする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T20:25:47Z'
-updated_date: '2026-12-25T17:07:30Z'
+updated_date: '2026-12-27T12:24:56Z'
 labels:
   - unit:clear-today-speed
 dependencies:
@@ -34,4 +34,8 @@ Clear Today は，タブが増えると急に遅くなる．同期とは関係�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26 の見直し（reports/open-task-audit.txt，調査は DeepSeek．★は親がコードで確認）: 原因の一部は直っている（全体の検査は 1 回だけ）．残る候補は，1 行ごとの全ウインドウの走査と，次に選ぶタブの線形の探索（edit.rs の archive_today，finish_listed_item）．着手の時に測り直す
+
+2026-12-27: Codex（clear-today-speed）に出した．0.0.13 向け
+
+2026-12-27: 直しが届いた（pstack/clear-today-speed/work，912c52b4）．今の版は直す前から 3,000 タブで 0.2 秒以下で，さらに 0.03 秒以下になった．下のタブのアーカイブは 0.6 秒→0.01 秒．0.0.13 向け．残り: 全試験，VM
 <!-- SECTION:NOTES:END -->

@@ -1,12 +1,13 @@
 ---
 id: TASK-048
 title: 初回同期で項目を共有しない選択を，範囲が分かり，後から戻せる操作にする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T16:08:23Z'
-updated_date: '2026-12-25T17:07:30Z'
+updated_date: '2026-12-27T16:41:44Z'
 labels: []
 dependencies: []
+priority: medium
 type: enhancement
 ordinal: 54000
 ---
@@ -39,4 +40,22 @@ design が，フォルダと分割もこの task に入れると決めた（sync
 TASK-041 の報告（syncstall-3.md）では，この Mac だけの space で開いたタブは，共有の Today に置かれて送られる見込みである．その space への道を開く前に直す（syncstall-design-4.md）．
 
 2026-12-26 の見直し（reports/open-task-audit.txt，調査は DeepSeek．★は親がコードで確認）: 症状は残る．共有しないと決めた Space やフォルダに後からタブを作ると，そのタブは除外されず，親が共有側に無いので保留になる．原因の場所は replica.rs の capture（キーの完全一致だけ）と initial.rs の dependents
+
+2026-12-27: ownerの指示でMediumに上げた（designが選んだ）．0.0.11で同期が使えるようになり，共有しないと決めたSpaceに後からタブを作ると保留になる症状に，利用者が当たりうる．先に#4（送信が止まらない）を直す
+
+2026-12-27 保留: #4 は replica.rs と initial の付近を変える．同じ所を変えた sync-013-review（TASK-141，262，244，241）のレビューが終わってから出す
+
+2026-12-27: Codex（keep-local-sync）に #4〜#6 を出した．0.0.13 向け
+
+2026-12-27: #4〜#6 の直しが届いた（898bb0c0）．レビュー中（keep-local-review）．#1〜#3 は残る（一覧が無い，参加時に個別の取り消しが無い）
+
+2026-12-27: レビューで止める指摘 2 件（共有のタブを除外したタブと分割すると同期から外れる，Swift の試験の時刻の混在）．keep-local-fix（Codex）が直している．前からある問題は TASK-286，TASK-287
+
+2026-12-27: 止める 2 件を直した（87864313，94f11732．core 1,339 合格）．2 回目のレビュー中（keep-local-review-2）
+
+2026-12-28: 2 回目のレビューで止める 1 件（この Mac だけのペインの幅が同期で 50% に戻る．公開済みの版には無い）．286 と 1 つの branch（pstack/rejoin-keep-local/work）にまとめた．指示書は envelopes/pstack/private-pane-width.md．保留: 0.0.12 の VM の全検査（時間を測る項目がある）が終わるまで出さない
+
+2026-12-28: Codex（private-pane-width）に幅とアーカイブの直しを出した．TASK-286 と同じ branch
+
+2026-12-28: 幅，アーカイブ，待ち時間の直しが届いた（4805bcdc．core 1,347 合格）．048 と 286 をまとめてレビュー中（keep-local-review-3）
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-141
 title: 移した DB から参加を始めた後に Keychain の項目が戻ると，誤った案内や行き止まりになる
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T03:40:34Z'
-updated_date: '2026-12-26T21:12:47Z'
+updated_date: '2026-12-27T13:52:49Z'
 labels: []
 dependencies:
   - TASK-118
@@ -36,4 +36,14 @@ DB だけを移した Mac で参加を始めた後に，Keychain の項目が一
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-27: 直し（data/task141-first.patch と task141-rest.patch）は入れない．レビュー 2 回（reports/returned-keys-review-final.txt，returned-keys-review-2-final.txt）で，group だけが戻る，pin が保存した名簿より新しい，別のグループへの参加中，と場面を足すたびに別の行き止まりが見つかった．鍵の項目は ThisDeviceOnly で，後から戻ること自体が未確認．先に VM で確かめる: (1) DB だけを移した Mac，(2) Time Machine から Mac 全体を戻した時，(3) 移行アシスタント，で group と pin がいつ，そろって見えるか．戻らないと分かれば 2 は閉じ，1（外されていないのに This Mac was removed と出る）だけを小さく直す．戻ると分かれば，場面を状態の表にしてから作り直す
+
+2026-12-27: Codex（sync-setup-restored）に出した．0.0.13 向け
+
+2026-12-27: 直しが届いた（pstack/sync-setup-restored/work，a65ed287）．081 は今の版で修復の道があり，製品の変更なし．141 は 2 件とも再現して直した．鍵の消し方に触るのでレビュー中（sync-setup-review）．0.0.13 向け
+
+2026-12-27: レビュー（reports/sync-setup-review-final.txt）で止める指摘 1 件: 一度置き換えた Mac が，新しいグループへの参加を続けも取り消しもできなくなる（この直しで入った後退）．使える鍵や未送信の編集が消える道は無かった．sync-setup-fix（Codex）が直している
+
+2026-12-27: 前回の指摘 3 件を直した（ed50d9b5）．262，244，241 と合わせてレビュー中（sync-013-review）
+
+2026-12-27: レビュー合格（reports/sync-013-review-final.txt）．0.0.13 の束（pstack/no-download-pings/work）に入れた．残り: 束の全試験，VM
 <!-- SECTION:NOTES:END -->

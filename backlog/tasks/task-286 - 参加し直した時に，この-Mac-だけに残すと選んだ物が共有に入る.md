@@ -1,0 +1,36 @@
+---
+id: TASK-286
+title: 参加し直した時に，この Mac だけに残すと選んだ物が共有に入る
+status: In Progress
+assignee: []
+created_date: '2026-12-27T14:30:36Z'
+updated_date: '2026-12-27T16:41:44Z'
+labels: []
+dependencies: []
+priority: medium
+ordinal: 292000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-048 のレビューで見つかった，前からある問題．creator.rs:288 が除外の記録を消し，確認画面の計算も記録を読まない．既定の選択では，除外したタブと Space が送る側に入った．大きすぎる物は再び聞かれるが，短くなったタブや外へ移したタブは，聞かれずに共有される見込み
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 参加し直しの確認で，前に除外した物が分かり，選び直せる
+- [ ] #2 聞かれずに共有に入らない
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-27: 保留．keep-local-fix（TASK-048）が，同じ除外の記録（sync_local_key）と initial.rs の dependents を書き換えている．その結果の上で直す
+
+2026-12-27: Codex（rejoin-keep-local）に出した
+
+2026-12-28: 直しが届いた（d6d3853e．core 1,341，ffi 216 合格）．親が差分を読んだ．TASK-048 の 2 回目のレビューの後に，まとめて別の系統のレビューに出す
+
+2026-12-28: 幅，アーカイブ，待ち時間の直しが届いた（4805bcdc．core 1,347 合格）．048 と 286 をまとめてレビュー中（keep-local-review-3）
+<!-- SECTION:NOTES:END -->
