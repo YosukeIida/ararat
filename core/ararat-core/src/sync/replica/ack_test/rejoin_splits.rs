@@ -207,3 +207,40 @@ fn only_the_included_pane_is_sent() -> Result<()> {
     assert!(!other.added.contains(&left));
     Ok(())
 }
+
+#[test]
+fn a_split_given_a_new_id_keeps_its_panes_widths_and_private_page() -> Result<()> {
+    let mut local = split_workspace();
+    let private = add_private(&mut local, "one", SplitSide::Right);
+    local.set_split_factors("split", vec![("two".into(), 1.0), ("one".into(), 3.0), (private.id.clone(), 4.0)]).unwrap();
+    let mut other = on_another_mac(&split_workspace());
+    other.archive_item("split").unwrap();
+    let state = group_of(&other)?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("a.sqlite");
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, std::sync::Arc::new(Pins::default())).unwrap();
+    store.write_confirmed(local.to_ops())?;
+    let db = Connection::open(&path)?;
+    db.execute("INSERT INTO sync_local_key VALUES ('item',?1)", [&private.id])?;
+    let choices = Choices { profiles: BTreeMap::from([("04".repeat(16), "05".repeat(16))]), ..Default::default() };
+    let preview = install_rejoin(&store, dir.path(), Map::default(), state.clone(), choices)?;
+    let id = |id: &str| preview.mapping.id(id);
+    for key in ["split", "one", "two", &private.id] { assert_ne!(id(key), key); }
+    let here = store.replica_local()?;
+    here.check_tree().unwrap();
+    let panes = |ws: &Workspace, split: &str| ws.children(split).into_iter().map(|item| item.id.clone()).collect::<Vec<_>>();
+    assert_eq!(panes(&here, &id("split")), panes(&local, "split").iter().map(|pane| id(pane)).collect::<Vec<_>>());
+    for (pane, width) in local.split_factors("split").unwrap() {
+        assert!(here.split_factors(&id("split")).unwrap().contains(&(id(&pane), width)), "{pane}");
+    }
+    let there = published_join(state, &other, &preview)?.workspace(&other)?;
+    there.check_tree().unwrap();
+    assert!(!there.items.contains_key(&id(&private.id)) && !pages(&there, false).contains(&"https://private.test/".to_owned()));
+    let mut shared = pages(&here, false);
+    shared.retain(|page| page != "https://private.test/");
+    assert_eq!(pages(&there, false), shared);
+    assert_eq!(there.split_factors(&id("split")).unwrap().iter().map(|(_, width)| *width).collect::<Vec<_>>(), [0.75, 0.25]);
+    assert!(super::super::super::store::local_keys(&db)?.is_superset(&preview.local_only));
+    assert_eq!(preview.local_only, BTreeSet::from([tab(&id(&private.id))]));
+    Ok(())
+}
