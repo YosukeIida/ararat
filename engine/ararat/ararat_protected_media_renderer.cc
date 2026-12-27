@@ -1,0 +1,364 @@
+// Copyright 2026 The Compass Authors. BSD-3-Clause; see third_party/compass/LICENSE.
+// Derived from Compass 647cb87e, media/webkit/renderer/webkit_renderer_hooks.{h,cc},
+// webkit_cdm_factory.{h,cc}, fairplay_key_system_info.{h,cc} and safari_page.{h,cc}.
+// Changes: see the header.
+
+#include "ararat/core/ararat_protected_media_renderer.h"
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+
+#include "ararat/core/ararat_protected_media.mojom.h"
+#include "ararat/core/ararat_protected_media_audio_renderer.h"
+#include "ararat/core/ararat_protected_media_demuxer.h"
+#include "ararat/core/ararat_protected_media_sites.h"
+#include "base/functional/bind.h"
+#include "base/memory/ref_counted.h"
+#include "base/memory/weak_ptr.h"
+#include "content/public/renderer/render_frame.h"
+#include "content/public/renderer/render_frame_observer.h"
+#include "content/public/renderer/render_frame_observer_tracker.h"
+#include "media/base/cdm_config.h"
+#include "media/base/cdm_factory.h"
+#include "media/base/eme_constants.h"
+#include "media/base/renderer_factory.h"
+#include "media/base/renderer_factory_selector.h"
+#include "media/filters/demuxer_manager.h"
+#include "media/mojo/clients/mojo_cdm.h"
+#include "mojo/public/cpp/bindings/remote.h"
+#include "third_party/blink/public/common/tokens/tokens.h"
+#include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+#include "third_party/blink/public/platform/web_security_origin.h"
+#include "third_party/blink/public/platform/web_string.h"
+#include "third_party/blink/public/web/web_document.h"
+#include "third_party/blink/public/web/web_local_frame.h"
+#include "third_party/blink/public/web/web_script_source.h"
+#include "url/gurl.h"
+#include "url/origin.h"
+
+extern void (*g_ararat_add_media_renderer_factory)(
+    content::RenderFrame*,
+    const GURL&,
+    media::RendererFactorySelector*);
+extern std::unique_ptr<media::CdmFactory> (*g_ararat_wrap_cdm_factory)(
+    content::RenderFrame*,
+    std::unique_ptr<media::CdmFactory>);
+
+namespace ararat {
+namespace {
+
+constexpr char kSafariPageScript[] =
+#include "ararat/core/ararat_safari_page.inc"
+    ;
+
+class ProtectedMediaFrame
+    : public content::RenderFrameObserver,
+      public content::RenderFrameObserverTracker<ProtectedMediaFrame> {
+ public:
+  static ProtectedMediaFrame* For(content::RenderFrame* frame) {
+    ProtectedMediaFrame* observer = Get(frame);
+    return observer ? observer : new ProtectedMediaFrame(frame);
+  }
+
+  base::WeakPtr<ProtectedMediaFrame> GetWeakPtr() {
+    return weak_factory_.GetWeakPtr();
+  }
+
+  mojom::ProtectedMediaHost* Host() {
+    const blink::WebDocument document =
+        render_frame()->GetWebFrame()->GetDocument();
+    if (!render_frame()->IsMainFrame() || document.IsNull() ||
+        !IsProtectedMediaOrigin(url::Origin(document.GetSecurityOrigin()))) {
+      return nullptr;
+    }
+    if (document_ != document.Token()) {
+      document_ = document.Token();
+      host_.reset();
+      render_frame()->GetBrowserInterfaceBroker().GetInterface(
+          host_.BindNewPipeAndPassReceiver());
+      bool is_protected = false;
+      if (!host_->IsProtectedDocument(&is_protected) || !is_protected) {
+        host_.reset();
+      }
+    }
+    return host_ ? host_.get() : nullptr;
+  }
+
+ private:
+  explicit ProtectedMediaFrame(content::RenderFrame* frame)
+      : content::RenderFrameObserver(frame),
+        content::RenderFrameObserverTracker<ProtectedMediaFrame>(frame) {}
+
+  void OnDestruct() override { delete this; }
+
+  std::optional<blink::DocumentToken> document_;
+  mojo::Remote<mojom::ProtectedMediaHost> host_;
+  base::WeakPtrFactory<ProtectedMediaFrame> weak_factory_{this};
+};
+
+bool IsFairPlayKeySystem(const std::string& key_system) {
+  return key_system == kFairPlayKeySystem ||
+         key_system.starts_with(std::string(kFairPlayKeySystem) + ".");
+}
+
+class OutsideProtectedDocuments : public media::KeySystemInfo {
+ public:
+  OutsideProtectedDocuments(base::WeakPtr<ProtectedMediaFrame> frame,
+                            std::unique_ptr<media::KeySystemInfo> info)
+      : frame_(std::move(frame)), info_(std::move(info)) {}
+
+  std::string GetBaseKeySystemName() const override {
+    return info_->GetBaseKeySystemName();
+  }
+  bool IsSupportedKeySystem(const std::string& key_system) const override {
+    return info_->IsSupportedKeySystem(key_system) &&
+           !(frame_ && frame_->Host());
+  }
+  bool ShouldUseBaseKeySystemName() const override {
+    return info_->ShouldUseBaseKeySystemName();
+  }
+  bool IsSupportedInitDataType(media::EmeInitDataType type) const override {
+    return info_->IsSupportedInitDataType(type);
+  }
+  media::EmeConfig::Rule GetEncryptionSchemeConfigRule(
+      media::EncryptionScheme scheme) const override {
+    return info_->GetEncryptionSchemeConfigRule(scheme);
+  }
+  media::SupportedCodecs GetSupportedCodecs() const override {
+    return info_->GetSupportedCodecs();
+  }
+  media::SupportedCodecs GetSupportedHwSecureCodecs() const override {
+    return info_->GetSupportedHwSecureCodecs();
+  }
+  media::EmeConfig::Rule GetRobustnessConfigRule(
+      const std::string& key_system,
+      media::EmeMediaType media_type,
+      const std::string& requested_robustness,
+      const bool* hw_secure_requirement) const override {
+    return info_->GetRobustnessConfigRule(
+        key_system, media_type, requested_robustness, hw_secure_requirement);
+  }
+  media::EmeConfig::Rule GetPersistentLicenseSessionSupport() const override {
+    return info_->GetPersistentLicenseSessionSupport();
+  }
+  media::EmeFeatureSupport GetPersistentStateSupport() const override {
+    return info_->GetPersistentStateSupport();
+  }
+  media::EmeFeatureSupport GetDistinctiveIdentifierSupport() const override {
+    return info_->GetDistinctiveIdentifierSupport();
+  }
+  bool UseAesDecryptor() const override { return info_->UseAesDecryptor(); }
+
+ private:
+  const base::WeakPtr<ProtectedMediaFrame> frame_;
+  const std::unique_ptr<media::KeySystemInfo> info_;
+};
+
+class FairPlayInProtectedDocuments : public media::KeySystemInfo {
+ public:
+  explicit FairPlayInProtectedDocuments(
+      base::WeakPtr<ProtectedMediaFrame> frame)
+      : frame_(std::move(frame)) {}
+
+  std::string GetBaseKeySystemName() const override {
+    return kFairPlayKeySystem;
+  }
+  bool IsSupportedKeySystem(const std::string& key_system) const override {
+    return IsFairPlayKeySystem(key_system) && frame_ && frame_->Host();
+  }
+  bool ShouldUseBaseKeySystemName() const override { return true; }
+  bool IsSupportedInitDataType(media::EmeInitDataType type) const override {
+    return type == media::EmeInitDataType::SKD;
+  }
+  media::EmeConfig::Rule GetEncryptionSchemeConfigRule(
+      media::EncryptionScheme scheme) const override {
+    return scheme == media::EncryptionScheme::kUnencrypted
+               ? media::EmeConfig::UnsupportedRule()
+               : media::EmeConfig::SupportedRule();
+  }
+  media::SupportedCodecs GetSupportedCodecs() const override {
+    return media::EME_CODEC_AAC;
+  }
+  media::EmeConfig::Rule GetRobustnessConfigRule(
+      const std::string& key_system,
+      media::EmeMediaType media_type,
+      const std::string& requested_robustness,
+      const bool* hw_secure_requirement) const override {
+    return requested_robustness.empty() ? media::EmeConfig::SupportedRule()
+                                        : media::EmeConfig::UnsupportedRule();
+  }
+  media::EmeConfig::Rule GetPersistentLicenseSessionSupport() const override {
+    return media::EmeConfig::UnsupportedRule();
+  }
+  media::EmeFeatureSupport GetPersistentStateSupport() const override {
+    return media::EmeFeatureSupport::NOT_SUPPORTED;
+  }
+  media::EmeFeatureSupport GetDistinctiveIdentifierSupport() const override {
+    return media::EmeFeatureSupport::NOT_SUPPORTED;
+  }
+
+ private:
+  const base::WeakPtr<ProtectedMediaFrame> frame_;
+};
+
+class ProtectedMediaCdmFactory : public media::CdmFactory {
+ public:
+  ProtectedMediaCdmFactory(base::WeakPtr<ProtectedMediaFrame> frame,
+                           std::unique_ptr<media::CdmFactory> other)
+      : frame_(std::move(frame)), other_(std::move(other)) {}
+
+  void Create(const media::CdmConfig& config,
+              const media::SessionMessageCB& message_cb,
+              const media::SessionClosedCB& closed_cb,
+              const media::SessionKeysChangeCB& keys_change_cb,
+              const media::SessionExpirationUpdateCB& expiration_update_cb,
+              media::CdmCreatedCB created_cb) override {
+    mojom::ProtectedMediaHost* host =
+        frame_ && IsFairPlayKeySystem(config.key_system) ? frame_->Host()
+                                                         : nullptr;
+    if (!host) {
+      other_->Create(config, message_cb, closed_cb, keys_change_cb,
+                     expiration_update_cb, std::move(created_cb));
+      return;
+    }
+    host->CreateCdm(base::BindOnce(
+        [](const media::CdmConfig& config,
+           const media::SessionMessageCB& message_cb,
+           const media::SessionClosedCB& closed_cb,
+           const media::SessionKeysChangeCB& keys_change_cb,
+           const media::SessionExpirationUpdateCB& expiration_update_cb,
+           media::CdmCreatedCB created_cb,
+           mojo::PendingRemote<media::mojom::ContentDecryptionModule> cdm,
+           media::mojom::CdmContextPtr context) {
+          if (!cdm || !context) {
+            std::move(created_cb)
+                .Run(nullptr, media::CreateCdmStatus::kUnknownError);
+            return;
+          }
+          std::move(created_cb)
+              .Run(base::MakeRefCounted<media::MojoCdm>(
+                       mojo::Remote<media::mojom::ContentDecryptionModule>(
+                           std::move(cdm)),
+                       std::move(context), config, message_cb, closed_cb,
+                       keys_change_cb, expiration_update_cb),
+                   media::CreateCdmStatus::kSuccess);
+        },
+        config, message_cb, closed_cb, keys_change_cb, expiration_update_cb,
+        std::move(created_cb)));
+  }
+
+ private:
+  const base::WeakPtr<ProtectedMediaFrame> frame_;
+  const std::unique_ptr<media::CdmFactory> other_;
+};
+
+using DemuxerSlot =
+    base::RefCountedData<base::WeakPtr<ProtectedMediaDemuxer>>;
+
+class ProtectedMediaRendererFactory : public media::RendererFactory {
+ public:
+  explicit ProtectedMediaRendererFactory(scoped_refptr<DemuxerSlot> demuxer)
+      : demuxer_(std::move(demuxer)) {}
+
+  std::unique_ptr<media::Renderer> CreateRenderer(
+      const scoped_refptr<base::SequencedTaskRunner>& media_task_runner,
+      const scoped_refptr<base::TaskRunner>& worker_task_runner,
+      media::AudioRendererSink* audio_renderer_sink,
+      media::VideoRendererSink* video_renderer_sink,
+      media::RequestOverlayInfoCB request_overlay_info_cb,
+      const gfx::ColorSpace& target_color_space) override {
+    return std::make_unique<ProtectedMediaAudioRenderer>(demuxer_->data);
+  }
+
+ private:
+  const scoped_refptr<DemuxerSlot> demuxer_;
+};
+
+std::unique_ptr<media::Demuxer> CreateDemuxer(
+    base::WeakPtr<ProtectedMediaFrame> frame,
+    const GURL& url,
+    scoped_refptr<DemuxerSlot> slot,
+    media::Demuxer::EncryptedMediaInitDataCB encrypted_media_init_data_cb) {
+  mojom::ProtectedMediaHost* host = frame ? frame->Host() : nullptr;
+  if (!host) {
+    return nullptr;
+  }
+  mojo::PendingRemote<mojom::ProtectedMediaPlayer> player;
+  mojo::PendingRemote<mojom::ProtectedMediaPlayerClient> client;
+  auto player_receiver = player.InitWithNewPipeAndPassReceiver();
+  auto demuxer = std::make_unique<ProtectedMediaDemuxer>(
+      std::move(player), client.InitWithNewPipeAndPassReceiver(),
+      std::move(encrypted_media_init_data_cb));
+  slot->data = demuxer->GetWeakPtr();
+  host->CreatePlayer(std::move(player_receiver), std::move(client), url);
+  return demuxer;
+}
+
+void AddRendererFactory(content::RenderFrame* frame,
+                        const GURL& url,
+                        media::RendererFactorySelector* selector) {
+  if (!IsHlsDataUrl(url) || !ProtectedMediaFrame::For(frame)->Host()) {
+    return;
+  }
+  auto slot = base::MakeRefCounted<DemuxerSlot>();
+  selector->AddConditionalFactory(
+      media::RendererType::kContentEmbedderDefined,
+      std::make_unique<ProtectedMediaRendererFactory>(slot),
+      base::BindRepeating(
+          [](scoped_refptr<DemuxerSlot> slot) {
+            return slot->data.MaybeValid();
+          },
+          slot));
+  media::DemuxerManager::SetNextEmbedderHlsDemuxerFactory(
+      base::BindRepeating(&CreateDemuxer,
+                          ProtectedMediaFrame::For(frame)->GetWeakPtr(), url,
+                          slot));
+}
+
+std::unique_ptr<media::CdmFactory> WrapCdmFactory(
+    content::RenderFrame* frame,
+    std::unique_ptr<media::CdmFactory> factory) {
+  return std::make_unique<ProtectedMediaCdmFactory>(
+      ProtectedMediaFrame::For(frame)->GetWeakPtr(), std::move(factory));
+}
+
+}  // namespace
+
+void InstallProtectedMediaRendererHooks() {
+  if (base::FeatureList::IsEnabled(kProtectedMedia)) {
+    g_ararat_add_media_renderer_factory = &AddRendererFactory;
+    g_ararat_wrap_cdm_factory = &WrapCdmFactory;
+  }
+}
+
+media::GetSupportedKeySystemsCB WrapProtectedMediaKeySystems(
+    content::RenderFrame* frame,
+    media::GetSupportedKeySystemsCB callback) {
+  if (!base::FeatureList::IsEnabled(kProtectedMedia)) {
+    return callback;
+  }
+  return base::BindRepeating(
+      [](base::WeakPtr<ProtectedMediaFrame> frame,
+         const media::GetSupportedKeySystemsCB& callback,
+         media::KeySystemInfos infos, base::flat_set<std::string> pending) {
+        for (std::unique_ptr<media::KeySystemInfo>& info : infos) {
+          info = std::make_unique<OutsideProtectedDocuments>(frame,
+                                                             std::move(info));
+        }
+        infos.push_back(std::make_unique<FairPlayInProtectedDocuments>(frame));
+        callback.Run(std::move(infos), std::move(pending));
+      },
+      ProtectedMediaFrame::For(frame)->GetWeakPtr(), std::move(callback));
+}
+
+void MaybeInjectSafariPage(content::RenderFrame* frame) {
+  if (base::FeatureList::IsEnabled(kProtectedMedia) &&
+      ProtectedMediaFrame::For(frame)->Host()) {
+    frame->GetWebFrame()->ExecuteScript(blink::WebScriptSource(
+        blink::WebString::FromUtf8(kSafariPageScript)));
+  }
+}
+
+}  // namespace ararat

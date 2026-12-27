@@ -262,11 +262,10 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | `ararat_protected_media_page.{h,mm}` | 再生ページのinterface（ヘッダー．段階1で作成した）と，その本物．非表示の窓，WKWebView，メッセージの往復，scheme handler，content rule list，WebKitのprocessの終了の検出 | `media/webkit/browser/webkit_player_page.{h,mm}` | 380行 |
 | `ararat_protected_media_page.html` | 再生ページ．読み込みごとの`<video>`と旧式の鍵のsessionだけを持つ | `media/webkit/browser/webkit_player.html` | 240行 |
 | `ararat_protected_media_data.{h,mm}` | プロファイルごとのWebKitのdata storeと，その所有の記録．作成，削除待ち，削除（3.7節） | 新規 | 260行 |
-| `ararat_protected_media_renderer.{h,cc}` | renderer processの側の登録．Safariの層の実行，鍵の方式の差し替え，rendererとdemuxerとCDMのfactoryの登録 | `media/webkit/renderer/webkit_renderer_hooks.{h,cc}`，`safari_page.{h,cc}`，`webkit_cdm_factory.{h,cc}` | 260行 |
-| `ararat_protected_media_url_demuxer.{h,cc}` | 読まないdemuxer．メタデータが届くまで初期化を待つ | `media/webkit/renderer/webkit_url_demuxer.{h,cc}` | 300行 |
-| `ararat_protected_media_media_renderer.{h,cc}` | `media::Renderer`．時刻の外挿（上限あり），シーク，buffering stateと，browserへの接続 | `media/webkit/renderer/webkit_renderer.{h,cc}`，`webkit_mse_relay.{h,cc}`の`Connection` | 420行 |
-| `ararat_fairplay_key_system_info.{h,cc}` | `com.apple.fps`の鍵の方式．初期化データは`skd`，コーデックはAAC | `media/webkit/renderer/fairplay_key_system_info.{h,cc}` | 120行 |
-| `ararat_safari_page.js` | Safariの層．5.2節の表のとおり | `media/webkit/renderer/safari_page.js` | 400行 |
+| `ararat_protected_media_renderer.{h,cc}` | renderer processの側の登録．文書の判定の問い合わせ，Safariの層の実行，鍵の方式の差し替え（`com.apple.fps`の定義を含む．初期化データは`skd`，コーデックはAAC），rendererとdemuxerとCDMのfactoryの登録 | `media/webkit/renderer/webkit_renderer_hooks.{h,cc}`，`safari_page.{h,cc}`，`webkit_cdm_factory.{h,cc}`，`fairplay_key_system_info.{h,cc}` | 380行 |
+| `ararat_protected_media_demuxer.{h,cc}` | 読まないdemuxer．メタデータが届くまで初期化を待つ．browserへの接続を持ち，エラーをpipelineに報告する | `media/webkit/renderer/webkit_url_demuxer.{h,cc}`，`webkit_mse_relay.{h,cc}`の`Connection` | 300行 |
+| `ararat_protected_media_audio_renderer.{h,cc}` | `media::Renderer`．時刻の外挿（上限あり），シーク，buffering state | `media/webkit/renderer/webkit_renderer.{h,cc}` | 300行 |
+| `ararat_safari_page.inc` | Safariの層．5.2節の表のとおり．既存の`ararat_translation_script.inc`と同じく，C++の文字列として読み込む | `media/webkit/renderer/safari_page.js` | 420行 |
 
 目標の合計は約4,000行である．試験は別に約700行を見込む（demuxer，対象の判定，プレイリストの検査，世代とsessionの状態，上限）．改訂の前の目標の約3,500行から増えた分は，プレイリストの再構成，区間の取得，data storeの所有の記録である．
 
@@ -296,8 +295,8 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 
 | patch | 触るファイル | 目的 | 追加の目標 | 159での適用 |
 | --- | --- | --- | --- | --- |
-| `protected-media-skd-init-data.patch` | `media/base/eme_constants.{h,cc}`，`media/cdm/cdm_type_conversion.cc`，`components/cdm/renderer/external_clear_key_key_system_info.cc`，`third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc` | 初期化データの種類に`skd`を加える．ページに届く`encrypted`イベントの種類を，Compassと同じ`skd`にするためである | 27行 | Compassの5個は適用できた．158と159でファイルは一致する |
-| `protected-media-hls-demuxer-hook.patch` | `media/filters/demuxer_manager.{h,cc}` | Chromium自身のHLS demuxerの前に，埋め込み側のdemuxerを試す．HLSの`data:`のURLを保持する | 80行 | Compassの2個は適用できた．158と159でファイルは一致する |
+| `protected-media-skd-init-data.patch` | `media/base/eme_constants.{h,cc}`，`media/cdm/cdm_type_conversion.cc`，`components/cdm/renderer/external_clear_key_key_system_info.cc`，`third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc` | 初期化データの種類に`skd`を加える．ページに届く`encrypted`イベントの種類を，Compassと同じ`skd`にするためである | 13行 | Compassの5個は適用できた．158と159でファイルは一致する |
+| `protected-media-hls-demuxer-hook.patch` | `media/filters/demuxer_manager.{h,cc}` | Chromium自身のHLS demuxerの前に，埋め込み側のdemuxerを試す | 35行 | Compassの2個は適用できた．158と159でファイルは一致する |
 | `protected-media-renderer-hooks.patch` | `content/renderer/media/media_factory.cc`，`chrome/renderer/chrome_content_renderer_client.cc`，`chrome/renderer/BUILD.gn`，`media/mojo/clients/BUILD.gn` | rendererとCDMのfactoryを差し込むhook，鍵の方式の差し替え，Safariの層の実行 | 26行 | Compassの4個は適用できた．Araratのhunkは書き直すので，実装の時に確認する |
 | `protected-media-browser-hooks.patch` | `chrome/browser/chrome_browser_interface_binders.cc`，`chrome/browser/universal_web_contents_observers.cc`．段階4で`chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc`を加える | frameのMojoの窓口の登録，WebContentsの作成の通知．段階4で，メディアのライセンスの消去への参加 | 12行 | 1個目はCompassのpatchが適用できた．残りの2個はCompassが触らないファイルで，未確認である |
 
@@ -307,8 +306,8 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | --- | --- | --- |
 | Compassが同じ経路のために変更するChromiumのファイル | 21個 | 数えた |
 | その追加の行 | 空白行を除いて289行，空白行を含めて314行．削除は2行 | 数えた．`git apply --numstat`の値は314と2である |
-| Araratが触るファイル | 14個（Compassの21個から9個を外し，2個を加える） | 目標 |
-| Araratの追加の行 | 約150行 | 目標．書き直すhunkは実装まで確定しない |
+| Araratが触るファイル | 13個（Compassの21個から9個を外し，1個を加える）．段階4で1個を加えて14個になる | 段階1の実装で数えた |
+| Araratの追加の行 | 89行（削除は3行） | 段階1の実装で数えた（`git apply --numstat`） |
 | 下の「戻し方」を全部使った時のファイル | 20個 | 上限の見込み |
 
 Compassの21個から外す9個は次のとおりである．
@@ -525,7 +524,9 @@ Compassには，WebKitが自分で止まった時の処理が無い．メディ�
 
 | 改訂の前の設計 | 実装 | 理由 |
 | --- | --- | --- |
+| `DemuxerManager`がHLSの`data:`のURLを保持し，demuxerのfactoryに渡す | `media_factory.cc`が持つURLを，factoryに先に渡す | 同じURLをChromiumの2か所で持たずに済み，patchが45行ほど減る |
 | 閲覧データの消去のhookを，段階0のpatchに入れる | 段階4で入れる | 段階3まで，消すデータが無い．データの消し方を変えるpatchは，別のレビューを受ける単位にまとめる |
+| commitのたびに，鍵の方式の更新をもう一度流す | 使う時ごとに文書の判定を見る | 5.1節 |
 | プレイヤーを作成してから`Load`を呼ぶ | 作成が読み込みを兼ねる | 1つのプレイヤーが2回読み込む事は無く，「読み込みの前」の状態が要らなくなる |
 | 最初のsessionの作成でも，再生ページを作成する | 読み込みだけで作成する | 決まり8により，読み込みの前と，再生ページが無くなった後のsessionは必ず失敗する |
 | 再生ページがsessionのidを付ける | browserが付ける | 再生ページが返すidの長さと重なりを検査せずに済み，返事の前に届いた通知も，どのsessionの物か分かる |
@@ -718,7 +719,7 @@ User-Agentの上書きが届く範囲は，場面ごとに違う．
 
 ログインのページを外す設計は，Compassが確認した構成と違う．Spotifyが，別のブラウザとして来たsessionを拒否する場合は，段階3で分かる．その時は`spotify.com`全部に広げるかを，ownerが決める．段階1の検査用のホストと段階3で，次の場合を分けて確認する．ログイン済み，初回のログイン，外部のリンクからの到着，両方向の転送，Service Workerの登録済み，設定を有効にする前のキャッシュ，戻ると進むである．
 
-鍵の方式の差し替えは，Compassと違い，browserに尋ねた結果を，frameの文書が替わるたびに反映する．Chromiumは，鍵の方式の一覧を持つ`KeySystemsImpl`をRenderFrameごとに1つ作成して保持し（`content/renderer/media/media_factory.cc` 159:804-812），登録したcallbackで更新を受け続ける（`media/base/key_systems_impl.cc` 159:249-255，`:333-345`）．Araratは，この更新のcallbackを包み，commitのたびに，その文書の判定で更新をもう一度流す．`KeySystemsImpl`のインスタンスは，利用側が参照を持つので，差し替えない．同じRenderFrameが一覧の外の文書に使われた時に，Widevineが外れたままにならない事を，段階1で確認する．
+鍵の方式の差し替えは，Compassと違い，使う時ごとに文書の判定を見る．Chromiumは，鍵の方式の一覧を持つ`KeySystemsImpl`をRenderFrameごとに1つ作成して保持し（`content/renderer/media/media_factory.cc` 159:804-812），登録したcallbackで更新を受け続ける（`media/base/key_systems_impl.cc` 159:249-255，`:333-345`）．Araratは，このcallbackに渡る鍵の方式を1つずつ包み，`IsSupportedKeySystem`だけを変える．Chromiumの鍵の方式（Widevine）は対象の文書の中で偽を返し，加えた`com.apple.fps`は対象の文書の中だけで真を返す．判定は文書のtokenごとに1回だけbrowserに尋ねて覚えるので，1つの文書の中では変わらない．同じRenderFrameが一覧の外の文書に使われると，次の問い合わせから元に戻る．commitのたびに更新をもう一度流す形（改訂の前の設計）にしなかったのは，流す時刻とページの最初の問い合わせの順に依存し，流すために最後の更新を複製して保持する必要があるためである．
 
 Compassは，Safariのページで，Blinkの`AudioVideoTracks`をprocess全体で有効にする（`media/webkit/renderer/safari_page.cc:42-48`）．同じprocessには，同じサイトのほかのホスト（`accounts.spotify.com`など）の文書も入るので，一覧の外の文書の動作が変わる．Araratは有効にしない．Spotifyの再生に必要と分かった時は，ownerがSafariを名乗る範囲を決める時に，合わせて扱う．
 
@@ -914,11 +915,10 @@ Compassのコードを写す，または元にして書き直すファイルは�
 | `ararat_protected_media_player.{h,cc}` | `media/webkit/browser/webkit_player_impl.{h,cc}` |
 | `ararat_protected_media_cdm.{h,cc}` | `media/webkit/browser/webkit_cdm.{h,cc}` |
 | `ararat_protected_media_page.{h,mm}`，`.html` | `media/webkit/browser/webkit_player_page.{h,mm}`，`webkit_player.html` |
-| `ararat_protected_media_renderer.{h,cc}` | `media/webkit/renderer/webkit_renderer_hooks.{h,cc}`，`safari_page.{h,cc}`，`webkit_cdm_factory.{h,cc}` |
-| `ararat_protected_media_url_demuxer.{h,cc}`とその試験 | `media/webkit/renderer/webkit_url_demuxer.{h,cc}`，`webkit_url_demuxer_unittest.cc` |
-| `ararat_protected_media_media_renderer.{h,cc}` | `media/webkit/renderer/webkit_renderer.{h,cc}`，`webkit_mse_relay.{h,cc}` |
-| `ararat_fairplay_key_system_info.{h,cc}` | `media/webkit/renderer/fairplay_key_system_info.{h,cc}` |
-| `ararat_safari_page.js` | `media/webkit/renderer/safari_page.js` |
+| `ararat_protected_media_renderer.{h,cc}` | `media/webkit/renderer/webkit_renderer_hooks.{h,cc}`，`safari_page.{h,cc}`，`webkit_cdm_factory.{h,cc}`，`fairplay_key_system_info.{h,cc}` |
+| `ararat_protected_media_demuxer.{h,cc}`，`ararat_protected_media_renderer_unittest.cc` | `media/webkit/renderer/webkit_url_demuxer.{h,cc}`，`webkit_mse_relay.{h,cc}`，`webkit_url_demuxer_unittest.cc` |
+| `ararat_protected_media_audio_renderer.{h,cc}` | `media/webkit/renderer/webkit_renderer.{h,cc}` |
+| `ararat_safari_page.inc` | `media/webkit/renderer/safari_page.js` |
 | `protected-media-skd-init-data.patch`，`protected-media-hls-demuxer-hook.patch` | `patches/media-base-eme_constants.*.patch`，`patches/media-cdm-cdm_type_conversion.cc.patch`，`patches/components-cdm-renderer-external_clear_key_key_system_info.cc.patch`，`patches/third_party-blink-renderer-platform-media-web_content_decryption_module_session_impl.cc.patch`，`patches/media-filters-demuxer_manager.*.patch` |
 
 `ararat_protected_media_playlist.{h,cc}`，`ararat_protected_media_data.{h,mm}`と，残りの2つのpatchは新規である．patchは，`engine/patches/README.md`の決まりどおり，先頭の行に再利用した元を書く．

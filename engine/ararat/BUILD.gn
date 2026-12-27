@@ -114,6 +114,32 @@ source_set("protected_media_tab") {
   ]
 }
 
+source_set("protected_media_renderer") {
+  sources = [
+    "ararat_protected_media_audio_renderer.cc",
+    "ararat_protected_media_audio_renderer.h",
+    "ararat_protected_media_demuxer.cc",
+    "ararat_protected_media_demuxer.h",
+    "ararat_protected_media_renderer.cc",
+    "ararat_protected_media_renderer.h",
+    "ararat_safari_page.inc",
+  ]
+  public_deps = [
+    ":protected_media_mojom",
+    "//base",
+    "//media",
+    "//mojo/public/cpp/bindings",
+  ]
+  deps = [
+    ":protected_media_sites",
+    "//content/public/renderer",
+    "//media/mojo/clients",
+    "//third_party/blink/public:blink",
+    "//third_party/blink/public/common",
+    "//url",
+  ]
+}
+
 source_set("arc_database") {
   sources = [ "ararat_arc_database.cc", "ararat_arc_database.h" ]
   deps = [ "//base", "//sql" ]
