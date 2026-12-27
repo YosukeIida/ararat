@@ -600,6 +600,11 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
     failureView = view
     failureLiveID = live
   }
+  func windowHost(_ host: any ARWindowHostAPI, showToast message: String) -> Bool {
+    guard let littleWindow else { return false }
+    littleWindow.showAnnouncedToast(message)
+    return true
+  }
   func windowHost(_ host: any ARWindowHostAPI, showProfile profile: String) {}
   func siteStateChanged(forWindowHost host: any ARWindowHostAPI) { updateBar(host) }
   func extensionActionsChanged(forWindowHost host: any ARWindowHostAPI) {
@@ -1862,6 +1867,11 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if isPrivateWindow { host.window().appearance = NSAppearance(named: .darkAqua) }
     downloads.onAction = { [weak host] action, identifier in
       host?.performDownloadAction(action, identifier: identifier) ?? false
+    }
+    adapter.onToast = { [weak container] message in
+      guard let container else { return false }
+      container.showToast(message)
+      return true
     }
     adapter.onDownloads = { [weak sidebar, weak card] items, newDownload, flight in
       downloads.update(items)

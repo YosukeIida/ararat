@@ -313,6 +313,7 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (BOOL)findBarHasFocusForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host findPageRectChanged:(NSRect)rect;
 @optional
+- (BOOL)windowHost:(id<ARWindowHostAPI>)host showToast:(NSString*)message;
 - (nullable NSMenuItem*)pageTranslationItemForWindowHost:(id<ARWindowHostAPI>)host;
 - (BOOL)windowHost:(id<ARWindowHostAPI>)host performTabSwitcherKeyEquivalent:(NSEvent*)event;
 - (void)windowHost:(id<ARWindowHostAPI>)host
@@ -388,6 +389,9 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (NSDictionary<NSString*, id>*)checkDevToolsTabState:(NSString*)liveId;
 - (BOOL)checkSetDevToolsDocked:(BOOL)docked;
 - (NSUInteger)checkDevToolsHostCount;
+- (void)checkNewTabPageReady:(void (^)(BOOL))completion;
+- (BOOL)checkStoragePressure;
+- (BOOL)checkMediaRemoting;
 - (BOOL)checkAutoSignInToast;
 - (BOOL)checkCopyCommand:(NSString*)command menu:(NSMenu*)menu;
 - (BOOL)checkInspectElement;

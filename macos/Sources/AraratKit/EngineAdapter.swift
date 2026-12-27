@@ -210,6 +210,12 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     public var onFindBar: (@MainActor ([String: Any]) -> Void)?
     public var findBarHasFocus: (@MainActor () -> Bool)?
     public var onFindPageRect: (@MainActor (NSRect) -> Void)?
+    public var onToast: (@MainActor (String) -> Bool)?
+
+    public func windowHost(_ host: any ARWindowHostAPI, showToast message: String) -> Bool {
+        MainActor.assumeIsolated { onToast?(message) ?? false }
+    }
+
     public var onDownloads: (@MainActor ([[String: Any]], String?, Bool) -> Void)?
 
     public func downloads() -> [[String: Any]] { host?.downloads() ?? [] }

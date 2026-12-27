@@ -106,3 +106,4 @@ ararat/empty-browser-menu-commands.patch
 ararat/little-window-focus.patch
 ararat/toast-anchor.patch
 ararat/tab-dialog.patch
+ararat/browserview-gaps.patch
