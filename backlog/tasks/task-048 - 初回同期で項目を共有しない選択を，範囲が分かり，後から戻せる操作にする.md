@@ -4,7 +4,7 @@ title: 初回同期で項目を共有しない選択を，範囲が分かり，�
 status: In Progress
 assignee: []
 created_date: '2026-12-16T16:08:23Z'
-updated_date: '2026-12-27T14:30:47Z'
+updated_date: '2026-12-27T14:49:32Z'
 labels: []
 dependencies: []
 priority: medium
@@ -50,4 +50,6 @@ TASK-041 の報告（syncstall-3.md）では，この Mac だけの space で開
 2026-12-27: #4〜#6 の直しが届いた（898bb0c0）．レビュー中（keep-local-review）．#1〜#3 は残る（一覧が無い，参加時に個別の取り消しが無い）
 
 2026-12-27: レビューで止める指摘 2 件（共有のタブを除外したタブと分割すると同期から外れる，Swift の試験の時刻の混在）．keep-local-fix（Codex）が直している．前からある問題は TASK-286，TASK-287
+
+2026-12-27: 止める 2 件を直した（87864313，94f11732．core 1,339 合格）．2 回目のレビュー中（keep-local-review-2）
 <!-- SECTION:NOTES:END -->

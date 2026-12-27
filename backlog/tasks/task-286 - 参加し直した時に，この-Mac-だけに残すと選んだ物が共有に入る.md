@@ -1,12 +1,11 @@
 ---
 id: TASK-286
 title: 参加し直した時に，この Mac だけに残すと選んだ物が共有に入る
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T14:30:36Z'
-updated_date: '2026-12-27T14:36:57Z'
-labels:
-  - hold:keep-local-fix
+updated_date: '2026-12-27T14:49:32Z'
+labels: []
 dependencies: []
 priority: medium
 ordinal: 292000
@@ -28,4 +27,6 @@ TASK-048 のレビューで見つかった，前からある問題．creator.rs:
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-27: 保留．keep-local-fix（TASK-048）が，同じ除外の記録（sync_local_key）と initial.rs の dependents を書き換えている．その結果の上で直す
+
+2026-12-27: Codex（rejoin-keep-local）に出した
 <!-- SECTION:NOTES:END -->
