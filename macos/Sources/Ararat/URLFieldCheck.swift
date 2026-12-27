@@ -185,7 +185,7 @@ extension Runtime {
             check.mark("new_tab")
             navigate("chrome://new-tab-page/", next: 61)
         case 61:
-            guard onSeed(), let page = tab(), !page.isLoading, check.newTabReady else {
+            guard onSeed(), let page = tab(), check.newTabReady else {
                 host.checkNewTabPageReady { check.newTabReady = $0 }
                 wait("new tab page content"); return
             }
