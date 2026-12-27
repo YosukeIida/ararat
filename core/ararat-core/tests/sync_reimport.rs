@@ -5,10 +5,14 @@ mod sync_world;
 use ararat_core::{import, model::{Op, Workspace}};
 use sync_world::*;
 
-fn bring(x: &mut Workspace) -> Vec<Op> {
-    let (mut imported, _) = import::arc_sidebar(
+fn sidebar() -> Workspace {
+    import::arc_sidebar(
         include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None,
-    ).unwrap();
+    ).unwrap().0
+}
+
+fn bring(x: &mut Workspace) -> Vec<Op> {
+    let mut imported = sidebar();
     imported.profile_names.clear();
     let mut ops = x.register_profile_bindings(vec!["Profile 1".into()], false).unwrap();
     ops.extend(import::bind_imported_items(x, &mut imported));
@@ -74,4 +78,23 @@ fn a_peer_tab_in_a_folder_deleted_and_imported_again_is_shown_where_it_is_shared
     let after: Vec<_> = world.macs.iter().map(|m| places(&m.workspace)[&tab].clone()).collect();
 
     assert_eq!(after, [before.clone(), before]);
+}
+
+#[test]
+fn receiving_before_import_detects_the_first_macs_renamed_and_moved_tab() {
+    let mut world = World::new(2);
+    world.macs[0].edit(bring);
+    world.send(0);
+    world.macs[0].edit(|x| x.rename_tab("tab-spec", "Edited").unwrap());
+    world.macs[0].edit(|x| x.move_item("tab-spec", "pin-work", 0, false).unwrap());
+    world.send(0);
+    let arc = sidebar();
+    assert!(!import::overlaps(&world.macs[1].workspace, &arc));
+    world.send(1);
+    assert!(import::overlaps(&world.macs[1].workspace, &arc));
+    world.converge().unwrap();
+    for mac in &world.macs {
+        let tab = &mac.workspace.items["tab-spec"];
+        assert_eq!((tab.display_title(), tab.membership.parent.as_deref()), ("Edited", Some("pin-work")));
+    }
 }

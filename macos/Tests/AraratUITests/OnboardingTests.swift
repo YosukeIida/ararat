@@ -694,6 +694,8 @@ func refusedWorkspaceStillImportsExistingProfilesData() async throws {
         await drain()
         try #require(model.stage == .defaultBrowser)
         model.notNow()
+        try await waitUntil { model.stage == .confirmImport("Sync couldn’t finish") }
+        model.importAnyway()
         let deadline = ContinuousClock.now + .seconds(5)
         while model.stage != .done, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))

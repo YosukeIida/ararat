@@ -317,6 +317,11 @@ pub fn space_favicon_pages<'a>(workspace: &'a Workspace, space: &Space) -> Vec<&
         }).collect()
 }
 
+pub fn overlaps(current: &Workspace, imported: &Workspace) -> bool {
+    imported.items.keys().any(|id| current.items.contains_key(id))
+        || imported.spaces.iter().any(|space| current.spaces.iter().any(|old| old.id == space.id))
+}
+
 pub fn bind_imported_items(current: &Workspace, imported: &mut Workspace) -> Vec<Op> {
     let owners: Vec<_> = imported.items.keys().filter_map(|id|
         imported.space_of(id).map(|space| (id.clone(), space.profile.clone()))).collect();

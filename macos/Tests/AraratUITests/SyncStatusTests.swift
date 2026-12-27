@@ -535,6 +535,66 @@ private func statusDatabasePath() throws -> String {
     return (path, platform, store, StatusSlot([.group: data]))
 }
 
+@Test(arguments: ["current", "received", "offline", "busy"]) @MainActor
+func arcImportWaitsForChangesAndAsksBeforeRiskingEdits(scenario: String) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let directory = URL(fileURLWithPath: path).deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let sidebar = OnboardingFixtures.showcaseSidebar.replacingOccurrences(of: "University", with: "Profile 8")
+    try sidebar.write(to: directory.appendingPathComponent("StorableSidebar.json"), atomically: true, encoding: .utf8)
+    let session = WorkspaceSession()
+    session.connectSync(store, path: path, platform: platform, slot: slot)
+    store.recordPolls = true
+    store.beforePoll = { [unowned store] in
+        #expect(store.snapshot(windowId: "w").spaces.isEmpty)
+        switch scenario {
+        case "current":
+            store.progress = store.polls.count == 1 ? .wait(retryAtSeconds: 101, relayNowSeconds: 100) : .current
+        case "received":
+            do {
+                _ = try store.importArcSidebar(windowId: "w", json: sidebar, windowsJson: nil,
+                                               keyBindingsJson: nil, linkRoutingJson: nil, ownerProfile: nil)
+                _ = try store.renameSpace(windowId: "w", spaceId: "space-work", name: "Edited elsewhere")
+            } catch { Issue.record(error) }
+        case "offline": store.pollError = .Sync(message: "Relay request failed", kind: .temporaryNetwork)
+        default: store.progress = .wait(retryAtSeconds: 160, relayNowSeconds: 100)
+        }
+    }
+    let model = OnboardingModel(storePath: path, workspace: WorkspaceAdapter(windowID: "w", session: session),
+                                arcDirectory: directory, detector: OnboardingFixtures.FixtureSourceDetector(),
+                                defaultBrowser: FakeSetter(), importBrowserData: { _, _, _ in [] }, workspaceChanged: { _ in })
+    let controller = OnboardingWindowController(model: model)
+    let probe = try #require(controller.checkProbe())
+    try await waitUntil { model.canImport }
+    model.advance()
+    try await waitUntil { model.stage == .defaultBrowser }
+    model.notNow()
+    #expect(probe.currentImportStep == "Receiving changes from your other Macs")
+    if scenario == "current" {
+        try await waitUntil { model.stage == .done }
+        #expect(store.polls.count == 2)
+    } else {
+        try await waitUntil { probe.buttonTitle("onboarding-later") == "Later" }
+        #expect(probe.subtitle.contains("tab names and locations"))
+        #expect(model.summary == nil)
+        if scenario == "offline" {
+            #expect(store.snapshot(windowId: "w").spaces.isEmpty)
+            #expect(probe.click("onboarding-import-anyway"))
+            try await waitUntil { model.stage == .done }
+        } else {
+            var closed = false
+            model.onFinish = { closed = true }
+            #expect(probe.click("onboarding-later"))
+            #expect(closed)
+            let spaces = store.snapshot(windowId: "w").spaces
+            if scenario == "busy" { #expect(spaces.isEmpty) }
+            else { #expect(spaces.contains { $0.title == "Edited elsewhere" }) }
+            return
+        }
+    }
+    #expect(store.snapshot(windowId: "w").spaces.contains { $0.title == "Work" })
+}
+
 @Test func syncSettingsOmitLegacyActions() throws {
     let mac = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
