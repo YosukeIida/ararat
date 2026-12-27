@@ -4,7 +4,7 @@ title: 更新前のデータを戻しても，同期を設定し直せるよう�
 status: In Progress
 assignee: []
 created_date: '2026-12-17T16:09:21Z'
-updated_date: '2026-12-27T12:13:11Z'
+updated_date: '2026-12-27T12:26:09Z'
 labels: []
 dependencies: []
 priority: medium
@@ -59,4 +59,6 @@ design の VM 手順 3（削除が先に届く順）で合格: B1 をオフラ�
 2026-12-26 の見直し（reports/open-task-audit.txt，調査は DeepSeek．★は親がコードで確認）: 古い版（schema 8 以下）の片付けは入っている．残るのは，今の版で同期を始める前の DB を戻した時に，Keychain に残った鍵のために作成も参加も断られる場合（WorkspaceSync.swift の checkDisabled と already has sync credentials）．TASK-146 の調査と一緒に見る
 
 2026-12-27: Codex（sync-setup-restored）に出した．0.0.13 向け
+
+2026-12-27: 直しが届いた（pstack/sync-setup-restored/work，a65ed287）．081 は今の版で修復の道があり，製品の変更なし．141 は 2 件とも再現して直した．鍵の消し方に触るのでレビュー中（sync-setup-review）．0.0.13 向け
 <!-- SECTION:NOTES:END -->
