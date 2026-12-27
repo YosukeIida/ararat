@@ -44,7 +44,7 @@ public enum SettingsProfileDeletionState: Equatable {
         case .running(_, .downloads, _): "Waiting for this profile’s downloads to finish…"
         case .running(_, .beforeUnload, true): "Waiting for pages to close. Choosing to stay on a page cancels profile deletion."
         case .running(_, .beforeUnload, false): "Waiting for pages to close…"
-        case .running: "Deleting the profile… Ararat can safely resume deletion for only one profile at a time."
+        case .running: "Deleting the profile…"
         case .cancelled: "Profile deletion was canceled. No profile data was deleted."
         case .blocked(_, let reason): "\(reason) Choose Cancel Deletion to clear this pending deletion."
         case .cancelling: "Canceling profile deletion…"
@@ -52,6 +52,16 @@ public enum SettingsProfileDeletionState: Equatable {
         case .cancellationCompleted(_, false): "Profile deletion was canceled. The remaining profile data was kept. This profile is still unavailable."
         case .deleted: "Profile deleted."
         case .failed(_, let message, _): "Could not delete the profile. \(message)"
+        }
+    }
+
+    @MainActor @ViewBuilder
+    func deletionNotice(for profile: String) -> some View {
+        if blocksDeletion && directory != profile {
+            let reason = "Ararat can delete only one profile at a time."
+            Text(reason)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .background(SettingsMarker(id: "profile-delete-wait-" + profile, text: reason))
         }
     }
 
@@ -190,6 +200,7 @@ struct SettingsProfilesSection: View {
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                     SettingsCardRow {
+                        model.profileDeletionState.deletionNotice(for: profile.directory)
                         Spacer()
                         Button("Delete Data…", role: .destructive) { model.requestProfileDeletion?(profile) }
                             .background(SettingsMarker(id: "profile-delete-" + profile.directory))
@@ -285,6 +296,7 @@ private struct SettingsProfileCard: View {
         let spaces = model.spacesInProfile(profile.directory)
         return SettingsCardRow {
             VStack(alignment: .leading, spacing: 5) {
+                model.profileDeletionState.deletionNotice(for: profile.directory)
                 if model.snapshot.profiles.count == 1 {
                     Text("This is the last regular profile.")
                         .font(.caption).foregroundStyle(.secondary)

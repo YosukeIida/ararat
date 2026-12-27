@@ -108,10 +108,12 @@ func profileDeleteMarkersReportRenderedEnabledState() async throws {
     model.update(snapshot: received)
     model.profileDeletionState = .running("Profile 2", .deleting, canCancel: false)
     #expect(model.profileDeletionLabel("Profile 2") == "Lab")
-    #expect(model.profileDeletionState.message.contains("one profile at a time"))
+    #expect(model.profileDeletionState.message == "Deleting the profile…")
     try await waitUntil {
         probe.layout()
         return probe.profileDeleteEnabled(other.directory) == false
+            && probe.profileMarker("profile-delete-wait-Profile 1")?.text == "Ararat can delete only one profile at a time."
+            && probe.profileMarker("profile-delete-wait-Default") != nil
             && probe.profileMarker("profile-keep-Profile 1")?.enabled == true
     }
     model.profileDeletionState = .failed("Profile 2", "Permission denied", canRetry: true)
@@ -123,6 +125,7 @@ func profileDeleteMarkersReportRenderedEnabledState() async throws {
     try await waitUntil {
         probe.layout()
         return probe.profileDeleteEnabled(other.directory) == false
+            && probe.profileMarker("profile-delete-wait-Profile 1") == nil
             && probe.profileMarker("profile-keep-Profile 1")?.enabled == true
     }
     model.update(snapshot: snapshot)

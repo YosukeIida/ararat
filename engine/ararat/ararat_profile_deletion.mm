@@ -20,12 +20,14 @@
 #include "base/files/scoped_file.h"
 #include "base/files/file_util.h"
 #include "base/json/json_reader.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/strings/sys_string_conversions.h"
 #include "chrome/browser/after_startup_task_utils.h"
+#include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
@@ -49,6 +51,7 @@
 
 namespace {
 NSMutableSet<NSString*>* forbidden;
+bool resume_deletion;
 NSString* checking;
 base::FilePath* helper_path;
 
@@ -194,6 +197,17 @@ bool DownloadsPending(Profile* profile) {
 }
 }  // namespace
 
+void AraratScheduleStartupCompletionForPendingDeletion() {
+  if (!resume_deletion) return;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostNonNestableDelayedTask(
+      FROM_HERE, base::BindOnce([] {
+        if (AfterStartupTaskUtils::IsBrowserStartupComplete()) return;
+        if (SessionRestore::IsAnySessionCurrentlyRestoring())
+          return AraratScheduleStartupCompletionForPendingDeletion();
+        AfterStartupTaskUtils::SetBrowserStartupIsCompleteForTesting();
+      }), base::Seconds(1));
+}
+
 bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
   return [forbidden containsObject:Key(base::SysUTF8ToNSString(directory.BaseName().value()))];
 }
@@ -232,6 +246,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
 - (void)configureBlocked:(NSArray<NSString*>*)directories pending:(NSString*)pending fallback:(NSString*)fallback
   crashAfterDrainForCheck:(BOOL)crashAfterDrainForCheck {
   crash_after_drain_for_check_ = crashAfterDrainForCheck;
+  resume_deletion = pending != nil;
   forbidden = [NSMutableSet set];
   for (NSString* directory in directories) [forbidden addObject:Key(directory)];
   g_ararat_forbid_profile_window = &Blocked;

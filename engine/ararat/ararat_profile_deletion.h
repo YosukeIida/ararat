@@ -4,6 +4,7 @@
 #import "ararat/core/public/AraratHostAPI.h"
 
 id<ARProfileDeletionAPI> AraratProfileDeletionEngine();
+void AraratScheduleStartupCompletionForPendingDeletion();
 void AraratReleaseProfileHosts(NSString* directory, NSString* fallback);
 void AraratRestoreProfilePresentation();
 class BrowserWindowInterface;
