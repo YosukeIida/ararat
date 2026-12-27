@@ -1,7 +1,7 @@
 # Pins what determines the engine binary (architecture.md §4.7).
 # Scripts read versions from here only.
 chromium_version = "159.0.8154.112"
-chromium_commit = "03768130ff041b65ae5b9ec12e4f1902756ffb44"
+chromium_commit = "320e043c27115e490236803d38a3bac84239eff5"
 ungoogled_generic_commit = "f14b2da7fafc8546ae2b303fcbb5df360ecb04a3"
 ungoogled_tag = "159.0.8154.112-1"
 ungoogled_macos_commit = "536d0335662e802bbca3efe6a2809f938a6925fb"

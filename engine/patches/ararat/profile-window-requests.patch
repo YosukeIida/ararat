@@ -71,7 +71,7 @@
        IsProfileDirectoryMarkedForDeletion(profile.GetPath())) {
 --- a/chrome/browser/ui/navigator/browser_navigator.cc
 +++ b/chrome/browser/ui/navigator/browser_navigator.cc
-@@ -674,6 +674,10 @@
+@@ -682,6 +682,10 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
      params->initiating_profile = source_browser->GetProfile();
    }
    DCHECK(params->initiating_profile);
@@ -81,10 +81,10 @@
 +  }
  
  #if BUILDFLAG(IS_CHROMEOS)
-   if (params->disposition != WindowOpenDisposition::kNewPopup &&
+   if (params->disposition != ui::mojom::WindowOpenDisposition::kNewPopup &&
 --- a/chrome/browser/ui/browser_commands.cc
 +++ b/chrome/browser/ui/browser_commands.cc
-@@ -385,7 +385,8 @@
+@@ -388,7 +388,8 @@ bool BookmarkCurrentTabHelper(BrowserWindowInterface* browser,
  content::WebContents* DuplicateTabAt(BrowserWindowInterface* browser,
                                       int index,
                                       int dst_index) {
@@ -94,17 +94,7 @@
      return nullptr;
    }
    content::WebContents* contents =
-@@ -540,6 +541,9 @@
-   base::TimeTicks now = base::TimeTicks::Now();
-   auto params = BrowserWindowCreateParams(browser->GetProfile(), user_gesture);
-   BrowserWindowInterface* new_browser = CreateBrowserWindow(std::move(params));
-+  if (!new_browser) {
-+    return nullptr;
-+  }
-   if (auto* manager = InitialWebUIWindowMetricsManager::From(new_browser)) {
-     manager->SetWindowCreationInfo(
-         waap::NewWindowCreationSource::kMoveTabsToNewWindow, now);
-@@ -698,6 +702,9 @@
+@@ -696,6 +697,9 @@ tabs::TabInterface* GetTabAndRevertIfNecessaryHelper(
        std::unique_ptr<WebContents> new_tab = current_contents->Clone();
        WebContents* raw_new_tab = new_tab.get();
        BrowserWindowInterface* new_browser = CreateNewBrowser(browser, true);
@@ -114,7 +104,7 @@
        new_browser->GetTabStripModel()->AddWebContents(std::move(new_tab), -1,
                                                        ui::PAGE_TRANSITION_LINK,
                                                        AddTabTypes::ADD_ACTIVE);
-@@ -764,7 +771,9 @@
+@@ -762,7 +766,9 @@ void ReloadInternal(BrowserWindowInterface* browser,
  
      tabs::TabInterface* const new_tab_interface =
          GetTabAndRevertIfNecessaryHelper(browser, disposition, tab);
@@ -125,9 +115,9 @@
      WebContents* const new_tab = new_tab_interface->GetContents();
      CHECK(new_tab);
  
-@@ -1085,7 +1094,9 @@
+@@ -1080,7 +1086,9 @@ void MaybeShowFeatureBackNavigationMenuPromo(BrowserWindowInterface* browser,
  void GoBack(BrowserWindowInterface* browser,
-             WindowOpenDisposition disposition) {
+             ui::mojom::WindowOpenDisposition disposition) {
    tabs::TabInterface* tab = GetTabAndRevertIfNecessary(browser, disposition);
 -  CHECK(tab);
 +  if (!tab) {
@@ -136,7 +126,7 @@
    GoBack(tab->GetContents());
  }
  
-@@ -1135,7 +1146,9 @@
+@@ -1130,7 +1138,9 @@ void GoForward(BrowserWindowInterface* browser,
    base::RecordAction(UserMetricsAction("Forward"));
    if (CanGoForward(browser)) {
      tabs::TabInterface* tab = GetTabAndRevertIfNecessary(browser, disposition);
@@ -147,9 +137,9 @@
      tab->GetContents()->GetController().GoForward();
    }
  }
-@@ -1151,7 +1164,9 @@
-                                     int index,
-                                     WindowOpenDisposition disposition) {
+@@ -1147,7 +1157,9 @@ void NavigateToIndexWithDisposition(
+     int index,
+     ui::mojom::WindowOpenDisposition disposition) {
    tabs::TabInterface* tab = GetTabAndRevertIfNecessary(browser, disposition);
 -  CHECK(tab);
 +  if (!tab) {
@@ -158,7 +148,7 @@
    WebContents* web_contents = tab->GetContents();
    CHECK(web_contents);
    NavigationController* controller = &web_contents->GetController();
-@@ -1671,6 +1686,9 @@
+@@ -1674,6 +1686,9 @@ bool CanMoveTabsToNewWindow(BrowserWindowInterface* browser,
  
  void MoveGroupToNewWindow(BrowserWindowInterface* browser,
                            tab_groups::TabGroupId group) {
@@ -168,7 +158,7 @@
    BrowserWindowInterface* new_browser;
    if (browser->GetType() == BrowserWindowInterface::Type::TYPE_APP &&
        web_app::AppBrowserController::From(browser)->has_tab_strip()) {
-@@ -1689,7 +1707,7 @@
+@@ -1692,7 +1707,7 @@ void MoveGroupToNewWindow(BrowserWindowInterface* browser,
  
  void MoveTabsToNewWindow(BrowserWindowInterface* browser,
                           const std::vector<int>& tab_indices) {
@@ -177,7 +167,7 @@
      return;
    }
  
-@@ -2023,6 +2041,9 @@
+@@ -2029,6 +2044,9 @@ void ConvertPopupToTabbedBrowser(BrowserWindowInterface* browser) {
    // order to avoid incorrectly triggering a shutdown.
    BrowserWindowInterface* new_tabbed_browser =
        CreateNewBrowser(browser, /*user_gesture=*/true);
@@ -187,7 +177,7 @@
    // This method moves a WebContents from a non-normal browser window to a
    // normal browser window. We cannot move the Tab over directly since TabModel
    // enforces the requirement that it cannot move between window types.
-@@ -2981,6 +3002,9 @@
+@@ -2984,6 +3002,9 @@ BrowserWindowInterface* OpenInChrome(
  
    if (!target_browser) {
      target_browser = CreateNewBrowser(hosted_app_browser, true);
@@ -231,8 +221,8 @@
  }
 --- a/chrome/browser/ui/cocoa/bookmarks/bookmark_menu_cocoa_controller.mm
 +++ b/chrome/browser/ui/cocoa/bookmarks/bookmark_menu_cocoa_controller.mm
-@@ -69,6 +69,9 @@
-                     WindowOpenDisposition disposition,
+@@ -69,6 +69,9 @@ void DoOpenBookmark(Profile* profile,
+                     ui::mojom::WindowOpenDisposition disposition,
                      const BookmarkNode* node) {
    CHECK(profile, base::NotFatalUntil::M162);
 +  if (!CanCreateBrowserWindow(*profile)) {
@@ -269,17 +259,17 @@
    CHECK(!profile->IsOffTheRecord(), base::NotFatalUntil::M162);
 --- a/chrome/browser/sessions/session_restore.cc
 +++ b/chrome/browser/sessions/session_restore.cc
-@@ -576,7 +576,8 @@
+@@ -584,7 +584,8 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
        bool created_tabbed_browser,
        std::vector<RestoredTab>& restored_tabs) {
      BrowserWindowInterface* browser = nullptr;
 -    if (!created_tabbed_browser && always_create_tabbed_browser_) {
 +    if (!created_tabbed_browser && always_create_tabbed_browser_ &&
 +        CanCreateBrowserWindow(*profile_)) {
-       base::TimeTicks now = base::TimeTicks::Now();
-       browser = CreateBrowserWindow(BrowserWindowCreateParams(profile_, false));
-       if (auto* manager = InitialWebUIWindowMetricsManager::From(browser)) {
-@@ -803,6 +804,10 @@
+       browser = waap::CreateBrowserWindowAndRecordCreationSource(
+           BrowserWindowCreateParams(profile_, false),
+           waap::NewWindowCreationSource::kSessionRestoreFallback);
+@@ -808,6 +809,10 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
        SessionRestore::StateCounts* counts) {
      DVLOG(1) << "ProcessSessionWindows " << windows->size();
  
@@ -290,7 +280,7 @@
      PruneWindows(windows);
  
      if (windows->empty()) {
-@@ -1689,6 +1694,10 @@
+@@ -1711,6 +1716,10 @@ void SessionRestore::RestoreForeignSessionWindows(
      std::vector<const sessions::SessionWindow*>::const_iterator begin,
      std::vector<const sessions::SessionWindow*>::const_iterator end,
      base::OnceCallback<void(std::vector<BrowserWindowInterface*>)> callback) {
@@ -301,7 +291,7 @@
    StartupTabs startup_tabs;
    SessionRestoreImpl restorer(profile, nullptr, true, false, true,
                                /* restore_apps */ false,
-@@ -1711,6 +1720,9 @@
+@@ -1733,6 +1742,9 @@ WebContents* SessionRestore::RestoreForeignSessionTab(
        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
            source_web_contents);
    Profile* profile = browser->GetProfile();
@@ -367,7 +357,7 @@
      sessions::SessionWindow::WindowType type,
 --- a/chrome/browser/apps/app_service/launch_utils.cc
 +++ b/chrome/browser/apps/app_service/launch_utils.cc
-@@ -95,6 +95,9 @@
+@@ -96,6 +96,9 @@ std::vector<base::FilePath> GetLaunchFilesFromCommandLine(
  }
  
  BrowserWindowInterface* CreateBrowserWithNewTabPage(Profile* profile) {
@@ -376,7 +366,7 @@
 +  }
    BrowserWindowCreateParams create_params(profile, /*from_user_gesture=*/false);
    BrowserWindowInterface* browser =
-       CreateBrowserWindow(std::move(create_params));
+       waap::CreateBrowserWindowAndRecordCreationSource(
 --- a/chrome/browser/apps/platform_apps/platform_app_launch.cc
 +++ b/chrome/browser/apps/platform_apps/platform_app_launch.cc
 @@ -143,6 +143,9 @@
@@ -415,9 +405,9 @@
    if (!browser) {
 --- a/chrome/browser/actor/tools/window_management_tool.cc
 +++ b/chrome/browser/actor/tools/window_management_tool.cc
-@@ -128,6 +128,11 @@
-       NOTREACHED();
- #else
+@@ -122,6 +122,11 @@ void WindowManagementTool::Invoke(ToolCallback callback) {
+ 
+   switch (action_) {
      case Action::kCreate: {
 +      if (!CanCreateBrowserWindow(tool_delegate().GetProfile())) {
 +        OnInvokeFinished(MakeResult(mojom::ActionResultCode::kNewTabCreationFailed,
@@ -563,17 +553,17 @@
    // managed its installation. This also removes the associated PendingInstall.
 --- a/chrome/browser/extensions/api/sessions/sessions_api.cc
 +++ b/chrome/browser/extensions/api/sessions/sessions_api.cc
-@@ -981,6 +981,9 @@
-     content::WebContents* tab_contents =
+@@ -982,6 +982,9 @@ SessionsRestoreFunction::RestoreForeignSession(
          SessionRestore::RestoreForeignSessionTab(
-             contents, *tab, WindowOpenDisposition::kNewForegroundTab);
+             contents, *tab,
+             ui::mojom::WindowOpenDisposition::kNewForegroundTab);
 +    if (!tab_contents) {
 +      return RespondNow(Error(kNoActiveTabError));
 +    }
      return RespondNow(GetRestoredTabResult(tab_contents));
    }
  
-@@ -1018,7 +1021,10 @@
+@@ -1019,7 +1022,10 @@ SessionsRestoreFunction::RestoreForeignSession(
  
  void SessionsRestoreFunction::OnRestoreForeignSessionWindows(
      std::vector<BrowserWindowInterface*> browsers) {

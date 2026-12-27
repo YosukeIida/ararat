@@ -17,7 +17,7 @@
  class BrowserPluginGuestDelegate;
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -290,6 +290,12 @@
+@@ -287,6 +287,12 @@
  
  namespace content {
  
@@ -30,7 +30,7 @@
  namespace {
  
  // These values are persisted to logs. Entries should not be renumbered and
-@@ -9807,7 +9813,9 @@
+@@ -9893,7 +9899,9 @@
    // Suppress JavaScript dialogs when requested.
    bool has_non_devtools_handlers = delegate_ && dialog_manager;
    bool has_handlers = page_handlers.size() || has_non_devtools_handlers;
@@ -41,7 +41,7 @@
  
    if (!disable_third_party_subframe_suppresion &&
        GetContentClient()->browser()->SuppressDifferentOriginSubframeJSDialogs(
-@@ -9921,6 +9929,28 @@
+@@ -10007,7 +10015,29 @@
        render_frame_host->GetRoutingID(), std::move(response_callback),
        std::move(*blocker));
  
@@ -70,7 +70,8 @@
    std::vector<protocol::PageHandler*> page_handlers =
        protocol::PageHandler::EnabledForWebContents(this);
  
-@@ -9966,7 +9996,15 @@
+   JavaScriptDialogManager* dialog_manager = nullptr;
+@@ -10052,7 +10082,15 @@
      created_dialog_since_last_cancel_ = true;
      dialog_manager->RunBeforeUnloadDialog(
          this, render_frame_host, is_reload,

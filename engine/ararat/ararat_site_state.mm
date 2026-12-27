@@ -21,7 +21,7 @@
 #include "components/content_settings/core/browser/permission_settings_registry.h"
 #include "components/page_info/page_info.h"
 #include "components/page_info/page_info_ui.h"
-#include "components/dom_distiller/core/url_constants.h"
+#include "components/web_distiller/core/url_constants.h"
 #include "components/security_state/core/security_state.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -193,7 +193,7 @@ class SiteState : public content::WebContentsObserver,
     const GURL& url = contents->GetLastCommittedURL();
     internal_ = !url.is_valid() || url.is_empty() || PageInfo::IsFileOrInternalPage(url) ||
                 url.SchemeIs("chrome-untrusted") || url.SchemeIs(extensions::kExtensionScheme) ||
-                url.SchemeIs(dom_distiller::kDomDistillerScheme) ||
+                url.SchemeIs(web_distiller::kWebDistillerScheme) ||
                 (url.SchemeIs(url::kAboutScheme) && url.spec() != url::kAboutBlankURL);
     if (internal_) return;
     ui_ = std::make_unique<SiteUI>(map_.get(), url);

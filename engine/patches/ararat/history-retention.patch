@@ -48,7 +48,7 @@
  // Helpers --------------------------------------------------------------------
  
  namespace {
-@@ -655,9 +658,20 @@
+@@ -675,9 +678,20 @@ void ExpireHistoryBackend::DoExpireIteration() {
      return;
    }
  
@@ -65,13 +65,13 @@
 +  }
 +
    const ExpiringVisitsReader* reader = work_queue_.front();
--  bool more_to_expire = ExpireSomeOldHistory(
--      GetCurrentExpirationTime(), reader, kNumExpirePerIteration);
+-  bool more_to_expire = ExpireSomeOldHistory(GetCurrentExpirationTime(), reader,
+-                                             kNumExpirePerIteration);
 +  bool more_to_expire = ExpireSomeOldHistory(threshold, reader, kNumExpirePerIteration);
  
    work_queue_.pop();
    if (more_to_expire) {
-@@ -671,7 +685,7 @@
+@@ -691,7 +705,7 @@ void ExpireHistoryBackend::DoExpireIteration() {
          base::Days(internal::kOnDemandFaviconIsOldAfterDays));
    }
  

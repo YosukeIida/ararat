@@ -27,6 +27,7 @@
 #include "chrome/browser/ui/passwords/passwords_model_delegate.h"
 #include "components/constrained_window/constrained_window_views.h"
 #include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_store/actionable_error.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/tabs/public/tab_interface.h"
@@ -109,7 +110,8 @@ bool AraratPasswordPromptModel::Act(Action action) {
       !can_save_.Run() || (action == Action::kNever && !CanNever()) ||
       (action == Action::kAccept &&
        (credential().password_value.empty() ||
-        controller_.IsSavingBlockedByTrustedVaultError()))) {
+        controller_.GetErrorBlockingSaving() !=
+            password_manager::ActionableError::kNoError))) {
     return false;
   }
   finished_ = true;
@@ -504,7 +506,8 @@ bool HandlePasswordPrompt(content::WebContents* contents,
   const bool pending = AraratPasswordPromptModel::Supports(state) &&
       offer && offer->generation() &&
       !controller->GetPendingPassword().password_value.empty() &&
-      !controller->IsSavingBlockedByTrustedVaultError();
+      controller->GetErrorBlockingSaving() ==
+          password_manager::ActionableError::kNoError;
   const bool confirm = !user_action &&
       AraratPasswordPromptModel::SupportsConfirmation(state);
   if (CheckMode()) {
@@ -561,7 +564,8 @@ AraratPasswordOffer AraratGetPasswordOffer(content::WebContents* contents) {
       !AraratPasswordPromptModel::Supports(controller->GetState()) ||
       !CanSave(contents, controller->GetOrigin()) || !CanHostPrompt(contents) ||
       controller->GetPendingPassword().password_value.empty() ||
-      controller->IsSavingBlockedByTrustedVaultError()) {
+      controller->GetErrorBlockingSaving() !=
+          password_manager::ActionableError::kNoError) {
     return {};
   }
   return {offer->generation(),

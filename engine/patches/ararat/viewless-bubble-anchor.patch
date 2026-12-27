@@ -1,15 +1,8 @@
 diff --git a/chrome/browser/ui/views/bubble_anchor_util_views.cc b/chrome/browser/ui/views/bubble_anchor_util_views.cc
+index 97995fe..37f41f4 100644
 --- a/chrome/browser/ui/views/bubble_anchor_util_views.cc
 +++ b/chrome/browser/ui/views/bubble_anchor_util_views.cc
-@@ -5,6 +5,7 @@
- #include "chrome/browser/ui/views/bubble_anchor_util_views.h"
- 
- #include "base/feature_list.h"
-+#include "base/i18n/rtl.h"
- #include "build/build_config.h"
- #include "chrome/browser/ui/browser_element_identifiers.h"
- #include "chrome/browser/ui/browser_window.h"
-@@ -35,6 +36,9 @@
+@@ -98,6 +98,9 @@ gfx::Rect GetContentsTopLeadingRect(content::WebContents* web_contents) {
  AnchorConfiguration GetPageInfoAnchorConfiguration(
      BrowserWindowInterface* browser,
      Anchor anchor) {
@@ -19,7 +12,7 @@ diff --git a/chrome/browser/ui/views/bubble_anchor_util_views.cc b/chrome/browse
    BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
    auto* location_bar_view =
        browser_view ? browser_view->GetLocationBarView() : nullptr;
-@@ -64,6 +68,10 @@
+@@ -127,6 +130,10 @@ AnchorConfiguration GetPageInfoAnchorConfiguration(
      }
    }
  
@@ -30,7 +23,7 @@ diff --git a/chrome/browser/ui/views/bubble_anchor_util_views.cc b/chrome/browse
    if (anchor == Anchor::kLocationBar) {
      LocationBar* location_bar =
          browser_view ? browser_view->GetLocationBar() : nullptr;
-@@ -185,12 +193,28 @@
+@@ -274,12 +281,28 @@ AnchorConfiguration GetAppMenuAnchorConfiguration(
  }
  
  gfx::Rect GetPageInfoAnchorRect(BrowserWindowInterface* browser) {
@@ -59,14 +52,3 @@ diff --git a/chrome/browser/ui/views/bubble_anchor_util_views.cc b/chrome/browse
    // Get position in view (taking RTL UI into account).
    int x_within_browser_view = browser_view->GetMirroredXInView(
        bubble_anchor_util::kNoToolbarLeftOffset);
-diff --git a/chrome/browser/ui/views/BUILD.gn b/chrome/browser/ui/views/BUILD.gn
---- a/chrome/browser/ui/views/BUILD.gn
-+++ b/chrome/browser/ui/views/BUILD.gn
-@@ -89,6 +89,7 @@
-   public_deps = [ ":bubble_anchor_util_views" ]
-   deps = [
-     "//base",
-+    "//base:i18n",
-     "//build:buildflag_header_h",
-     "//chrome/browser/ui:browser_element_identifiers",
-     "//chrome/browser/ui:browser_window_header",

@@ -61,7 +61,7 @@ class AraratBrowserWindow : public BrowserWindow, public ui::AcceleratorProvider
   void FocusToolbar() override;
   void ToolbarSizeChanged(bool is_animating) override;
   void TabDraggingStatusChanged(bool is_dragging) override;
-  void LinkOpeningFromGesture(WindowOpenDisposition disposition) override;
+  void LinkOpeningFromGesture(ui::mojom::WindowOpenDisposition disposition) override;
   void FocusAppMenu() override;
   bool IsTabStripEditable() const override;
   void DisableTabStripEditingForTesting() override;
