@@ -240,7 +240,7 @@ struct SettingsPasswordsTests {
         let current = PasswordsFixture()
         controller.configurePasswords(profile: "Second") { $0(current) }
         firstLoad?(PasswordsFixture())
-        controller.prepare(shownSpaceID: nil, passwords: true)
+        controller.prepare(shownSpaceID: nil, page: .passwords)
         #expect(controller.isShowingPasswords())
         #expect(model.passwords.handle === current)
         model.passwords.setManagerEnabled(false)
@@ -357,7 +357,7 @@ struct SettingsPasswordsTests {
         let controller = SettingsWindowController(model: model, orderWindowFront: { _ in Issue.record("Unexpected window ordering") })
         let probe = try #require(controller.checkProbe())
         let marker = SettingsModel.rowMarker("password-fill")
-        controller.prepare(shownSpaceID: nil, passwords: true)
+        controller.prepare(shownSpaceID: nil, page: .passwords)
 
         let unavailable = PasswordsFixture()
         unavailable.showsFillAuthentication = false

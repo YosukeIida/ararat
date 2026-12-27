@@ -122,7 +122,7 @@ public final class SidebarView: NSView {
     var dockCursor: (Bool) -> Void = { refused in (refused ? NSCursor.operationNotAllowed : NSCursor.arrow).set() }
     public private(set) var libraryOpenFraction: CGFloat = 0
     private var mainColumn: NSStackView!
-    var libraryPage: String { library.page.rawValue }
+    package var libraryPage: String { library.page.rawValue }
     public var onShowSpace: ((String) -> Void)?
 
     var onLookChanged: ((Look?, Look?, Double, Bool) -> Void)?
@@ -633,6 +633,13 @@ public final class SidebarView: NSView {
     }
 
     @objc public func toggleLibrary(_ sender: Any? = nil) { if !privateWindow { setLibraryOpen(!libraryOpen) } }
+
+    public var canShowDownloads: Bool { !privateWindow || downloadsModel?.hasSessionDownloads == true }
+
+    public func showDownloads() {
+        if privateWindow { downloadsPopover?.show() }
+        else { setLibraryOpen(true, downloads: true) }
+    }
 
     public func setDownloadsModel(_ model: DownloadsModel) {
         downloadsModel = model

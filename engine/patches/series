@@ -113,3 +113,4 @@ ararat/hide-ntp-customize-button.patch
 ararat/disable-keyless-safe-browsing.patch
 ararat/disable-ambient-sign-in.patch
 ararat/safe-browsing-proto-path.patch
+ararat/about-page.patch
