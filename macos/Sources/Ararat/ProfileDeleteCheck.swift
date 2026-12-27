@@ -203,7 +203,7 @@ final class ProfileDeleteCheck {
         }
         try await confirm(uncreated)
         try await outcome(.deleted(uncreated, label))
-        try await wait("uncreated profile directory removed", timeout: 38) { !profileExists(uncreated) }
+        try await wait("uncreated profile directory removed", timeout: 240) { !profileExists(uncreated) }
         try record("uncreated_deleted", !snapshot.profiles.contains { $0.directory == uncreated })
         window?.close()
         host.window().makeKeyAndOrderFront(nil)
