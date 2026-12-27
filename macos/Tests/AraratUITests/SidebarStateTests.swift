@@ -151,9 +151,7 @@ func peekReplacesCoveredControlsUntilDismissed() {
     root.addSubview(container)
     container.layoutSubtreeIfNeeded()
     func exposed(_ button: NSButton) -> Bool {
-        NSAccessibility.unignoredChildren(from: container.accessibilityChildren() ?? []).contains { element in
-            (element as AnyObject) === button || (element as AnyObject) === button.cell
-        }
+        NSAccessibility.unignoredChildren(from: container.accessibilityChildren() ?? []).contains { $0 as? NSButton === button }
     }
     for parent in [nil, root] {
         let first = NSButton(title: "First Peek", target: nil, action: nil)
