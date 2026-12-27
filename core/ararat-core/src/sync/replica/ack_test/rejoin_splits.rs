@@ -244,3 +244,15 @@ fn a_split_given_a_new_id_keeps_its_panes_widths_and_private_page() -> Result<()
     assert_eq!(preview.local_only, BTreeSet::from([tab(&id(&private.id))]));
     Ok(())
 }
+
+#[test]
+fn a_page_too_large_to_send_does_not_block_rejoining_when_it_shares_a_split() -> Result<()> {
+    let mut local = split_workspace();
+    let shared = group_of(&shared_part(&local, &BTreeSet::from([tab("one")]))?)?;
+    local.set_tab_url("one", &format!("https://private.test/{}", "x".repeat(1024 * 1024))).unwrap();
+    for (state, prior) in [(shared.clone(), Some(&shared)), (State::default(), None)] {
+        let preview = review_workspace([42; 16], &local, &Choices::default(), &state, prior, BTreeSet::from([tab("one")]))?;
+        assert!(preview.ready(), "{}", preview.review()?["oversized"]);
+    }
+    Ok(())
+}

@@ -745,9 +745,11 @@ fn preview_state(
             .map(|key| key.id),
     );
     let mut conflicts = Vec::new();
-    let implicit = preflight_batches(&source)?.1;
     let mut original_exclusions = choices.keep_local.clone();
     dependents(&source, &local_items, &mut original_exclusions, Some(&saved_local))?;
+    let mut sendable = source.clone();
+    sendable.retain(|key, _| !original_exclusions.contains(key) || !saved_local.contains(key));
+    let implicit = preflight_batches(&sendable)?.1;
     for (id, item) in &local.items {
         if !matches!(item.kind, ItemKind::Container) && !source.contains_key(&Key::v1("item", id)) {
             original_exclusions.insert(Key::v1("item", id));
