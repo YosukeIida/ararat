@@ -4,7 +4,7 @@ title: ショートカットをリセットすると，新しい版の Mac が�
 status: In Progress
 assignee: []
 created_date: '2026-12-26T14:29:59Z'
-updated_date: '2026-12-27T12:48:26Z'
+updated_date: '2026-12-27T13:52:50Z'
 labels: []
 dependencies: []
 priority: low
@@ -30,4 +30,6 @@ TASK-214 の 4-7 の監査（reports/old-log-4-7-audit-final.txt）で見つか�
 2026-12-27: Codex（sync-rules-small）に出した．0.0.13 向け
 
 2026-12-27: リセットで，知らない版の値を残すように直した（5aec8126）．Rust 1,322 件合格．親が差分を読んだ．残り: sync-setup-fix と合わせたレビュー，中継，Swift，VM．0.0.13 向け
+
+2026-12-27: レビュー合格（reports/sync-013-review-final.txt）．0.0.13 の束（pstack/no-download-pings/work）に入れた．残り: 束の全試験，VM
 <!-- SECTION:NOTES:END -->

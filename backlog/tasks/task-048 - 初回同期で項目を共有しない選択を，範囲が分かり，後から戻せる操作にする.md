@@ -1,12 +1,11 @@
 ---
 id: TASK-048
 title: 初回同期で項目を共有しない選択を，範囲が分かり，後から戻せる操作にする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T16:08:23Z'
-updated_date: '2026-12-27T13:20:04Z'
-labels:
-  - hold:sync-013-review
+updated_date: '2026-12-27T13:52:49Z'
+labels: []
 dependencies: []
 priority: medium
 type: enhancement
@@ -45,4 +44,6 @@ TASK-041 の報告（syncstall-3.md）では，この Mac だけの space で開
 2026-12-27: ownerの指示でMediumに上げた（designが選んだ）．0.0.11で同期が使えるようになり，共有しないと決めたSpaceに後からタブを作ると保留になる症状に，利用者が当たりうる．先に#4（送信が止まらない）を直す
 
 2026-12-27 保留: #4 は replica.rs と initial の付近を変える．同じ所を変えた sync-013-review（TASK-141，262，244，241）のレビューが終わってから出す
+
+2026-12-27: Codex（keep-local-sync）に #4〜#6 を出した．0.0.13 向け
 <!-- SECTION:NOTES:END -->

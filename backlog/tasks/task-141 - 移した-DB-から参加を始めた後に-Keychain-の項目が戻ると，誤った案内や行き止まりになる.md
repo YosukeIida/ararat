@@ -4,7 +4,7 @@ title: 移した DB から参加を始めた後に Keychain の項目が戻る�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T03:40:34Z'
-updated_date: '2026-12-27T13:06:32Z'
+updated_date: '2026-12-27T13:52:49Z'
 labels: []
 dependencies:
   - TASK-118
@@ -44,4 +44,6 @@ DB だけを移した Mac で参加を始めた後に，Keychain の項目が一
 2026-12-27: レビュー（reports/sync-setup-review-final.txt）で止める指摘 1 件: 一度置き換えた Mac が，新しいグループへの参加を続けも取り消しもできなくなる（この直しで入った後退）．使える鍵や未送信の編集が消える道は無かった．sync-setup-fix（Codex）が直している
 
 2026-12-27: 前回の指摘 3 件を直した（ed50d9b5）．262，244，241 と合わせてレビュー中（sync-013-review）
+
+2026-12-27: レビュー合格（reports/sync-013-review-final.txt）．0.0.13 の束（pstack/no-download-pings/work）に入れた．残り: 束の全試験，VM
 <!-- SECTION:NOTES:END -->

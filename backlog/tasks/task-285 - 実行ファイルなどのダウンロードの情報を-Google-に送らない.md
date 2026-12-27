@@ -4,7 +4,7 @@ title: 実行ファイルなどのダウンロードの情報を Google に送�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T13:30:09Z'
-updated_date: '2026-12-27T13:30:17Z'
+updated_date: '2026-12-27T13:52:49Z'
 labels: []
 dependencies: []
 priority: high
@@ -28,4 +28,6 @@ TASK-171 の調査で見つかった．キーが無いのに Safe Browsing の�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-27: Codex（no-download-pings）に出した．エンジンの build が要るので，Chromium 159 と同じ版に入れる
+
+2026-12-27: 直しが届いた（beef86eb）．キーが無い時は Safe Browsing 全体を無効にする．親が差分を読み，0.0.13 の束に入れた．残り: エンジンの build，ブラウザ試験（KeylessDownloadBrowserTest），VM の通信の記録
 <!-- SECTION:NOTES:END -->
