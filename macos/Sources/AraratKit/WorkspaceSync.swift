@@ -1132,9 +1132,16 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private func checkPairingKeys() throws {
         guard try pairingKeysReturned() else { return }
+        status.resumingPairing = true
+        if let data = try slot.read(.group) {
+            let saved = try JSONDecoder().decode(SavedGroup.self, from: data)
+            do {
+                try verifyRetirement(saved.credentials)
+                return
+            } catch CoreError.Store("Relay returned HTTP 404") {}
+        }
         closePreview()
         status.setupAvailable = false
-        status.resumingPairing = true
         status.error = WorkspaceSyncStatus.keysReturned
         emit(.status(status))
         throw invalid(WorkspaceSyncStatus.keysReturned)
@@ -3115,7 +3122,10 @@ public final class WorkspaceSync: @unchecked Sendable {
         do {
             admitted = try slot.hasSaved(.rejoin) || (slot.read(.group) != nil && !resumeRetirement())
         } catch where store.replicaActive() {
-            throw invalid("Ararat couldn’t verify that this Mac can switch groups. Click Cancel Pairing to keep its previous sync settings. Your edits stay on this Mac.")
+            switch error {
+            case CoreError.Sync(_, .temporaryNetwork), CoreError.Sync(_, .relayBusy): throw error
+            default: throw invalid("Ararat couldn’t verify that this Mac can switch groups. Click Cancel Pairing to keep its previous sync settings. Your edits stay on this Mac.")
+            }
         }
         if admitted {
             try slot.remove(.pairing)

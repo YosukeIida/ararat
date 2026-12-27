@@ -1192,6 +1192,8 @@ fn moved_pairing(keys_return: bool) -> Result<()> {
         let candidate = digest(&public_key(&target.peers[0].signing));
         let old = pins.0.lock().unwrap().take().unwrap();
         let (store, _) = crate::storage::Store::open_pinned(file.path(), None, pins.clone()).unwrap();
+        db.execute("INSERT INTO sync_retirement VALUES (1, zeroblob(32), X'80')", [])?;
+        assert!(!store.moved_pairing()?);
         db.execute("INSERT INTO sync_pair_anchor VALUES (X'01', ?1, X'02')", [candidate])?;
         if keys_return {
             pins.compare_and_set(None, &old)?;

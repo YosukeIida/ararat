@@ -474,6 +474,7 @@ private func cancelPairingAfterKeysReturn(_ returned: String) async throws {
     let mac = try RepairMac()
     defer { mac.model.detach() }
     try mac.recordMovedPairing()
+    mac.serveRetirement(nil)
     var joining = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: group)
     var keys = try #require(JSONSerialization.jsonObject(with: joining.credentials) as? [String: Any])
     keys["signing"] = [Int](repeating: 9, count: 32)
@@ -533,10 +534,10 @@ private extension Data {
 }
 
 private extension RepairMac {
-    func retireGroup() {
+    func serveRetirement(_ notice: Data?) {
         platform.relay = { request in
             guard request.url.contains("/v1/retired/") else { throw CoreError.Sync(message: "Relay request failed", kind: .temporaryNetwork) }
-            return SyncHttpResponse(retryAfter: nil, status: 200, body: retirementNotice)
+            return SyncHttpResponse(retryAfter: nil, status: notice == nil ? 404 : 200, body: notice ?? Data())
         }
     }
 
@@ -557,7 +558,7 @@ private func rejoiningAfterTheGroupRetiredContinuesOnRelaunch(_ history: String,
     defer { mac.model.detach() }
     if history == "replaced" { try mac.edit("INSERT INTO sync_retirement VALUES(1, zeroblob(32), X'80')") }
     if history == "cancelled" { try mac.recordMovedPairing() }
-    mac.retireGroup()
+    mac.serveRetirement(retirementNotice)
     try mac.joinNewGroup()
     try mac.reopen()
     if cancel {
@@ -569,15 +570,19 @@ private func rejoiningAfterTheGroupRetiredContinuesOnRelaunch(_ history: String,
     #expect(mac.model.status.setupAvailable && mac.shown("sync-error") == nil)
 }
 
-@Test @MainActor
-private func pairingWithANewGroupRetriesWhileOffline() async throws {
+@Test(arguments: [false, true], [false, true]) @MainActor
+private func pairingWithANewGroupRetriesWhileOffline(_ cancelled: Bool, busy: Bool) async throws {
     let mac = try RepairMac()
     defer { mac.model.detach() }
+    if cancelled { try mac.recordMovedPairing() }
     try mac.slot.save(mac.approvedPair(), as: .pairing)
-    mac.platform.relay = { _ in throw CoreError.Sync(message: "Relay request failed", kind: .temporaryNetwork) }
+    if busy { mac.platform.retryAfter = 60 }
     try mac.reopen()
     await mac.tick()
-    #expect(mac.shown("sync-error") == "Can’t reach the sync server. Check your internet connection and try syncing again.")
+    let expected = busy ? "The sync server is busy. Please retry later." : "Can’t reach the sync server. Check your internet connection and try syncing again."
+    #expect(mac.shown("sync-error") == expected)
+    if busy { #expect(mac.model.status.retryAt != nil) }
+    #expect(mac.slot.contains(.pairing) && mac.shown("sync-cancel-pairing") != nil)
 }
 
 private extension RepairMac {
@@ -606,9 +611,11 @@ private func cancellingAnyStageKeepsWhatReturned(_ stage: JoinStage, _ returned:
         if returned == "group" { try mac.platform.removePins() }
         let pin = try mac.platform.pinRead()
         let original = try mac.slot.read()
+        mac.serveRetirement(nil)
         await mac.tick()
         #expect(mac.shown("sync-cancel-pairing") != nil)
         #expect(mac.shown("sync-error")?.contains("Cancel Pairing") == true)
+        mac.platform.relay = nil
         if let interruption { mac.log.interrupt(at: interruption) }
         let first = await mac.perform { try $0.cancelPairing() }
         if first != nil {

@@ -594,10 +594,14 @@ impl Store {
     pub fn moved_pairing(&self) -> Result<bool> {
         if !self.replica_active() { return Ok(false); }
         self.with_replica_connection(|db, _| {
-            if !db.query_row("SELECT EXISTS(SELECT 1 FROM sync_retirement) AND NOT EXISTS(SELECT 1 FROM sync_replica WHERE slot=1)",
-                [], |r| r.get::<_, bool>(0))? { return Ok(false); }
+            let device: Option<Vec<u8>> = db.query_row(
+                "SELECT device FROM sync_retirement WHERE slot=1 AND NOT EXISTS(SELECT 1 FROM sync_replica WHERE slot=1)",
+                [], |r| r.get(0),
+            ).optional()?;
+            let Some(device) = device else { return Ok(false); };
             let (image, _) = installed_image(db)?;
-            Ok(!image.removed && image.replaced_by.is_none() && self.retirement() != Some(image.retirement_scope()?)
+            Ok(device == image.pin.stored.local && !image.removed && image.replaced_by.is_none()
+                && self.retirement() != Some(image.retirement_scope()?)
                 && retirement_roster(db, &image)?.is_none())
         })
     }
