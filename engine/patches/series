@@ -108,4 +108,5 @@ ararat/toast-anchor.patch
 ararat/tab-dialog.patch
 ararat/browserview-gaps.patch
 ararat/complete-blocked-google-bar.patch
+ararat/complete-blocked-requests.patch
 ararat/hide-ntp-customize-button.patch

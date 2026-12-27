@@ -1,0 +1,113 @@
+diff --git a/components/affiliations/core/browser/BUILD.gn b/components/affiliations/core/browser/BUILD.gn
+index ce9eaf9..e1751f4 100644
+--- a/components/affiliations/core/browser/BUILD.gn
++++ b/components/affiliations/core/browser/BUILD.gn
+@@ -125,4 +125,5 @@ source_set("unit_tests") {
+     "//base/test:test_support",
+     "//components/variations:test_support",
++    "//google_apis",
+     "//services/network:test_support",
+     "//services/network/public/mojom",
+diff --git a/components/affiliations/core/browser/affiliation_fetcher_manager_unittest.cc b/components/affiliations/core/browser/affiliation_fetcher_manager_unittest.cc
+index 0ec54a1..54cae5d 100644
+--- a/components/affiliations/core/browser/affiliation_fetcher_manager_unittest.cc
++++ b/components/affiliations/core/browser/affiliation_fetcher_manager_unittest.cc
+@@ -22,4 +22,6 @@
+ #include "components/affiliations/core/browser/hash_affiliation_fetcher.h"
+ #include "components/variations/scoped_variations_ids_provider.h"
++#include "google_apis/api_key_cache.h"
++#include "google_apis/default_api_keys-inc.cc"
+ #include "net/base/net_errors.h"
+ #include "net/http/http_status_code.h"
+@@ -152,4 +154,27 @@ class AffiliationFetcherManagerTest : public testing::Test {
+ };
+ 
++TEST(AffiliationFetcherManagerBlockedTest, ChangePasswordLookupFinishesWithKey) {
++  base::test::SingleThreadTaskEnvironment tasks;
++  auto keys = GetDefaultApiKeysFromDefinedValues();
++  keys.google_api_key = "test-key";
++  keys.allow_override_via_environment = false;
++  google_apis::ApiKeyCache cache(keys);
++  auto override_keys = google_apis::SetScopedApiKeyCacheForTesting(&cache);
++  ASSERT_TRUE(google_apis::HasAPIKeyConfigured());
++  network::TestURLLoaderFactory loader;
++  AffiliationFetcherManager manager(loader.GetSafeWeakWrapper());
++  for (int i = 0; i < 2; ++i) {
++    base::test::TestFuture<AffiliationFetcherInterface::FetchResult> result;
++    manager.Fetch({FacetURI::FromCanonicalSpec(kExampleWebFacet1URI)},
++                  kRequestInfo, result.GetCallback());
++    tasks.RunUntilIdle();
++    ASSERT_TRUE(result.IsReady());
++    EXPECT_FALSE(result.Get().IsSuccessful());
++    EXPECT_TRUE(manager.GetFetchersForTesting()->empty());
++  }
++  EXPECT_FALSE(manager.IsFetchPossible());
++  EXPECT_EQ(0u, loader.total_requests());
++}
++
+ TEST_F(AffiliationFetcherManagerTest, OneFetchCallCreatesOneFetcher) {
+   std::vector<FacetURI> requested_uris;
+diff --git a/components/affiliations/core/browser/hash_affiliation_fetcher.cc b/components/affiliations/core/browser/hash_affiliation_fetcher.cc
+index 165f292..faaaa45 100644
+--- a/components/affiliations/core/browser/hash_affiliation_fetcher.cc
++++ b/components/affiliations/core/browser/hash_affiliation_fetcher.cc
+@@ -202,5 +202,5 @@ GURL HashAffiliationFetcher::BuildQueryURL() {
+ // static
+ bool HashAffiliationFetcher::IsFetchPossible() {
+-  return google_apis::HasAPIKeyConfigured();
++  return false;
+ }
+ 
+diff --git a/components/themes/ntp_background_service.cc b/components/themes/ntp_background_service.cc
+index 704b2c9..83cbb04 100644
+--- a/components/themes/ntp_background_service.cc
++++ b/components/themes/ntp_background_service.cc
+@@ -22,4 +22,5 @@
+ #include "components/version_info/version_info.h"
+ #include "net/base/load_flags.h"
++#include "net/base/net_errors.h"
+ #include "net/http/http_status_code.h"
+ #include "services/network/public/cpp/resource_request.h"
+@@ -92,6 +93,11 @@ void NtpBackgroundService::Shutdown() {
+ void NtpBackgroundService::FetchCollectionInfo(
+     const std::string& filtering_label) {
+-  // If a request is currently in progress, drop the new request.
+-  if ((true)) return;
++  if ((true)) {
++    collection_info_.clear();
++    collection_error_info_.error_type = ErrorType::NET_ERROR;
++    collection_error_info_.net_error = net::ERR_BLOCKED_BY_CLIENT;
++    NotifyObservers(FetchComplete::COLLECTION_INFO);
++    return;
++  }
+   collection_error_info_.ClearError();
+ 
+diff --git a/components/themes/ntp_background_service_unittest.cc b/components/themes/ntp_background_service_unittest.cc
+index c92795b..0da6c1e 100644
+--- a/components/themes/ntp_background_service_unittest.cc
++++ b/components/themes/ntp_background_service_unittest.cc
+@@ -23,4 +23,5 @@
+ #include "components/themes/ntp_background_service_observer.h"
+ #include "components/version_info/version_info.h"
++#include "net/base/net_errors.h"
+ #include "ntp_background_data.h"
+ #include "services/network/public/cpp/data_element.h"
+@@ -108,4 +109,18 @@ class NtpBackgroundServiceTest : public testing::Test {
+ };
+ 
++TEST_F(NtpBackgroundServiceTest, BlockedCollectionsReturnEmptyEachTime) {
++  for (int i = 0; i < 2; ++i) {
++    EXPECT_CALL(observer_, OnCollectionInfoAvailable).Times(1);
++    service()->FetchCollectionInfo();
++    task_environment_.RunUntilIdle();
++    EXPECT_TRUE(service()->collection_info().empty());
++    EXPECT_EQ(ErrorType::NET_ERROR,
++              service()->collection_error_info().error_type);
++    EXPECT_EQ(net::ERR_BLOCKED_BY_CLIENT,
++              service()->collection_error_info().net_error);
++  }
++  EXPECT_EQ(0u, test_url_loader_factory()->total_requests());
++}
++
+ TEST_F(NtpBackgroundServiceTest, CollectionRequest) {
+   application_locale_storage_->Set("foo");
