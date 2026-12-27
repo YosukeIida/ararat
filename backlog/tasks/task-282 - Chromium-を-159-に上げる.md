@@ -4,7 +4,7 @@ title: Chromium を 159 に上げる
 status: In Progress
 assignee: []
 created_date: '2026-12-27T12:41:40Z'
-updated_date: '2026-12-27T12:41:45Z'
+updated_date: '2026-12-27T16:11:58Z'
 labels:
   - unit:chromium-159
 dependencies: []
@@ -29,4 +29,6 @@ ordinal: 288000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-27: Claude（chromium-159）に出した．第 2 の build root で行い，0.0.12 の公開は 158 のまま先に出す
+
+2026-12-28: 159.0.8154.112 への移植，エンジンとアプリの build，手元の検査が終わった（a5b1a069．reports/chromium-159-final.txt）．158 との差で残った失敗は，ungoogled が止めている GCM の試験 2 件．unit_tests の 4 件は 158 と比べられていない．次: 0.0.13 の束に合流し，エンジンを作り直して全 VM（終了の取り消し，PiP，プロファイルの削除を特に見る）．安定版は 159.0.8154.113 が出ている見込み（ほかのアプリの版で見た．未確認）
 <!-- SECTION:NOTES:END -->
