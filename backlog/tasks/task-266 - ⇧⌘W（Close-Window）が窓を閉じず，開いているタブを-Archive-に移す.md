@@ -1,9 +1,10 @@
 ---
 id: TASK-266
 title: ⇧⌘W（Close Window）が窓を閉じず，開いているタブを Archive に移す
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T22:42:08Z'
+updated_date: '2026-12-27T01:57:34Z'
 labels: []
 dependencies: []
 priority: high

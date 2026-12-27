@@ -1,9 +1,10 @@
 ---
 id: TASK-196
 title: '終了の確認: 遅れて出た確認で「とどまる」を選んでも，窓が閉じる'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T20:28:48Z'
+updated_date: '2026-12-27T01:57:34Z'
 labels: []
 dependencies: []
 priority: low
@@ -27,3 +28,9 @@ CPU が忙しくてページの最初の返事が 500 ms より遅れると，Ch
 - [ ] #1 遅れて出た確認で「とどまる」を選ぶと窓が残るか，決定の後は確認を出さないかを決めて，その通りに動く
 - [ ] #2 応答しないページは，今までどおり閉じられる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-27: 直しが届いた（pstack/quit-stay/work，72944abb）．閉じる時の最初の返事を 2 秒まで待ち，決定の後に届いた確認は出さない．エンジンの作り直しと VM の確認が残る．preview.6 の後に行う
+<!-- SECTION:NOTES:END -->
