@@ -4,7 +4,7 @@ title: 初回同期で項目を共有しない選択を，範囲が分かり，�
 status: In Progress
 assignee: []
 created_date: '2026-12-16T16:08:23Z'
-updated_date: '2026-12-27T17:04:56Z'
+updated_date: '2026-12-27T17:31:34Z'
 labels: []
 dependencies: []
 priority: medium
@@ -60,4 +60,6 @@ TASK-041 の報告（syncstall-3.md）では，この Mac だけの space で開
 2026-12-28: 幅，アーカイブ，待ち時間の直しが届いた（4805bcdc．core 1,347 合格）．048 と 286 をまとめてレビュー中（keep-local-review-3）
 
 2026-12-28: 3 回目のレビューで止める 2 件（参加し直すと，この Mac だけのペインと組んだ共有のタブが同期から外れる．Include … Again の選択が確認中に戻る）．rejoin-splits（Codex）が直している．前からの問題は TASK-289
+
+2026-12-28: 止める 2 件を直した（038f9f5a．core 1,356 合格）．直した所だけの最後のレビュー中（keep-local-review-4）
 <!-- SECTION:NOTES:END -->
