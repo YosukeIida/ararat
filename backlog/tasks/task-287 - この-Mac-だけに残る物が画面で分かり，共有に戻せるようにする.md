@@ -4,10 +4,11 @@ title: この Mac だけに残る物が画面で分かり，共有に戻せる�
 status: To Do
 assignee: []
 created_date: '2026-12-27T14:30:38Z'
-updated_date: '2026-12-27T16:41:43Z'
+updated_date: '2026-12-27T22:29:30Z'
 labels: []
-dependencies: []
-priority: low
+dependencies:
+  - TASK-289
+priority: medium
 ordinal: 293000
 ---
 
@@ -27,4 +28,8 @@ TASK-048 のレビューで見つかった．この Mac だけのフォルダに
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-28: 全ペインがこの Mac だけの分割に共有のタブを入れると，出した後も同期が戻らない（再現済み）．除外の理由を記録が区別しないため，保存の形から考え直す必要がある．この task で扱う
+
+2026-12-28: owner の承認で Medium に上げた．2 台で同期を始める前後に当たりうる，「この Mac だけ」の扱いの問題
+
+2026-12-28: 保留: TASK-289 と同じ除外の記録を書き換えるので，289 の後
 <!-- SECTION:NOTES:END -->

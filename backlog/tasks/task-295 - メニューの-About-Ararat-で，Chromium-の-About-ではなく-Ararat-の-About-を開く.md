@@ -1,0 +1,34 @@
+---
+id: TASK-295
+title: メニューの About Ararat で，Chromium の About ではなく Ararat の About を開く
+status: In Progress
+assignee: []
+created_date: '2026-12-27T22:23:02Z'
+updated_date: '2026-12-27T22:29:30Z'
+labels: []
+dependencies: []
+priority: medium
+ordinal: 301000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+owner の報告（2026-12-28，MacBook，画面の写しあり）: メニューの About Ararat が Chromium の設定のページ（chrome://settings/help）を開く．更新の確認は必ず「An error occurred while checking for updates: 0 (error code 0)」になる．版はエンジンの 158.0.8127.107 だけが出て，Ararat の版が分からない．Get help with Chromium も残る．Ararat の Settings > About（SettingsAbout.swift）には，Ararat の版と Sparkle の更新がある．メニューの項目だけがつながっていない
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 メニューの About Ararat が，Ararat の Settings > About を開く．窓が無い時も開く
+- [ ] #2 Settings > About で，Ararat の版とエンジンの版の両方が分かる
+- [ ] #3 chrome://settings/help を直接開いた時も，更新のエラーと Chromium のヘルプへのリンクが出ない
+- [ ] #4 メニューバーの全項目のうち Chromium の画面を開くもの（Delete Browsing Data…，Downloads，Extensions など）を一覧にし，Ararat に同じ役割の画面がある項目はそちらを開く
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-28: owner がメニューバーの Ararat > About Ararat だと確認（Stable 0.0.12）．main.swift のメニューの組み立ては Settings…（IDC_OPTIONS）だけをつなぎ替えていて，About は Chromium の動作のまま
+
+2026-12-28: Codex（about-menu）に出した．0.0.14 向け
+<!-- SECTION:NOTES:END -->
