@@ -550,7 +550,9 @@ the enabled Chromium command by ID. Each attempt starts with an empty
 pasteboard. Copy Image and Copy Video Frame must produce the red 64 × 32 image
 and the blue 200 × 48 frame respectively. Copy Link and Copy Link to Highlight
 must produce the fixture URL with `?target` and the selected page URL with
-`#:~:text=AraratHighlight` respectively. The regular window also invokes the
+`#:~:text=AraratHighlightSample` respectively. Chromium adds context to selections
+shorter than 20 characters even when the selected text is unique.
+The regular window also invokes the
 password controller’s `OnAutoSignin` with a synthetic form. No toast or
 dismiss timer may remain and neither toast histogram may advance.
 

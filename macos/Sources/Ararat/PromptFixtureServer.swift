@@ -2,6 +2,7 @@ import Foundation
 import Network
 
 final class PromptFixtureServer {
+  static let copyHighlight = "AraratHighlightSample"
   static let readmeZip = Data(base64Encoded: "UEsDBAoAAAAAAM5GjV1c4htOFgAAABYAAAAKAAAAcmVhZG1lLnR4dEFyYXJhdCBkb3dubG9hZCBjaGVjawpQSwECHgMKAAAAAADORo1dXOIbThYAAAAWAAAACgAAAAAAAAAAAAAApIEAAAAAcmVhZG1lLnR4dFBLBQYAAAAAAQABADgAAAA+AAAAAAA=")!
   private let listener: NWListener
   private let tracePasswordPrompt: Bool
@@ -458,7 +459,7 @@ final class PromptFixtureServer {
           body{margin:0;font:20px/48px sans-serif}img,a,video,div{display:block;width:200px;height:48px}
           video{object-fit:fill}
           </style><img id="picture"><a href="/copy-menu?target">Copy this link</a>
-          <video muted autoplay playsinline></video><div>AraratHighlight</div>
+          <video muted autoplay playsinline></video><div>\(Self.copyHighlight)</div>
           <script>
           const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d')
           canvas.width = 64; canvas.height = 32

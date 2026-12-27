@@ -147,6 +147,10 @@ final class WindowDragCheckState {
         names + (screen ? screens : [])
     }
 
+    static func slidesSelected(_ item: String?, selected: String?, active: String?) -> Bool {
+        item != nil && selected == item && active == item
+    }
+
     static func mouseEvent(_ type: CGEventType, at point: CGPoint, from previous: CGPoint? = nil) -> CGEvent? {
         guard let source = CGEventSource(stateID: .hidSystemState),
               let event = CGEvent(mouseEventSource: source, mouseType: type,
@@ -538,12 +542,12 @@ extension Runtime {
             let probe = WindowDragCheckState.probes.first { check.conditions[$0] == nil }
             if let probe, let opener = check.opener {
                 if probe == "plain" {
-                    guard let tab = tabs.first(where: { $0.title == probe && $0.itemId != nil }),
-                          tab.view?.window === window else {
+                    guard let adapter, let tab = tabs.first(where: { $0.title == probe }), let item = tab.itemId,
+                          snapshot.selectedId == item, host?.activeItemId() == item, tab.view?.window === window else {
                         wait("unfeatured window.open tab"); return
                     }
                     check.mark(probe, popups.isEmpty && tab.liveId != opener.liveId)
-                    tab.close(withCommandId: UUID().uuidString)
+                    adapter.close(id: item)
                 } else {
                     guard popups.count == 1, let controller = popups.first?.littleWindow, controller.window?.isVisible == true,
                           controller.checkPasswordTab?.title == probe,
@@ -555,6 +559,7 @@ extension Runtime {
                 return
             }
             guard popups.isEmpty, let tab = tabs.first(where: { $0.title == "Slides ready" }),
+                  WindowDragCheckState.slidesSelected(tab.itemId, selected: snapshot.selectedId, active: host?.activeItemId()),
                   !tab.isLoading, tab.view?.window === window, window.isKeyWindow else { wait("slides"); return }
             if let probe {
                 if !openPresenter(tab) { wait(probe) }
@@ -570,8 +575,10 @@ extension Runtime {
                   openPresenter(tab) else { wait("fullscreen slides"); return }
             browserCheckPhase = 17
         case 19:
-            guard popups.isEmpty, !window.styleMask.contains(.fullScreen),
-                  let tab = check.opener, openPresenter(tab) else { wait("windowed slides"); return }
+            guard popups.isEmpty, littleWindows.isEmpty, !window.styleMask.contains(.fullScreen),
+                  let tab = check.opener,
+                  WindowDragCheckState.slidesSelected(tab.itemId, selected: snapshot.selectedId, active: host?.activeItemId()),
+                  openPresenter(tab) else { wait("windowed slides"); return }
             browserCheckPhase = 11
         case 13:
             guard host == nil, children.isEmpty, popups.count == 1,
@@ -611,6 +618,7 @@ extension Runtime {
                        window.frame.size == NSSize(width: width, height: height + 48) &&
                        card == NSRect(x: 0, y: 0, width: width, height: height) &&
                        bar.frame == NSRect(x: 0, y: height, width: width, height: 48))
+            if fullscreen { window.center() }
             check.baseFrame = window.frame
             if nested {
                 guard let sibling = littleWindows.first?.window, let visible = window.screen?.visibleFrame else {
