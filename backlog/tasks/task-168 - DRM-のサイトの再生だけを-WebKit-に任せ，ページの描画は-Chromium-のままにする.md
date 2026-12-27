@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-27T23:46:37Z'
+updated_date: '2026-12-27T23:54:34Z'
 labels: []
 dependencies: []
 priority: medium
@@ -76,4 +76,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-28: 直しの確認で止める 2 件（履歴の復元で復元の context を共有したまま項目を破棄する．機能が無効でも通る．skd の判定が呼び出し元を見分けられない）．段階 2 の worker（protected-media-2）に，先に直すよう伝えた．develop には入っていない
 
 2026-12-28: 段階 2 ができた（3abb06f7f）．本物の WebKit で，手元の HLS の再生，停止，シーク，曲送り，10 分を超える連続再生．WebKit からの接続 0 件．製品のコード 3,709 行，試験 3,979 行．unit 58，browser 55 が 8 回続けて合格．Codex（protected-media-2-review）がレビュー中．通ったら，段階 3（Spotify で試す）を owner に聞く
+
+2026-12-28: 段階 2 のレビュー: 前の止める 2 件は解消．段階 3 の前に直す 5 件（手順書の記録に URL が残り得る，観測と中止の手順の不足，複数の鍵の要求の期限，失敗の後に残る待機など）．protected-media-2b（Claude xhigh）が直している
 <!-- SECTION:NOTES:END -->
