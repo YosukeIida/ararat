@@ -4,7 +4,7 @@ title: Chromium 159 で，変えたパスワードの更新の確認が出ない
 status: In Progress
 assignee: []
 created_date: '2026-12-27T18:28:38Z'
-updated_date: '2026-12-27T18:29:10Z'
+updated_date: '2026-12-27T18:59:23Z'
 labels: []
 dependencies: []
 priority: high
@@ -28,4 +28,6 @@ ordinal: 297000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-28: Claude（password-update-159）に出した．0.0.13 の公開を止める
+
+2026-12-28: 製品の問題ではなかった．検査が execCommand で文字を入れていて，159 はそれを利用者の入力として扱わない（上流の意図した変更）．キーで入れた時の更新の確認は 158 と 159 で同じ（headless の実物で比較）．検査の入れ方を直した（c204d7f2）．残り: VM の password-prompt（26.4，27，C1，C2）
 <!-- SECTION:NOTES:END -->
