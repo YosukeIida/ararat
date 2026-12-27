@@ -13,6 +13,7 @@ NSDictionary* AraratCheckMouseInputRouter(content::WebContents* contents);
 bool AraratCountsTabSyncForCheck();
 
 @interface ARTab ()
+@property(nonatomic) BOOL waitingForCloseBeforeUnload;
 - (instancetype)initWithContents:(content::WebContents*)contents
                           liveId:(NSString*)liveId
                             host:(ARWindowHost*)host;

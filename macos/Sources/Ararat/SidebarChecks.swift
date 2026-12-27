@@ -151,6 +151,7 @@ final class SidebarCheck {
                     "name_drop_pins", "new_tab_row_press", "beforeunload_stay_keeps_row",
                     "clear_today_stay_keeps_only_refused_row", "clear_today_stay_keeps_one_pane_split",
                     "divider_back_after_stay", "clear_after_stay_without_close_motion"]
+                + (screen ? ["repeat_close_keeps_neighbor", "close_after_stay_prompts_again"] : [])
         case .spaceName:
             base = ["name_x", "chevron_hover", "name_x_hover", "name_x_collapsed", "click_toggles",
                     "menu_items", "menu_dock_same", "rename_menu_only", "rename_field_height", "look_anchor",
@@ -923,6 +924,13 @@ extension Runtime {
             step(4)
         case 4:
             guard sidebar.newTabRowForCheck != nil else { note("New Tab row still hidden"); return }
+            if screen {
+                guard let neighbor = row("today-c") else { return }
+                if snapshot.selectedId != neighbor.id { sidebar.selectRow(id: neighbor.id); return }
+                guard host.activeItemId() == neighbor.id else { return }
+            }
+            step(39)
+        case 39:
             // D6: Clear runs live_clear_today and closes the pages. One Today row is selected
             // first so Clear has a live tab to close, not only core rows to archive.
             guard let space = sidebarCheckShownSpace(), !space.today.isEmpty else { return }
@@ -942,10 +950,23 @@ extension Runtime {
             check.cancelDialogCount = host.checkDialogCount()
             if !screen { host.expectCheckDialogs(1) }
             sidebar.closeSelectedTab(nil)
+            step(screen ? 401 : 41)
+        case 401:
+            guard screenDialogButton(stay: true) != nil, let neighbor = row("today-c"),
+                  sidebarCheckCore()?.selectedId == neighbor.id else { return }
+            performWorkspaceCommand("close_tab")
+            check.report("repeat_close_keeps_neighbor", sidebarCheckCore()?.selectedId == neighbor.id)
+            guard answerDialog(true) else { return }
+            step(402)
+        case 402:
+            guard sidebarCheckCore()?.selectedId == check.commandWId,
+                  snapshot.selectedId == check.commandWId, screenDialogButton(stay: true) == nil else { return }
+            performWorkspaceCommand("close_tab")
             step(41)
         case 41:
             if screen && check.conditions["beforeunload_stay_keeps_row"] == nil {
                 guard answerDialog(true) else { note("wait=command-w-stay-dialog"); return }
+                check.report("close_after_stay_prompts_again", true)
                 trace("dialog=command-w answer=stay")
                 check.conditions["beforeunload_stay_keeps_row"] = false
             }

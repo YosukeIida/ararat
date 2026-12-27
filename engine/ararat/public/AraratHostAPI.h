@@ -408,6 +408,7 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (BOOL)hasProfileDirectory:(NSString*)directory;
 - (BOOL)hasBrowserForProfile:(NSString*)directory;
 - (BOOL)isClosingAll;
+- (BOOL)hasPendingCloseBeforeUnload;
 - (void)checkCreateRestoreBrowser;
 - (BOOL)openURL:(NSString*)url commandId:(NSString*)commandId itemId:(NSString*)itemId;
 - (BOOL)openExternalURL:(NSString*)url commandId:(NSString*)commandId itemId:(NSString*)itemId untrusted:(BOOL)untrusted;

@@ -634,6 +634,9 @@ class TabContentsObserver : public content::WebContentsObserver,
     }
     [tab_ audioStateChanged:@"muted"];
   }
+  void BeforeUnloadFired(bool) override {
+    tab_.waitingForCloseBeforeUnload = NO;
+  }
   void BeforeUnloadDialogCancelled() override {
     [[tab_ ownerHost] tabCloseCancelled:web_contents()];
     [tab_ refresh];

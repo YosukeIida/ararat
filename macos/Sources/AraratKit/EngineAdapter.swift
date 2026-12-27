@@ -1166,6 +1166,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     // let both reads return the first selection and archive the pin the first press unloaded).
     public func closeSelected() {
         precondition(Thread.isMainThread)
+        guard host?.hasPendingCloseBeforeUnload() != true else { return }
         queue.async {
             guard let store = self.store, let selected = store.snapshot(windowId: self.windowID).selectedId else { return }
             let rows = store.snapshot(windowId: self.windowID).spaces.flatMap { $0.today + $0.pinned + $0.favorites }

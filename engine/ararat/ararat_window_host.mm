@@ -5126,6 +5126,13 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   }
 }
 
+- (BOOL)hasPendingCloseBeforeUnload {
+  for (NSValue* key in pending_closes_) {
+    if (tabs_[key].waitingForCloseBeforeUnload) return YES;
+  }
+  return NO;
+}
+
 - (void)closeTab:(ARTab*)tab commandId:(NSString*)commandId {
   if (!g_epoch || !tab.contents || !commandId) return;
   TabStripModel* strip = [self stripForTab:tab];
@@ -5133,6 +5140,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (strip->GetIndexOfWebContents(tab.contents) == TabStripModel::kNoTab) return;
   command_id_ = commandId;
   pending_closes_[[NSValue valueWithPointer:tab.contents]] = commandId;
+  tab.waitingForCloseBeforeUnload = tab.contents->NeedToFireBeforeUnload();
   strip->CloseWebContents(tab.contents, TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
   command_id_ = nil;
 }
