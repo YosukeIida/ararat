@@ -97,6 +97,8 @@ private final class MatrixFakeHost: NSObject {
     @objc func isClosing() -> Bool { closing }
     @objc func isClosingAll() -> Bool { closingAll }
     @objc func hasBrowser() -> Bool { !entries.isEmpty }
+    @objc func checkStockBrowsers() -> UInt { 0 }
+    @objc func checkProfileState() -> [String: Any] { ["browsers": [["profile": shownProfile]]] }
     @objc func window() -> NSWindow { fakeWindow }
     @objc func profileDirectory() -> String { shownProfile }
     @objc(setProfileDirectory:) func setProfile(_ name: String) -> Bool {
@@ -1355,6 +1357,34 @@ func partialHandoffFailureKeepsBothPagesAndCancelsClose() async throws {
     source.closing = false
     sourceEngine.windowHostClosingAllCancelled(sourceHost)
     sourceEngine.shutdown(); targetEngine.shutdown()
+}
+
+@Test @MainActor
+func switchingBackRestoresTheDefaultTabWhenItsOpenReplyWasDelayed() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let runtime = Runtime(windowID: "profiles")
+    let engine = try EngineAdapter(path: dir.appendingPathComponent("db").path, windowID: runtime.windowID,
+                                   card: NSView(), seedProfiles: true, seedSplitCheck: true)
+    defer { engine.shutdown() }
+    let (fake, host) = matrixFake()
+    runtime.adapter = engine
+    engine.onSnapshot = { [weak runtime] in runtime?.snapshot = $0 }
+    engine.attach(host)
+    engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: runtime.windowID, epoch: 1, rev: 0, command: nil))
+    try await matrixWait { runtime.snapshot.spaces.first?.today.first?.unloaded == true }
+    runtime.profileCheckTick(host)
+    try await matrixWait { fake.opened.count == 1 }
+    let first = try #require(fake.active)
+    runtime.profileCheckTick(host)
+    try #require(fake.shownProfile == "Default")
+    engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: runtime.windowID, epoch: 1, rev: 1, command: fake.opened[0]))
+    try await matrixWait { runtime.snapshot.selectedId == first && !engine.hasPendingSelectionForCheck }
+    runtime.profileCheckTick(host)
+    #expect(fake.shownProfile == "Profile 1")
+    engine.windowHost(host, showProfile: "Default")
+    #expect(runtime.snapshot.selectedId == first)
 }
 
 @Test @MainActor
