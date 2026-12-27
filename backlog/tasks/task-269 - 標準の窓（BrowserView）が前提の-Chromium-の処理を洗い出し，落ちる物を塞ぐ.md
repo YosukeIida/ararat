@@ -1,0 +1,34 @@
+---
+id: TASK-269
+title: 標準の窓（BrowserView）が前提の Chromium の処理を洗い出し，落ちる物を塞ぐ
+status: To Do
+assignee: []
+created_date: '2026-12-27T02:53:38Z'
+updated_date: '2026-12-27T02:53:40Z'
+labels: []
+dependencies: []
+priority: medium
+ordinal: 275000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+問題: Chromium の一部は BrowserView があると決めて null を確かめない．Ararat の窓では null になり，その操作でアプリごと落ちる．
+なぜ: Copy Image（TASK-267）と同じ型の落ち方が，ほかの操作にも残っている．
+終わり: 下の一覧の各経路が，落ちないか，届かないと確かめられている．更新で増えた分も検査で見つかる．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 空き容量が 2% 未満の時に保存が失敗しても，StoragePressureBubble で落ちない
+- [ ] #2 Cast 中の動画の remoting の確認と，外部から入れた拡張機能の確認で落ちない，または届かないと確かめる
+- [ ] #3 固定したタブを閉じる処理（browser_commands.cc の CHECK(browser_view)）に，拡張機能の pinned:true から届くかを確かめる
+- [ ] #4 BrowserView，ToolbarButtonProvider，SidePanelUI を null の確認なしで使う箇所を一覧にし，Chromium の更新で増えた分を知らせる検査がある
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+design の調査（読んだだけで，再現は未確認）: storage_pressure_bubble_view.cc:47，media_remoting_dialog_view.cc:49，extension_dialog_utils_views.cc:107，browser_commands.cc:1526，memory_saver_bubble_controller.cc:51，browser_commands.cc:2193（リーディングリストへの追加）．落ちないと確かめた物: Cast のダイアログ，QR コード，スポイト，downloads.setUiOptions（どれも null の確認か代わりの経路がある）．企業の管理の設定，Google へのログイン，AI の機能だけが使う箇所は，深く追っていない．
+<!-- SECTION:NOTES:END -->
