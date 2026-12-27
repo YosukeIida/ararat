@@ -295,7 +295,7 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 
 | patch | 触るファイル | 目的 | 追加の目標 | 159での適用 |
 | --- | --- | --- | --- | --- |
-| `protected-media-skd-init-data.patch` | `media/base/eme_constants.{h,cc}`，`media/cdm/cdm_type_conversion.cc`，`components/cdm/renderer/external_clear_key_key_system_info.cc`，`third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc` | 初期化データの種類に`skd`を加える．ページに届く`encrypted`イベントの種類を，Compassと同じ`skd`にするためである | 13行 | Compassの5個は適用できた．158と159でファイルは一致する |
+| `protected-media-skd-init-data.patch` | `media/base/eme_constants.{h,cc}`，`media/cdm/cdm_type_conversion.cc`，`components/cdm/renderer/external_clear_key_key_system_info.cc`，`third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc` | 初期化データの種類に`skd`を加える．ページに届く`encrypted`イベントの種類を，Compassと同じ`skd`にするためである．ページが渡す文字列の`skd`は，hookが対象の文書と答えた時だけ認識する（5.1節） | 13行 | Compassの5個は適用できた．158と159でファイルは一致する |
 | `protected-media-hls-demuxer-hook.patch` | `media/filters/demuxer_manager.{h,cc}` | Chromium自身のHLS demuxerの前に，埋め込み側のdemuxerを試す | 35行 | Compassの2個は適用できた．158と159でファイルは一致する |
 | `protected-media-renderer-hooks.patch` | `content/renderer/media/media_factory.cc`，`chrome/renderer/chrome_content_renderer_client.cc`，`chrome/renderer/BUILD.gn`，`media/mojo/clients/BUILD.gn` | rendererとCDMのfactoryを差し込むhook，鍵の方式の差し替え，Safariの層の実行 | 26行 | Compassの4個は適用できた．Araratのhunkは書き直すので，実装の時に確認する |
 | `protected-media-browser-hooks.patch` | `chrome/browser/chrome_browser_interface_binders.cc`，`chrome/browser/universal_web_contents_observers.cc`．段階4で`chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc`を加える | frameのMojoの窓口の登録，WebContentsの作成の通知．段階4で，メディアのライセンスの消去への参加 | 12行 | 1個目はCompassのpatchが適用できた．残りの2個はCompassが触らないファイルで，未確認である |
@@ -535,6 +535,7 @@ Compassには，WebKitが自分で止まった時の処理が無い．メディ�
 | 再生ページのエラーの文字列を固定の番号に変え，操作の名前や番号を記録する | 番号も渡さず，記録も出さない | rendererの動作は番号で変わらない．記録は，段階2で必要になった項目だけを加える |
 | 検査を`--ararat-check`に加える | エンジンのunit testとbrowser test | 8.1節 |
 | 鍵の要求を，初期化データの照合だけでsessionに結び付ける | browserが付けた番号と，初期化データの両方で結び付ける | 同じ曲の読み込み直しでは，前後の初期化データが同じである（3.6節） |
+| `skd`の文字列を，どの文書でも初期化データの種類として認識する | 対象の文書のスクリプトから呼ばれた時だけ認識する．`media/base/eme_constants.cc`のhookを，rendererが設定する | `generateRequest('skd', …)`の，拒否する場所，文言，Promiseの順，入力のコピー，利用の記録を，変更前と同じにするため．Blinkの`media_key_session.cc`で鍵の方式を見る形は，触るファイルが1個増えるので採らない |
 
 ### 3.11 再生ページとの約束
 
@@ -698,7 +699,7 @@ Compassにはこれらの上限が無い．CDMの数の32と，sessionの数の6
 
 ### 5.1 対象の文書と，User-Agentが届く範囲
 
-対象は，`https://open.spotify.com`をcommitしたトップレベルの文書である．browserが，現在の文書のorigin，設定，プロファイル，再生ページを作成できるかで判定する．User-Agentの文字列は，権限の判定に使わない．CDMとプレイヤーの作成，Safariの層の実行，鍵の方式の差し替えは，同じ判定を使う．
+対象は，`https://open.spotify.com`をcommitしたトップレベルの文書である．browserが，現在の文書のorigin，設定，プロファイル，再生ページを作成できるかで判定する．User-Agentの文字列は，権限の判定に使わない．CDMとプレイヤーの作成，Safariの層の実行，鍵の方式の差し替え，`skd`の認識は，同じ判定を使う．
 
 User-Agentの上書きが届く範囲は，場面ごとに違う．
 
@@ -723,7 +724,7 @@ User-Agentの上書きが届く範囲は，場面ごとに違う．
 
 ログインのページを外す設計は，Compassが確認した構成と違う．Spotifyが，別のブラウザとして来たsessionを拒否する場合は，段階3で分かる．その時は`spotify.com`全部に広げるかを，ownerが決める．段階1の検査用のホストと段階3で，次の場合を分けて確認する．ログイン済み，初回のログイン，外部のリンクからの到着，両方向の転送，Service Workerの登録済み，設定を有効にする前のキャッシュ，戻ると進むである．
 
-鍵の方式の差し替えは，Compassと違い，使う時ごとに文書の判定を見る．Chromiumは，鍵の方式の一覧を持つ`KeySystemsImpl`をRenderFrameごとに1つ作成して保持し（`content/renderer/media/media_factory.cc` 159:804-812），登録したcallbackで更新を受け続ける（`media/base/key_systems_impl.cc` 159:249-255，`:333-345`）．Araratは，このcallbackに渡る鍵の方式を1つずつ包み，`IsSupportedKeySystem`だけを変える．Chromiumの鍵の方式（Widevine）は対象の文書の中で偽を返し，加えた`com.apple.fps`は対象の文書の中だけで真を返す．判定は文書のtokenごとに1回だけbrowserに尋ねて覚えるので，1つの文書の中では変わらない．同じRenderFrameが一覧の外の文書に使われると，次の問い合わせから元に戻る．commitのたびに更新をもう一度流す形（改訂の前の設計）にしなかったのは，流す時刻とページの最初の問い合わせの順に依存し，流すために最後の更新を複製して保持する必要があるためである．
+鍵の方式の差し替えは，Compassと違い，使う時ごとに文書の判定を見る．Chromiumは，鍵の方式の一覧を持つ`KeySystemsImpl`をRenderFrameごとに1つ作成して保持し（`content/renderer/media/media_factory.cc` 159:804-812），登録したcallbackで更新を受け続ける（`media/base/key_systems_impl.cc` 159:249-255，`:333-345`）．Araratは，このcallbackに渡る鍵の方式を1つずつ包み，`IsSupportedKeySystem`だけを変える．Chromiumの鍵の方式（Widevine）は対象の文書の中で偽を返し，加えた`com.apple.fps`は対象の文書の中だけで真を返す．判定は文書のtokenごとに1回だけbrowserに尋ねて覚えるので，1つの文書の中では変わらない．同じRenderFrameが一覧の外の文書に使われると，次の問い合わせから元に戻る．ページが初期化データの種類として渡す`skd`も，呼んだスクリプトの文書を見て，対象の文書だけで認識する．ほかの文書では，Chromiumが知らない種類と同じ所で，同じ文で拒否される．commitのたびに更新をもう一度流す形（改訂の前の設計）にしなかったのは，流す時刻とページの最初の問い合わせの順に依存し，流すために最後の更新を複製して保持する必要があるためである．
 
 Compassは，Safariのページで，Blinkの`AudioVideoTracks`をprocess全体で有効にする（`media/webkit/renderer/safari_page.cc:42-48`）．同じprocessには，同じサイトのほかのホスト（`accounts.spotify.com`など）の文書も入るので，一覧の外の文書の動作が変わる．Araratは有効にしない．Spotifyの再生に必要と分かった時は，ownerがSafariを名乗る範囲を決める時に，合わせて扱う．
 

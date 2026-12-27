@@ -45,6 +45,7 @@ extern void (*g_ararat_add_media_renderer_factory)(
 extern std::unique_ptr<media::CdmFactory> (*g_ararat_wrap_cdm_factory)(
     content::RenderFrame*,
     std::unique_ptr<media::CdmFactory>);
+extern bool (*g_ararat_accepts_skd)();
 
 namespace ararat {
 namespace {
@@ -324,12 +325,21 @@ std::unique_ptr<media::CdmFactory> WrapCdmFactory(
       ProtectedMediaFrame::For(frame)->GetWeakPtr(), std::move(factory));
 }
 
+bool AcceptsSkd() {
+  blink::WebLocalFrame* web_frame =
+      blink::WebLocalFrame::FrameForCurrentContext();
+  content::RenderFrame* frame =
+      web_frame ? content::RenderFrame::FromWebFrame(web_frame) : nullptr;
+  return frame && ProtectedMediaFrame::For(frame)->Host();
+}
+
 }  // namespace
 
 void InstallProtectedMediaRendererHooks() {
   if (base::FeatureList::IsEnabled(kProtectedMedia)) {
     g_ararat_add_media_renderer_factory = &AddRendererFactory;
     g_ararat_wrap_cdm_factory = &WrapCdmFactory;
+    g_ararat_accepts_skd = &AcceptsSkd;
   }
 }
 

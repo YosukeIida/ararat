@@ -18,6 +18,7 @@
 #include "base/path_service.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/synchronization/lock.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
@@ -27,6 +28,10 @@
 #include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/sessions/content/content_serialized_navigation_builder.h"
+#include "components/sessions/core/serialized_navigation_entry.h"
+#include "components/sessions/core/serialized_user_agent_override.h"
+#include "components/ukm/test_ukm_recorder.h"
 #include "content/public/browser/cdm_registry.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
@@ -43,6 +48,7 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
+#include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "third_party/widevine/cdm/widevine_cdm_common.h"
 #include "url/gurl.h"
@@ -114,9 +120,21 @@ constexpr char kFingerprint[] = R"JS((async () => {
       'org.w3.clearkey',
       [{audioCapabilities: [{contentType: 'audio/mp4; codecs="mp4a.40.2"'}]}]);
   const keys = await access.createMediaKeys();
-  out.skdRequest = await keys.createSession()
-      .generateRequest('skd', new Uint8Array(16))
-      .then(() => 'accepted', (error) => error.name);
+  for (const type of ['skd', 'unheard-of']) {
+    const order = [];
+    const request = keys.createSession()
+        .generateRequest(type, new Uint8Array(16))
+        .then(() => 'accepted', (error) => {
+          order.push('refused');
+          return error.name + ': ' + error.message;
+        });
+    const next = Promise.resolve().then(() => order.push('next'));
+    out[type + ' request'] = await request;
+    await next;
+    out[type + ' order'] = order.join();
+  }
+  await keys.createSession().generateRequest('keyids', new TextEncoder().encode(
+      '{"kids":["LwVHf8JLtPrv2GUXFW2v_A"]}'));
   return JSON.stringify(out);
 })())JS";
 
@@ -659,9 +677,34 @@ class ProtectedMediaElsewhereTest : public ProtectedMediaBrowserTestBase {
             {features::kRenderDocument, features::kBackForwardCache,
              features::kOriginKeyedProcessesByDefault}) {}
 
+  void SetUpOnMainThread() override {
+    ProtectedMediaBrowserTestBase::SetUpOnMainThread();
+    recorder_ = std::make_unique<ukm::TestAutoSetUkmRecorder>();
+  }
+
+  void TearDownOnMainThread() override {
+    recorder_.reset();
+    ProtectedMediaBrowserTestBase::TearDownOnMainThread();
+  }
+
+  int RecordedKeyRequests() {
+    using Usage = ukm::builders::Media_EME_Usage;
+    constexpr int kGenerateRequest = 4;
+    return std::ranges::count_if(
+        recorder_->GetEntriesByName(Usage::kEntryName), [](const auto& entry) {
+          const int64_t* api =
+              ukm::TestUkmRecorder::GetEntryMetric(entry, Usage::kApiName);
+          return api && *api == kGenerateRequest;
+        });
+  }
+
   base::DictValue Look(const content::ToRenderFrameHost& frame,
                        std::string_view url) {
+    const int recorded = RecordedKeyRequests();
     const content::EvalJsResult result = content::EvalJs(frame, kFingerprint);
+    EXPECT_TRUE(base::test::RunUntil(
+        [&] { return RecordedKeyRequests() > recorded; }));
+    EXPECT_EQ(RecordedKeyRequests(), recorded + 1) << url;
     EXPECT_TRUE(result.is_ok()) << result;
     std::optional<base::DictValue> found = base::JSONReader::ReadDict(
         result.ExtractString(), base::JSON_PARSE_RFC);
@@ -670,6 +713,14 @@ class ProtectedMediaElsewhereTest : public ProtectedMediaBrowserTestBase {
     if (!found || requests.empty()) {
       return {};
     }
+    for (const char* answer : {" request", " order"}) {
+      std::string unknown =
+          *found->FindString(base::StrCat({"unheard-of", answer}));
+      base::ReplaceSubstringsAfterOffset(&unknown, 0, "unheard-of", "skd");
+      EXPECT_EQ(*found->FindString(base::StrCat({"skd", answer})), unknown)
+          << url;
+    }
+    EXPECT_EQ(*found->FindString("skd order"), "refused,next") << url;
     found->Set("User-Agent header", requests.back().user_agent);
     found->Set("sec-ch-ua header", requests.back().brands);
     return std::move(*found);
@@ -712,6 +763,9 @@ class ProtectedMediaElsewhereTest : public ProtectedMediaBrowserTestBase {
     return base::PathService::CheckedGet(chrome::DIR_USER_DATA)
         .AppendASCII("elsewhere.json");
   }
+
+ private:
+  std::unique_ptr<ukm::TestAutoSetUkmRecorder> recorder_;
 };
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaElsewhereTest, PRE_IsTheSameAsWithoutIt) {

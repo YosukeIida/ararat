@@ -2,7 +2,9 @@ Reuses Compass, commit 647cb87e, BSD-3-Clause (third_party/compass/LICENSE):
 patches/media-base-eme_constants.{h,cc}.patch, media-cdm-cdm_type_conversion.cc.patch,
 components-cdm-renderer-external_clear_key_key_system_info.cc.patch and
 third_party-blink-renderer-platform-media-web_content_decryption_module_session_impl.cc.patch.
-Changes: only "skd" is added, not "sinf".
+Copyright 2026 The Compass Authors.
+Changes: only "skd" is added, not "sinf", and its name is known only where the hook
+says so.
 
 diff --git a/media/base/eme_constants.h b/media/base/eme_constants.h
 --- a/media/base/eme_constants.h
@@ -20,7 +22,16 @@ diff --git a/media/base/eme_constants.h b/media/base/eme_constants.h
 diff --git a/media/base/eme_constants.cc b/media/base/eme_constants.cc
 --- a/media/base/eme_constants.cc
 +++ b/media/base/eme_constants.cc
-@@ -16,6 +16,8 @@
+@@ -6,6 +6,8 @@
+ 
+ #include "base/notreached.h"
+ 
++bool (*g_ararat_accepts_skd)() = nullptr;
++
+ namespace media {
+ 
+ const char* EmeInitDataTypeToString(EmeInitDataType init_data_type) {
+@@ -16,6 +18,8 @@
        return "cenc";
      case EmeInitDataType::KEYIDS:
        return "keyids";
@@ -29,11 +40,12 @@ diff --git a/media/base/eme_constants.cc b/media/base/eme_constants.cc
      case EmeInitDataType::UNKNOWN:
        return "unknown";
    }
-@@ -33,6 +35,9 @@
+@@ -33,6 +37,10 @@
    if (init_data_type == "webm") {
      return EmeInitDataType::WEBM;
    }
-+  if (init_data_type == "skd") {
++  if (init_data_type == "skd" && g_ararat_accepts_skd &&
++      g_ararat_accepts_skd()) {
 +    return EmeInitDataType::SKD;
 +  }
  

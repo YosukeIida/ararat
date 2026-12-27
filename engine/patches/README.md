@@ -96,7 +96,7 @@ external installs requires a guard or patch (ours).
 
 The four `ararat/protected-media-*.patch` files are the Chromium side of protected
 audio playback (`docs/protected-media.ja.md`). They add the `skd` init data type
-and hooks that are unset unless the `AraratProtectedMedia` feature is on. No key
-system of Chromium accepts `skd`, so `generateRequest('skd', …)` is still a
-`NotSupportedError` everywhere; only the message says that the key system, not
-the browser, lacks the type.
+and hooks that are unset unless the `AraratProtectedMedia` feature is on. The name
+`skd` is known only while the script of a protected document runs. Everywhere else
+`generateRequest('skd', …)` is refused as any unknown type is: at the same place,
+with the same words and without a usage record.
