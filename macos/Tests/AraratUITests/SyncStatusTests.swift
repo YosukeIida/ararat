@@ -5466,3 +5466,39 @@ func anUnsignedRetirementNeitherRetiresNorDamagesThisMac(_ rejoining: Bool) asyn
     #expect(slot.contains(.rejoin) == rejoining)
     if rejoining { #expect(checks > 0) } else { #expect(checks == 1) }
 }
+
+@Test(arguments: [false, true]) @MainActor
+func interruptedRejoinWaitsBetweenRetirementChecks(_ missing: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    try slot.save(joiningCredentials(slot, store: store, path: path), as: .rejoin)
+    var checks = 0
+    platform.relay = { request in
+        guard request.url.contains("/v1/retired/") else { throw CoreError.Store(message: "offline") }
+        checks += 1
+        return SyncHttpResponse(retryAfter: nil, status: missing ? 404 : 200, body: Data([0x80]))
+    }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let start = ContinuousClock.now
+    for second in 0..<12 { sync.tick(now: start + .seconds(second * 5)) }
+    #expect(checks == 1, "\(checks)")
+}
+
+@Test @MainActor func aRelaunchedMacCanCancelAnInterruptedRejoin() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let old = try slot.read(.group)
+    try slot.save(joiningCredentials(slot, store: store, path: path), as: .rejoin)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    #expect { try sync.cancelPairing() } throws: { ($0 as? CoreError)?.storeMessage == "Relay request failed" }
+    #expect(slot.contains(.rejoin))
+    try serveRetirement(on: platform)
+    try sync.cancelPairing()
+    #expect(!slot.contains(.rejoin) && !slot.contains(.pairing))
+    #expect(try slot.read(.group) == old)
+    sync.tick(force: true, now: .now + .seconds(600))
+    try await waitUntil { model.status.canRejoin }
+    #expect(model.status.error?.contains("operator retired") == true, "\(model.status.error ?? "nil")")
+}

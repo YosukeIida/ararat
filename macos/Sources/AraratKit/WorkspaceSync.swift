@@ -1116,8 +1116,15 @@ public final class WorkspaceSync: @unchecked Sendable {
         guard store.replicaActive(), let data = try slot.read(.group) else { return false }
         if slot.hasSaved(.rejoin), (try? store.replicaInstalled(bytes: savedGroup.credentials)) == true { return false }
         let saved = try JSONDecoder().decode(SavedGroup.self, from: data)
-        try store.verifyGroupRetirement(credentials: saved.credentials, platform: platform)
+        try verifyRetirement(saved.credentials)
         return true
+    }
+
+    private var retiredGroup: Data?
+
+    private func verifyRetirement(_ credentials: Data) throws {
+        try store.verifyGroupRetirement(credentials: credentials, platform: platform)
+        retiredGroup = try store.savedGroupId()
     }
 
     private func invalid(_ message: String) -> CoreError { .Store(message: message) }
@@ -1557,6 +1564,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             return
         }
         if slot.hasSaved(.rejoin) {
+            guard force || ContinuousClock.now >= nextSync else { return }
             do {
                 if try resumeRetirement() {
                     if let step = pendingJoin {
@@ -1613,7 +1621,8 @@ public final class WorkspaceSync: @unchecked Sendable {
             if !status.active || installedGroup?.replacement != nil,
                let saved = installedGroup, (try? retiredAfterReplacement(saved.replacement)) == true {
                 markRetired()
-                status.error = (try? store.replicaWriterIdentity(bytes: saved.credentials).removed) == true
+                status.error = retiredGroup != nil && retiredGroup == status.groupID ? WorkspaceSyncStatus.groupRetired
+                    : (try? store.replicaWriterIdentity(bytes: saved.credentials).removed) == true
                     ? "Signed roster no longer admits this device" : "Writer replaced"
                 emit(.status(status))
                 return
@@ -2383,7 +2392,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func acceptRetirement(_ credentials: Data) throws {
-        try store.verifyGroupRetirement(credentials: credentials, platform: platform)
+        try verifyRetirement(credentials)
         markRetired()
         status.rotation = .idle
         status.rotationLimit = nil
@@ -2784,6 +2793,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             if let data, let interrupted = try? JSONDecoder().decode(Cancellation.self, from: data) {
                 return try finishCancellation(interrupted)
             }
+            if slot.activated, slot.hasSaved(.rejoin) || data != nil { _ = try resumeRetirement() }
             let pending = try store.replicaActive() ? store.pendingReplicaInstallation() : nil
             let rejoining = pending == nil && (slot.hasSaved(.rejoin) || data != nil) && (try? canRejoinGroup()) == true
             guard try rejoining || (platform.pinRead() == nil && (!store.replicaActive() || pending != nil)) else {

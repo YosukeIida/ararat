@@ -374,9 +374,7 @@ fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device
     }
     let (mut image, anchor) = installed_image(db)?;
     let saved = pins.read()?;
-    if let Some(notice) = retirement && notice == image.retirement_scope()?
-        && credential.is_none_or(|device| device == notice.device)
-    {
+    if retirement.is_some() && retirement == Some(image.retirement_scope()?) {
         image.removed = true;
         return Ok(Some((image, None)));
     }
@@ -473,7 +471,7 @@ impl Store {
         client.verify_retirement(operator)?;
         self.with_replica_connection(|db, _| {
             let scope = installed_image(db)?.0.retirement_scope()?;
-            if !client.matches_state(scope.group, scope.generation) || scope.device != digest(&crypto::public_key(&client.signing)) {
+            if !client.matches_state(scope.group, scope.generation) {
                 return Err(invalid("The sync credentials do not match the installed group."));
             }
             *self.replica.retirement.lock().unwrap() = Some(scope);

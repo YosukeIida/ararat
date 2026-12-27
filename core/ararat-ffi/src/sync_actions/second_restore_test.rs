@@ -222,5 +222,23 @@ fn twice_removed_without_pin() {
     s.rejoin(&store, false, "before-second", &made);
 }
 
+#[test]
+#[ignore]
+fn new_group_accepts_a_copy_from_before_an_earlier_replacement() {
+    let mut s = Restored::once();
+    let group = s.group().epoch.group();
+    let current = open(&s.path, s.mac.clone());
+    check_retired(&current, &s.mac, group, s.kb.clone()).unwrap();
+    drop(current);
+    let store = s.restore("again");
+    add_tab(&store, "https://unsent.test");
+    check_retired(&store, &s.mac, group, s.kb.clone()).unwrap();
+    assert!(store.replica_retired().unwrap());
+    let mut deployment = s.group().deployment();
+    deployment.generation = vec![44; 16];
+    let backup = s.dir.join("before-new").display().to_string();
+    store.prepare_new_group(deployment, Some(s.kb.clone()), backup, None, None).unwrap();
+}
+
 #[path = "replace_again_test.rs"]
 mod replace_again_test;
