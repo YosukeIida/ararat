@@ -19,6 +19,9 @@
 #include "ararat/core/ararat_password_prompt.h"
 #include "ararat/core/ararat_passwords.h"
 #include "ararat/core/ararat_permission_prompt.h"
+#include "ararat/core/ararat_protected_media_host.h"
+#include "ararat/core/ararat_protected_media_sites.h"
+#include "ararat/core/ararat_protected_media_user_agent.h"
 #include "ararat/core/ararat_tab_history.h"
 #if defined(ARARAT_TOUCH_ID_CHECK)
 #include "ararat/core/ararat_touch_id_check.h"
@@ -27,6 +30,7 @@
 #include "ararat/core/ararat_window_host.h"
 #include "base/command_line.h"
 #include "base/files/file_util.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
@@ -112,6 +116,7 @@ void AddPasswordsNavigationThrottle(content::NavigationThrottleRegistry& registr
       AraratIsPasswordsURL(registry.GetNavigationHandle().GetURL())) {
     registry.AddThrottle(std::make_unique<PasswordsNavigationThrottle>(registry));
   }
+  ararat::AddProtectedMediaNavigationThrottle(registry);
 }
 // AraratQuit is callable from anywhere, including before the browser's task
 // executor exists; the request is honoured at the started stage when it is.
@@ -722,6 +727,10 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   // The hook is what the browser process adds; from here Chrome runs its own
   // path and our extra parts ride the stock client.
   g_ararat_add_browser_main_extra_parts = [](ChromeBrowserMainParts* parts) {
+    if (base::FeatureList::IsEnabled(ararat::kProtectedMedia)) {
+      g_ararat_attach_web_contents_observers = &ararat::AttachProtectedMediaUserAgent;
+      g_ararat_populate_frame_binders = &ararat::PopulateProtectedMediaBinders;
+    }
     parts->AddParts(std::make_unique<AraratBrowserMainExtraParts>());
   };
   std::vector<const char*> browser_args(argv, argv + argc);

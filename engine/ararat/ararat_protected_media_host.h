@@ -1,0 +1,121 @@
+// Copyright 2026 The Compass Authors. BSD-3-Clause; see third_party/compass/LICENSE.
+// Derived from Compass 647cb87e, media/webkit/browser/webkit_player_factory_impl.{h,cc}.
+// Changes: the document, not a CDM, owns the page; every load is a generation; key
+// requests, requests and the page have limits; no GPU plane, no MediaSource players.
+
+#ifndef ARARAT_ARARAT_PROTECTED_MEDIA_HOST_H_
+#define ARARAT_ARARAT_PROTECTED_MEDIA_HOST_H_
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "ararat/core/ararat_protected_media.mojom.h"
+#include "ararat/core/ararat_protected_media_page.h"
+#include "base/callback_list.h"
+#include "base/containers/circular_deque.h"
+#include "base/containers/span.h"
+#include "base/functional/callback.h"
+#include "base/time/time.h"
+#include "base/timer/timer.h"
+#include "base/unguessable_token.h"
+#include "base/values.h"
+#include "content/public/browser/document_user_data.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "mojo/public/cpp/bindings/binder_map.h"
+#include "mojo/public/cpp/bindings/receiver_set.h"
+
+namespace ararat {
+
+class ProtectedMediaCdm;
+class ProtectedMediaPlayer;
+
+class ProtectedMediaDocument
+    : public content::DocumentUserData<ProtectedMediaDocument>,
+      public content::WebContentsObserver,
+      public mojom::ProtectedMediaHost,
+      public ProtectedMediaPage::Client {
+ public:
+  using ReplyCallback = base::OnceCallback<void(bool done)>;
+
+  ~ProtectedMediaDocument() override;
+
+  void Bind(mojo::PendingReceiver<mojom::ProtectedMediaHost> receiver);
+
+  void Post(base::DictValue message, size_t payload = 0);
+  bool HasRoomFor(size_t payload) const;
+  void Request(base::DictValue message,
+               size_t payload,
+               const base::UnguessableToken& owner,
+               ReplyCallback callback);
+  bool TakeKeyRequest(base::span<const uint8_t> session_data);
+  std::string NextSessionId();
+  void PlayerGone();
+  void RemoveCdm(const base::UnguessableToken& id);
+
+  void IsProtectedDocument(IsProtectedDocumentCallback callback) override;
+  void CreatePlayer(
+      mojo::PendingReceiver<mojom::ProtectedMediaPlayer> player,
+      mojo::PendingRemote<mojom::ProtectedMediaPlayerClient> client,
+      const GURL& playlist) override;
+  void CreateCdm(CreateCdmCallback callback) override;
+
+  void OnPageReady() override;
+  void OnPageMessage(std::string_view json) override;
+  void OnPageGone() override;
+
+  void PrimaryMainFrameRenderProcessGone(
+      base::TerminationStatus status) override;
+  void DidUpdateAudioMutingState(bool muted) override;
+
+ private:
+  friend class content::DocumentUserData<ProtectedMediaDocument>;
+  DOCUMENT_USER_DATA_KEY_DECL();
+
+  struct PendingRequest {
+    base::UnguessableToken owner;
+    size_t payload;
+    ReplyCallback callback;
+    std::unique_ptr<base::OneShotTimer> timer;
+  };
+
+  explicit ProtectedMediaDocument(content::RenderFrameHost* rfh);
+
+  bool EnsurePage();
+  void DestroyPage();
+  void EndGeneration();
+  void FinishRequest(int sequence, bool done);
+  void FailRequests(const base::UnguessableToken* owner);
+  void DisableBackForwardCache();
+
+  mojo::ReceiverSet<mojom::ProtectedMediaHost> receivers_;
+  std::unique_ptr<ProtectedMediaPage> page_;
+  bool page_ready_ = false;
+  bool page_started_ = false;
+  bool page_refused_ = false;
+  base::circular_deque<base::TimeTicks> page_restarts_;
+  std::vector<std::string> queue_;
+  size_t queue_payload_ = 0;
+
+  int generation_ = 0;
+  std::unique_ptr<ProtectedMediaPlayer> player_;
+  std::vector<std::vector<uint8_t>> key_requests_;
+  std::map<base::UnguessableToken, std::unique_ptr<ProtectedMediaCdm>> cdms_;
+  int next_session_ = 0;
+
+  int next_request_ = 0;
+  std::map<int, PendingRequest> requests_;
+  size_t request_payload_ = 0;
+
+  base::CallbackListSubscription availability_;
+};
+
+void PopulateProtectedMediaBinders(
+    mojo::BinderMapWithContext<content::RenderFrameHost*>* map);
+
+}  // namespace ararat
+
+#endif  // ARARAT_ARARAT_PROTECTED_MEDIA_HOST_H_

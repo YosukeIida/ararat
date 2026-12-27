@@ -17,6 +17,8 @@
 
 namespace content { class WebContents; }
 namespace content { class NavigationThrottleRegistry; }
+namespace content { class RenderFrameHost; }
+namespace mojo { template <typename ContextType> class BinderMapWithContext; }
 class GURL;
 extern base::OnceClosure (*g_ararat_quit_url)(base::OnceClosure);
 namespace content { struct OpenURLParams; }
@@ -28,6 +30,9 @@ extern base::OnceClosure (*g_ararat_page_translation)(content::WebContents*, std
 extern bool (*g_ararat_can_open_link_peek)(content::WebContents*, const GURL&);
 extern void (*g_ararat_add_passwords_navigation_throttle)(
     content::NavigationThrottleRegistry&);
+extern void (*g_ararat_attach_web_contents_observers)(content::WebContents*);
+extern void (*g_ararat_populate_frame_binders)(
+    mojo::BinderMapWithContext<content::RenderFrameHost*>*);
 extern bool (*g_ararat_password_prompt)(content::WebContents*, bool show,
                                        bool user_action);
 extern void (*g_ararat_password_offer)(content::WebContents*, bool submitted);

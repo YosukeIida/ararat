@@ -1,0 +1,348 @@
+// Copyright 2026 The Compass Authors. BSD-3-Clause; see third_party/compass/LICENSE.
+// Derived from Compass 647cb87e, media/webkit/browser/webkit_player_factory_impl.{h,cc}
+// and webkit_player_page.mm.
+// Changes: see the header.
+
+#include "ararat/core/ararat_protected_media_host.h"
+
+#include <algorithm>
+#include <utility>
+
+#include "ararat/core/ararat_protected_media_cdm.h"
+#include "ararat/core/ararat_protected_media_player.h"
+#include "ararat/core/ararat_protected_media_sites.h"
+#include "base/base64.h"
+#include "base/functional/bind.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
+#include "base/no_destructor.h"
+#include "base/strings/string_number_conversions.h"
+#include "content/public/browser/back_forward_cache.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/web_contents.h"
+#include "media/base/limits.h"
+#include "url/gurl.h"
+
+namespace ararat {
+namespace {
+
+constexpr size_t kMaxPlaylistUrl = 1024 * 1024;
+constexpr size_t kMaxCdms = 32;
+constexpr size_t kMaxKeyRequests = 64;
+constexpr size_t kMaxRequests = 64;
+constexpr size_t kMaxRequestPayload = 8 * 1024 * 1024;
+constexpr size_t kMaxQueue = 64;
+constexpr size_t kMaxQueuePayload = 2 * 1024 * 1024;
+constexpr size_t kMaxPageMessage = 256 * 1024;
+constexpr size_t kMaxPageRestarts = 3;
+constexpr base::TimeDelta kPageRestartWindow = base::Minutes(1);
+constexpr base::TimeDelta kRequestTimeout = base::Seconds(15);
+
+ProtectedMediaPageFactory& PageFactory() {
+  static base::NoDestructor<ProtectedMediaPageFactory> factory;
+  return *factory;
+}
+
+base::RepeatingClosureList& AvailabilityCallbacks() {
+  static base::NoDestructor<base::RepeatingClosureList> callbacks;
+  return *callbacks;
+}
+
+}  // namespace
+
+void SetProtectedMediaPageFactory(ProtectedMediaPageFactory factory) {
+  PageFactory() = std::move(factory);
+  AvailabilityCallbacks().Notify();
+}
+
+bool IsProtectedMediaAvailable() {
+  return base::FeatureList::IsEnabled(kProtectedMedia) && PageFactory();
+}
+
+DOCUMENT_USER_DATA_KEY_IMPL(ProtectedMediaDocument);
+
+ProtectedMediaDocument::ProtectedMediaDocument(content::RenderFrameHost* rfh)
+    : content::DocumentUserData<ProtectedMediaDocument>(rfh),
+      content::WebContentsObserver(
+          content::WebContents::FromRenderFrameHost(rfh)),
+      availability_(AvailabilityCallbacks().Add(base::BindRepeating(
+          [](ProtectedMediaDocument* document) {
+            if (!IsProtectedMediaAvailable()) {
+              document->DestroyPage();
+            }
+          },
+          base::Unretained(this)))) {}
+
+ProtectedMediaDocument::~ProtectedMediaDocument() {
+  DestroyPage();
+}
+
+void ProtectedMediaDocument::Bind(
+    mojo::PendingReceiver<mojom::ProtectedMediaHost> receiver) {
+  receivers_.Add(this, std::move(receiver));
+}
+
+void ProtectedMediaDocument::Post(base::DictValue message, size_t payload) {
+  if (!page_) {
+    return;
+  }
+  message.Set("generation", generation_);
+  std::string json = base::WriteJson(message).value_or(std::string());
+  if (page_ready_) {
+    page_->Post(json);
+    return;
+  }
+  queue_payload_ += payload;
+  queue_.push_back(std::move(json));
+  if (queue_.size() > kMaxQueue || queue_payload_ > kMaxQueuePayload) {
+    DestroyPage();
+  }
+}
+
+bool ProtectedMediaDocument::HasRoomFor(size_t payload) const {
+  return page_ && requests_.size() < kMaxRequests &&
+         payload <= kMaxRequestPayload - request_payload_;
+}
+
+void ProtectedMediaDocument::Request(base::DictValue message,
+                                     size_t payload,
+                                     const base::UnguessableToken& owner,
+                                     ReplyCallback callback) {
+  if (!HasRoomFor(payload)) {
+    std::move(callback).Run(false);
+    return;
+  }
+  const int sequence = ++next_request_;
+  auto timer = std::make_unique<base::OneShotTimer>();
+  timer->Start(FROM_HERE, kRequestTimeout,
+               base::BindOnce(&ProtectedMediaDocument::FinishRequest,
+                              base::Unretained(this), sequence, false));
+  request_payload_ += payload;
+  requests_.emplace(sequence, PendingRequest(owner, payload, std::move(callback),
+                                             std::move(timer)));
+  message.Set("seq", sequence);
+  Post(std::move(message), payload);
+}
+
+void ProtectedMediaDocument::FinishRequest(int sequence, bool done) {
+  auto it = requests_.find(sequence);
+  if (it == requests_.end()) {
+    return;
+  }
+  request_payload_ -= it->second.payload;
+  ReplyCallback callback = std::move(it->second.callback);
+  requests_.erase(it);
+  std::move(callback).Run(done);
+}
+
+void ProtectedMediaDocument::FailRequests(const base::UnguessableToken* owner) {
+  std::vector<int> failing;
+  for (const auto& [sequence, request] : requests_) {
+    if (!owner || request.owner == *owner) {
+      failing.push_back(sequence);
+    }
+  }
+  for (int sequence : failing) {
+    FinishRequest(sequence, false);
+  }
+}
+
+bool ProtectedMediaDocument::TakeKeyRequest(
+    base::span<const uint8_t> session_data) {
+  auto best = key_requests_.end();
+  for (auto it = key_requests_.begin(); it != key_requests_.end(); ++it) {
+    if (it->size() <= session_data.size() &&
+        std::ranges::equal(*it, session_data.first(it->size())) &&
+        (best == key_requests_.end() || it->size() > best->size())) {
+      best = it;
+    }
+  }
+  if (best == key_requests_.end()) {
+    return false;
+  }
+  key_requests_.erase(best);
+  return true;
+}
+
+std::string ProtectedMediaDocument::NextSessionId() {
+  return "ararat-" + base::NumberToString(++next_session_);
+}
+
+void ProtectedMediaDocument::PlayerGone() {
+  player_.reset();
+  Post(base::DictValue().Set("op", "rate").Set("rate", 0.0));
+}
+
+void ProtectedMediaDocument::RemoveCdm(const base::UnguessableToken& id) {
+  FailRequests(&id);
+  cdms_.erase(id);
+  Post(base::DictValue().Set("op", "drop").Set("cdm", id.ToString()));
+}
+
+void ProtectedMediaDocument::IsProtectedDocument(
+    IsProtectedDocumentCallback callback) {
+  std::move(callback).Run(true);
+}
+
+void ProtectedMediaDocument::CreatePlayer(
+    mojo::PendingReceiver<mojom::ProtectedMediaPlayer> player,
+    mojo::PendingRemote<mojom::ProtectedMediaPlayerClient> client,
+    const GURL& playlist) {
+  if (!IsHlsDataUrl(playlist) || playlist.spec().size() > kMaxPlaylistUrl) {
+    return;
+  }
+  if (player_) {
+    player_->Fail();
+    player_.reset();
+  }
+  EndGeneration();
+  if (!EnsurePage()) {
+    return;
+  }
+  player_ = std::make_unique<ProtectedMediaPlayer>(
+      *this, web_contents(), std::move(player), std::move(client));
+  Post(base::DictValue()
+           .Set("op", "load")
+           .Set("url", playlist.spec())
+           .Set("muted", web_contents()->IsAudioMuted()),
+       playlist.spec().size());
+}
+
+void ProtectedMediaDocument::CreateCdm(CreateCdmCallback callback) {
+  if (!IsProtectedMediaAvailable() || cdms_.size() >= kMaxCdms) {
+    std::move(callback).Run({}, nullptr);
+    return;
+  }
+  DisableBackForwardCache();
+  const auto id = base::UnguessableToken::Create();
+  mojo::PendingRemote<media::mojom::ContentDecryptionModule> remote;
+  cdms_.emplace(id, std::make_unique<ProtectedMediaCdm>(
+                        *this, id, remote.InitWithNewPipeAndPassReceiver()));
+  auto context = media::mojom::CdmContext::New();
+  context->cdm_id = id;
+  std::move(callback).Run(std::move(remote), std::move(context));
+}
+
+bool ProtectedMediaDocument::EnsurePage() {
+  if (page_) {
+    return true;
+  }
+  if (page_refused_ || !IsProtectedMediaAvailable()) {
+    return false;
+  }
+  if (page_started_) {
+    const base::TimeTicks now = base::TimeTicks::Now();
+    while (!page_restarts_.empty() &&
+           now - page_restarts_.front() >= kPageRestartWindow) {
+      page_restarts_.pop_front();
+    }
+    if (page_restarts_.size() >= kMaxPageRestarts) {
+      page_refused_ = true;
+      return false;
+    }
+    page_restarts_.push_back(now);
+  }
+  page_started_ = true;
+  DisableBackForwardCache();
+  page_ = PageFactory().Run(web_contents()->GetBrowserContext(), this);
+  return page_ != nullptr;
+}
+
+void ProtectedMediaDocument::DestroyPage() {
+  page_ready_ = false;
+  queue_.clear();
+  queue_payload_ = 0;
+  page_.reset();
+  EndGeneration();
+  if (player_) {
+    player_->Fail();
+  }
+}
+
+void ProtectedMediaDocument::EndGeneration() {
+  ++generation_;
+  key_requests_.clear();
+  FailRequests(nullptr);
+  for (auto& [id, cdm] : cdms_) {
+    cdm->CloseSessions();
+  }
+}
+
+void ProtectedMediaDocument::OnPageReady() {
+  page_ready_ = true;
+  queue_payload_ = 0;
+  for (const std::string& json : std::exchange(queue_, {})) {
+    page_->Post(json);
+  }
+}
+
+void ProtectedMediaDocument::OnPageMessage(std::string_view json) {
+  if (json.size() > kMaxPageMessage) {
+    DestroyPage();
+    return;
+  }
+  const std::optional<base::DictValue> message =
+      base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
+  const std::string* op = message ? message->FindString("op") : nullptr;
+  if (!op || message->FindInt("generation") != generation_) {
+    return;
+  }
+  if (*op == "reply") {
+    FinishRequest(message->FindInt("seq").value_or(0),
+                  message->FindBool("ok").value_or(false));
+  } else if (*op == "needkey") {
+    const std::string* data = message->FindString("data");
+    std::optional<std::vector<uint8_t>> bytes =
+        data ? base::Base64Decode(*data) : std::nullopt;
+    if (player_ && bytes && !bytes->empty() &&
+        bytes->size() <= media::limits::kMaxInitDataLength &&
+        key_requests_.size() < kMaxKeyRequests) {
+      key_requests_.push_back(*bytes);
+      player_->OnKeyRequest(*bytes);
+    }
+  } else if (const std::string* session = message->FindString("session")) {
+    for (auto& [id, cdm] : cdms_) {
+      if (cdm->HasSession(*session)) {
+        cdm->OnPageMessage(*op, *session, *message);
+        break;
+      }
+    }
+  } else if (player_) {
+    player_->OnPageMessage(*op, *message);
+  }
+}
+
+void ProtectedMediaDocument::OnPageGone() {
+  DestroyPage();
+}
+
+void ProtectedMediaDocument::PrimaryMainFrameRenderProcessGone(
+    base::TerminationStatus status) {
+  DestroyPage();
+}
+
+void ProtectedMediaDocument::DidUpdateAudioMutingState(bool muted) {
+  Post(base::DictValue().Set("op", "muted").Set("muted", muted));
+}
+
+void ProtectedMediaDocument::DisableBackForwardCache() {
+  content::BackForwardCache::DisableForRenderFrameHost(
+      &render_frame_host(),
+      content::BackForwardCache::DisabledReason(
+          content::BackForwardCache::DisabledSource::kEmbedder, 0,
+          "Ararat protected media", "", "protected-media"));
+}
+
+void PopulateProtectedMediaBinders(
+    mojo::BinderMapWithContext<content::RenderFrameHost*>* map) {
+  map->Add<mojom::ProtectedMediaHost>(
+      [](content::RenderFrameHost* rfh,
+         mojo::PendingReceiver<mojom::ProtectedMediaHost> receiver) {
+        if (auto* document =
+                ProtectedMediaDocument::GetForCurrentDocument(rfh)) {
+          document->Bind(std::move(receiver));
+        }
+      });
+}
+
+}  // namespace ararat

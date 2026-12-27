@@ -255,11 +255,11 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | `ararat_protected_media.mojom` | rendererとbrowserの間のinterface．URLの読み込み，再生の操作，状態，鍵の要求の通知，CDMの作成 | `media/webkit/public/mojom/webkit_player.mojom` | 90行 |
 | `ararat_protected_media_sites.{h,cc}` | 対象の文書の判定，SafariのUser-Agent，許可するメディアのホスト | `media/webkit/common/webkit_player_features.{h,cc}` | 120行 |
 | `ararat_protected_media_playlist.{h,cc}` | プレイリストの検査と再構成（4.1節） | 新規 | 220行 |
-| `ararat_protected_media_user_agent.{h,cc}` | WebContentsごとの観察者．main frameのnavigationでUser-Agentを上書きし，一覧の外に出たら戻す | `media/webkit/browser/present_as_user_agent.{h,cc}` | 110行 |
+| `ararat_protected_media_user_agent.{h,cc}` | WebContentsごとの観察者と，転送を止めるthrottle．navigationごとにUser-Agentの上書きを付け外しし，上書きを付けてcommitした文書に，文書の状態を作成する | `media/webkit/browser/present_as_user_agent.{h,cc}` | 110行 |
 | `ararat_protected_media_host.{h,cc}` | frameごとのMojoの窓口と，文書ごとの状態（再生ページ，プレイヤー，読み込みの世代，CDMの表）．文書，設定，プロファイルを検査する | `media/webkit/browser/webkit_player_factory_impl.{h,cc}` | 300行 |
 | `ararat_protected_media_player.{h,cc}` | プレイヤー1つ．読み込み，速度，シーク，音量，タブの消音，音が出ている状態，区間の取得 | `media/webkit/browser/webkit_player_impl.{h,cc}` | 340行 |
 | `ararat_protected_media_cdm.{h,cc}` | `media.mojom.ContentDecryptionModule`の実装．sessionの所属と世代，大きさと数の上限 | `media/webkit/browser/webkit_cdm.{h,cc}` | 400行 |
-| `ararat_protected_media_page.{h,mm}` | 非表示の窓，WKWebView，メッセージの往復，scheme handler，content rule list，WebKitのprocessの終了の検出 | `media/webkit/browser/webkit_player_page.{h,mm}` | 380行 |
+| `ararat_protected_media_page.{h,mm}` | 再生ページのinterface（ヘッダー．段階1で作成した）と，その本物．非表示の窓，WKWebView，メッセージの往復，scheme handler，content rule list，WebKitのprocessの終了の検出 | `media/webkit/browser/webkit_player_page.{h,mm}` | 380行 |
 | `ararat_protected_media_page.html` | 再生ページ．読み込みごとの`<video>`と旧式の鍵のsessionだけを持つ | `media/webkit/browser/webkit_player.html` | 240行 |
 | `ararat_protected_media_data.{h,mm}` | プロファイルごとのWebKitのdata storeと，その所有の記録．作成，削除待ち，削除（3.7節） | 新規 | 260行 |
 | `ararat_protected_media_renderer.{h,cc}` | renderer processの側の登録．Safariの層の実行，鍵の方式の差し替え，rendererとdemuxerとCDMのfactoryの登録 | `media/webkit/renderer/webkit_renderer_hooks.{h,cc}`，`safari_page.{h,cc}`，`webkit_cdm_factory.{h,cc}` | 260行 |
@@ -299,7 +299,7 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | `protected-media-skd-init-data.patch` | `media/base/eme_constants.{h,cc}`，`media/cdm/cdm_type_conversion.cc`，`components/cdm/renderer/external_clear_key_key_system_info.cc`，`third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc` | 初期化データの種類に`skd`を加える．ページに届く`encrypted`イベントの種類を，Compassと同じ`skd`にするためである | 27行 | Compassの5個は適用できた．158と159でファイルは一致する |
 | `protected-media-hls-demuxer-hook.patch` | `media/filters/demuxer_manager.{h,cc}` | Chromium自身のHLS demuxerの前に，埋め込み側のdemuxerを試す．HLSの`data:`のURLを保持する | 80行 | Compassの2個は適用できた．158と159でファイルは一致する |
 | `protected-media-renderer-hooks.patch` | `content/renderer/media/media_factory.cc`，`chrome/renderer/chrome_content_renderer_client.cc`，`chrome/renderer/BUILD.gn`，`media/mojo/clients/BUILD.gn` | rendererとCDMのfactoryを差し込むhook，鍵の方式の差し替え，Safariの層の実行 | 26行 | Compassの4個は適用できた．Araratのhunkは書き直すので，実装の時に確認する |
-| `protected-media-browser-hooks.patch` | `chrome/browser/chrome_browser_interface_binders.cc`，`chrome/browser/universal_web_contents_observers.cc`，`chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc` | frameのMojoの窓口の登録，WebContentsの作成の通知，メディアのライセンスの消去への参加 | 17行 | 1個目はCompassのpatchが適用できた．残りの2個はCompassが触らないファイルで，未確認である |
+| `protected-media-browser-hooks.patch` | `chrome/browser/chrome_browser_interface_binders.cc`，`chrome/browser/universal_web_contents_observers.cc`．段階4で`chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc`を加える | frameのMojoの窓口の登録，WebContentsの作成の通知．段階4で，メディアのライセンスの消去への参加 | 12行 | 1個目はCompassのpatchが適用できた．残りの2個はCompassが触らないファイルで，未確認である |
 
 数は次のように分ける．
 
@@ -311,7 +311,7 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | Araratの追加の行 | 約150行 | 目標．書き直すhunkは実装まで確定しない |
 | 下の「戻し方」を全部使った時のファイル | 20個 | 上限の見込み |
 
-Compassの21個から外す9個と，加える2個は次のとおりである．
+Compassの21個から外す9個は次のとおりである．
 
 | 外すファイル | 数 | 外せる条件と，戻し方 |
 | --- | --- | --- |
@@ -321,7 +321,7 @@ Compassの21個から外す9個と，加える2個は次のとおりである．
 | `content/renderer/BUILD.gn` | 1 | `media_factory.cc`は関数ポインタのhookを定義するだけで，Araratのヘッダーを読まない |
 | `chrome/browser/ui/tabs/BUILD.gn`，`tab_features.cc` | 2 | User-Agentの観察者を，全WebContentsが通る`AttachUniversalWebContentsObservers`で付ける（3.5節） |
 
-加える2個は，`chrome/browser/universal_web_contents_observers.cc`と`chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc`である．後者のhookは関数ポインタをそのファイルに定義するので，`chrome/browser/browsing_data/BUILD.gn`は触らない見込みである．Swiftから呼ぶ関数を加える時は，Araratの既存の`link-ararat-layer.patch`の`chrome/app/framework.order`に名前を加える．
+加える2個（段階1と段階4で1個ずつ）は，`chrome/browser/universal_web_contents_observers.cc`と`chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc`である．後者のhookは関数ポインタをそのファイルに定義するので，`chrome/browser/browsing_data/BUILD.gn`は触らない見込みである．Swiftから呼ぶ関数を加える時は，Araratの既存の`link-ararat-layer.patch`の`chrome/app/framework.order`に名前を加える．
 
 条件付きのfactoryが成り立つ条件は，Chromiumの呼び出しの順から次のとおりである（158と159で同じ）．
 
@@ -365,22 +365,22 @@ browserが，文書ごとに次の物を持つ．CompassはCDMが再生ページ
 
 | 物 | 作成される時 | 破棄される時 | 持ち主 |
 | --- | --- | --- | --- |
-| 文書の状態 | 最初のCDMかプレイヤーの要求 | 文書の破棄 | 文書（`DocumentUserData`） |
-| 再生ページ（WKWebView） | 最初の読み込みか，最初のsessionの作成 | 文書の破棄，rendererの終了，WebKitの終了，設定を切った時，data storeが削除待ちになった時（3.7節） | 文書の状態 |
-| プレイヤー | rendererのURL用のdemuxerの初期化 | Mojoの切断，別のプレイヤーへの交替，再生ページの破棄 | 文書の状態 |
-| 読み込みの世代 | プレイヤーの`Load`ごとに1増える | 次の`Load`，再生ページの破棄 | 文書の状態 |
+| 文書の状態 | Safariを名乗って対象のURLをcommitした時 | 文書の破棄 | 文書（`DocumentUserData`） |
+| 再生ページ（WKWebView） | 読み込み（`CreatePlayer`） | 文書の破棄，rendererの終了，WebKitの終了，設定を切った時，data storeが削除待ちになった時（3.7節） | 文書の状態 |
+| プレイヤー | rendererのURL用のdemuxerの作成 | Mojoの切断，別のプレイヤーへの交替，再生ページの破棄 | 文書の状態 |
+| 読み込みの世代 | プレイヤーの作成（`CreatePlayer`）ごとに1増える | 次の`CreatePlayer`，再生ページの破棄 | 文書の状態 |
 | CDM | BlinkのMediaKeysの作成 | Mojoの切断（MediaKeysが回収された時），文書の破棄 | 文書の状態 |
 | 鍵の要求 | 現在の`<video>`の`webkitneedkey` | sessionに結び付けた時，世代の交替，再生ページの破棄 | 文書の状態．世代ごとに，初期化データを覚える |
 | session | `CreateSessionAndGenerateRequest` | ページの`close`，世代の交替，再生ページの破棄，CDMの破棄 | CDM．作成の時の世代と，結び付けた鍵の要求を記録する |
 
 決まりは次の8つである．
 
-1. 文書ごとに，再生するプレイヤーは1つである．最後に`Load`したプレイヤーが再生する．
-2. `Load`のたびに世代を1増やす．再生ページは，世代ごとに新しい`<video>`を作成し，前の`<video>`を止めて外す．前の世代のWebKitの鍵とsessionは，その時に全部閉じる．
+1. 文書ごとに，再生するプレイヤーは1つである．最後に作成したプレイヤーが再生する．プレイヤーの作成が読み込みを兼ね，1つのプレイヤーは1つのプレイリストだけを読み込む．
+2. プレイヤーの作成のたびに世代を1増やす．再生ページは，世代ごとに新しい`<video>`を作成し，前の`<video>`を止めて外す．前の世代のWebKitの鍵とsessionは，その時に全部閉じる．
 3. browserから再生ページへの操作と，再生ページからの通知は，世代の番号を持つ．番号が現在の世代と違う通知は捨てる．再生ページは，`<video>`ごとのlistenerが作成の時の番号を持つので，前の`<video>`が遅れて出したイベントに新しい番号は付かない．
 4. 交替させられたプレイヤーには，エラーを1回返し，以後の操作を捨てる．
 5. sessionは，作成の時の世代に属する．世代が替わると，browserはそのsessionを閉じ，`OnSessionClosed`を1回送る．browserが持っていないsession，閉じたsessionへの`update`と`remove`は，再生ページに送らずに失敗で返す．`close`は成功で返す．
-6. CDMは再生ページを持たない．要求のたびに，文書の現在の再生ページを使う．再生ページが再作成された後は，次のsessionの作成で，新しい再生ページにそのCDMのWebKitの鍵を作成する．
+6. CDMは再生ページを持たない．要求のたびに，文書の現在の再生ページを使う．再生ページの再作成は，次の読み込みだけで行う．sessionの作成には現在の世代の鍵の要求が必要で（決まり8），再生ページが無い時は要求も無いためである．再作成の後の最初のsessionの作成で，新しい再生ページにそのCDMのWebKitの鍵を作成する．
 7. Chromiumの要素には，FairPlayのMediaKeysを関連付けない．Safariの層の`webkitSetMediaKeys`は，`webkitKeys`の値を替えるだけで，Blinkの`setMediaKeys`を呼ばない．再生ページは，sessionの作成の時に，そのCDMの鍵を現在の`<video>`に付ける．Araratの`media::Renderer`は，`SetCdm`にはどのCDMでも失敗を返す．
 8. sessionの作成は，そのデータが，現在の世代の，まだ結び付けていない鍵の要求の初期化データで始まる時だけ，再生ページに送る．送る時に，その要求をsessionに結び付ける．当てはまる要求が無い作成は，再生ページに送らず，`<video>`の鍵も替えずに，失敗で返す．
 
@@ -402,7 +402,7 @@ browserが，文書ごとに次の物を持つ．CompassはCDMが再生ページ
 | `src`を替えた後，同じ鍵で新しいsessionを作成する | 新しい世代のsessionとして記録する | 現在の`<video>`に，そのCDMの鍵を新しく作成して付ける | 新しい`webkitkeymessage`が届く |
 | MediaKeysが回収される（CDMの切断） | そのCDMのsessionを閉じ，未完了の要求を失敗で1回ずつ返す | そのCDMの鍵とsessionを破棄する | なし |
 | rendererのクラッシュ | プレイヤーとCDMが全部切断される．文書の状態は次のnavigationまで残るが，再生ページはこの時に破棄する | 破棄 | タブがクラッシュの表示になる |
-| WebKitのprocessの終了 | 再生ページを破棄する．再生する側のプレイヤーにエラーを返す．全部のsessionを閉じ，未完了の要求を失敗で1回ずつ返す | 次の読み込みかsessionの作成で再作成する | 要素が`error`になる．ページが読み込み直せば，同じMediaKeysで新しいsessionを作成できる |
+| WebKitのprocessの終了 | 再生ページを破棄する．再生する側のプレイヤーにエラーを返す．全部のsessionを閉じ，未完了の要求を失敗で1回ずつ返す | 次の読み込みで再作成する | 要素が`error`になる．ページが読み込み直せば，同じMediaKeysで新しいsessionを作成できる |
 | タブの消音の変化 | 現在の`<video>`に反映する．新しい`<video>`の作成の時にも反映する | `muted`を設定してから読み込む | なし |
 | 設定を切る，data storeが削除待ちになる | 再生ページを破棄する．新しい作成を拒否する | 破棄 | 要素が`error`になる．理由を表示する（3.9節） |
 
@@ -521,6 +521,44 @@ Compassには，WebKitが自分で止まった時の処理が無い．メディ�
 
 設定には，Settings › Websitesに切り替えを1つ置く．名前は「Play Spotify with the macOS player」とし，説明に「Spotify sees Ararat as Safari on open.spotify.com.」と書く．既定値はownerが決める（末尾）．
 
+### 3.10 段階1の実装で変えた所
+
+| 改訂の前の設計 | 実装 | 理由 |
+| --- | --- | --- |
+| 閲覧データの消去のhookを，段階0のpatchに入れる | 段階4で入れる | 段階3まで，消すデータが無い．データの消し方を変えるpatchは，別のレビューを受ける単位にまとめる |
+| プレイヤーを作成してから`Load`を呼ぶ | 作成が読み込みを兼ねる | 1つのプレイヤーが2回読み込む事は無く，「読み込みの前」の状態が要らなくなる |
+| 最初のsessionの作成でも，再生ページを作成する | 読み込みだけで作成する | 決まり8により，読み込みの前と，再生ページが無くなった後のsessionは必ず失敗する |
+| 再生ページがsessionのidを付ける | browserが付ける | 再生ページが返すidの長さと重なりを検査せずに済み，返事の前に届いた通知も，どのsessionの物か分かる |
+| 再生ページのエラーの文字列を固定の番号に変え，操作の名前や番号を記録する | 番号も渡さず，記録も出さない | rendererの動作は番号で変わらない．記録は，段階2で必要になった項目だけを加える |
+
+### 3.11 再生ページとの約束
+
+`ararat_protected_media_page.h`のinterfaceと，その上を流れるJSONの形である．段階2の本物の再生ページは，この形に合わせる．
+
+- 再生ページは，factoryと`Post`の中から`Client`を同期で呼ばない．`Client`のどの呼び出しの中でも，再生ページは破棄される場合がある．
+- `OnPageReady`を呼ぶまで，browserはメッセージを待たせる．`OnPageGone`は，WebKitのprocessの終了と，ページの読み込みの失敗で呼ぶ．
+- どのメッセージも`op`と`generation`を持つ．再生ページは，`load`の`generation`を，その`<video>`から出す全部のメッセージに付ける．
+- `seq`のある操作には，`reply`を1回返す．`create`では，そのsessionのほかのメッセージより先に`reply`を返す．
+- 知らないsessionへの`close`は，何もしない．時間切れの`create`の後に届く．
+- `state`の`rate`は，止まっている時に0にする．再生中は2秒より短い間隔で送る（3.8節）．`duration`は，分かるまで付けない．
+
+| 向き | `op` | 項目 |
+| --- | --- | --- |
+| browserから | `load` | `url`，`muted` |
+| | `rate`，`volume`，`muted` | `rate`，`volume`，`muted` |
+| | `seek` | `seq`，`time`（秒） |
+| | `create` | `seq`，`cdm`，`session`，`keySystem`，`type`，`data`（Base64．`createSession`のデータ） |
+| | `update` | `seq`，`session`，`data`（Base64．鍵の応答） |
+| | `close` | `session` |
+| | `drop` | `cdm`．そのCDMの鍵とsessionを破棄する |
+| 再生ページから | `state` | `time`，`rate`，`enough`，`duration`（秒） |
+| | `ended`，`error` | なし |
+| | `needkey` | `data`（Base64．`webkitneedkey`の初期化データ） |
+| | `reply` | `seq`，`ok` |
+| | `message` | `session`，`data`（Base64．`webkitkeymessage`の内容） |
+| | `keys` | `session`，`usable`（`webkitkeyadded`で真，`webkitkeyerror`で偽） |
+| | `closed` | `session` |
+
 ## 4. 見つかっている穴の塞ぎ方
 
 ### 4.1 WebKitの接続先
@@ -619,7 +657,7 @@ FairPlayの端末の識別は，プロファイルごとのWebKitのdata store�
 
 Compassは，`--v=1`の時，browserと再生ページの間のメッセージを全文で記録する（`webkit_player_page.mm:418`，`:439-440`）．鍵の要求と鍵の応答が入る．再生ページのエラーの文字列も，rendererでそのまま記録する（`webkit_mse_relay.cc:107-111`，`webkit_url_demuxer.cc:252-256`）．
 
-Araratは，次の4つをまとめて制限する．再生ページとのメッセージ，再生ページの例外，エラーの文字列，区間の取得の結果である．記録するのは，操作の名前，結果の番号，バイト数，世代の番号だけにする．再生ページのエラーの文字列は，browserで固定の番号に変えてからrendererに渡し，文字列は捨てる．URL，初期化データ，鍵の要求，鍵の応答，プレイリストの内容は，どの詳細度の記録にも出さない．
+Araratは，次の4つをまとめて制限する．再生ページとのメッセージ，再生ページの例外，エラーの文字列，区間の取得の結果である．記録するのは，操作の名前，結果の番号，バイト数，世代の番号だけにする．再生ページのエラーの文字列は，browserで捨て，rendererには失敗した事だけを渡す．段階1の実装は，何も記録しない．URL，初期化データ，鍵の要求，鍵の応答，プレイリストの内容は，どの詳細度の記録にも出さない．
 
 Chromiumは，読み込みの時に，元のURLの先頭の約1,000バイトをMediaLogに入れる（`web_media_player_impl.cc` 159:944，`media/base/media_log_events.cc` 159:13-19）．`data:`のプレイリストでは，先頭の区間のURLが入る場合がある．これは，全部のサイトのメディアのURLに対するChromiumの今の動作であり，この設計が加える物ではない．メモリの中の記録（`chrome://media-internals`とDevToolsのMediaの画面）で，ディスクへの保存は確認していない．patchを増やさないために，変更しない．段階2の検査で，検査用の識別の文字列がAraratの記録に出ない事を確認する時，MediaLogは対象から外し，この理由を検査に書く．
 
@@ -636,7 +674,7 @@ rendererは信頼しない．Blinkの上限（`media/base/limits.h` 159:67-75）
 | 初期化データ（Safariの層が包んだ後の全体．中に入る証明書を含む） | 64 KiB | sessionの作成を拒否する |
 | 鍵の応答 | 64 KiB | `update`を拒否する |
 | サーバーの証明書の設定 | 受け付けない | `NotSupportedError`で返す．`skd`の要求では使わない |
-| sessionのid | 512バイト | 拒否する |
+| sessionのid | browserが付けるので，再生ページからは受け取らない（3.10節） | 知らないidは捨てる |
 | 文書ごとのCDM | 32 | 作成を拒否する |
 | CDMごとの開いているsession | 64 | `QuotaExceededError`で拒否する |
 | 文書ごとの，返事を待つ要求（シーク，CDMの要求，区間の取得の合計） | 64件，かつ合計8 MiB．区間の取得は，取得を始める前に，表の範囲の長さ（範囲の無い行は4 MiB）で枠を取る | 新しい要求を失敗で返す．待っている要求は変えない |
@@ -665,8 +703,8 @@ User-Agentの上書きが届く範囲は，場面ごとに違う．
 | 一覧の外から，転送で一覧のホストに着く | 最初の要求は通常のUser-Agentで送られている．上書きは開始時にしか設定できない（`content/public/browser/navigation_handle.h:732-734`） | commitしたURLが一覧のホストで，上書きが付いていなければ，上書きを付けて1回読み込み直す．GETのnavigationだけで行い，POSTは再送しない |
 | 一覧のホストから，転送でログインのホストなど一覧の外に着く | 開始時の上書きが，転送先への要求にも使われる（`navigation_request.cc` 159:6974-6980） | 転送先が一覧の外の時は，その転送を止め，上書きなしで，転送先へのnavigationを新しく開始する．転送の後の要求がGETになる場合（GETの転送と，POSTの301，302，303）だけで行う．POSTのままの転送（307，308．`net/url_request/redirect_info.cc` 159:29-34）は，止めるだけで，再送しない．転送の途中で上書きを外す事はできないためである（`content/public/browser/navigation_handle.h` 159:732-734）．利用者には，その移動が起きなかったように見える |
 | ページから別のoriginへの`fetch` | 発行元のframeのUser-Agentが使われる（`third_party/blink/renderer/core/loader/frame_fetch_context.cc` 159:420，`:1258`） | 変えない．Spotifyのページの通信は，全部Safariを名乗る |
-| 同じサイトのiframe | 同じprocessのframeは，main frameと同じくSafariを名乗る（`content/renderer/render_frame_impl.cc:5068-5084`） | Safariの層は，originが一覧のホストのframeにだけ入れる |
-| 別サイトのiframe | JavaScriptから見えるUser-Agentは変わらない．navigationのHTTPのヘッダーは，判定の経路が違い，未確認である | Safariの層は入れない．鍵の方式も変えない．ヘッダーは段階1で確認する |
+| 同じサイトのiframe | 同じprocessのframeは，main frameと同じくSafariを名乗る（`content/renderer/render_frame_impl.cc:5068-5084`） | Safariの層は入れない．対象はトップレベルの文書だけである．navigationのヘッダーは，一覧のホストのiframeだけSafariにする |
+| 別サイトのiframe | JavaScriptから見えるUser-Agentは変わらない．navigationのHTTPのヘッダーは，何もしなければ，main frameの値（Safari）を引き継ぐ（`content/browser/renderer_host/navigator.cc` 159:1387） | Safariの層は入れない．鍵の方式も変えない．navigationの開始の時に上書きを外し，Chromiumのヘッダーで送る．iframeの転送も，main frameと同じthrottleで止めて新しく開始する |
 | Dedicated Worker | 作成元のUser-Agentを引き継ぐ（`third_party/blink/renderer/core/workers/dedicated_worker.cc` 159:551-552） | 変えない |
 | Shared WorkerとService Worker | workerの作成の時に，browserの通常のUser-Agentが渡される（`content/browser/worker_host/shared_worker_host.cc` 159:483-488，`content/browser/service_worker/service_worker_version.cc` 159:2895-2897） | 変えない．ページはSafari，workerはChromiumを名乗る食い違いが残る．Compassも同じである |
 | HTTPのキャッシュ，Cache Storage | User-Agentを変えても，前の応答が無効になるとは限らない | 自動では消さない．段階3で，Spotifyを使った事があるプロファイルでも確認する |
@@ -770,7 +808,7 @@ Araratの描画（C1，タブのviewをページのカードに置く方式．`d
 
 | 条件 | 内容 | 段階 |
 | --- | --- | --- |
-| 既定で無効 | 設定の画面はまだ無い．有効にする方法は，起動の引数だけにする | 1 |
+| 既定で無効 | 設定の画面はまだ無い．有効にする方法は，起動の引数（`--enable-features=AraratProtectedMedia`）だけにする．`base::Feature`にすると，rendererにも同じ値が届き，patchが増えない．再生ページを作成する関数が登録されていない時は，引数を付けても何も変わらない．製品には段階2まで登録が無い | 1 |
 | 対象の判定 | `open.spotify.com`のトップレベルの文書だけ．browserが判定する（5.1節） | 1 |
 | 接続先 | WebKitは通信しない．browserが取得するのは，許可するホストのhttpsのURLだけで，要求は4.1節の6の値に固定する．手元のアドレスとプロキシ経由の接続には，HTTPの要求を送らない | 2 |
 | 区間の受け渡し | 範囲はbrowserが決め，応答の範囲と長さを検査する．取り消されたtaskには何も返さない（4.1節の4と5） | 2 |
@@ -863,7 +901,7 @@ Compassの実装は2026-11-30に入り，Chromiumのメジャーバージョン�
 
 CompassはBSD-3-Clauseで，GPL-3.0のこのrepoで再利用できる．`AGENTS.md`の決まりに従う．
 
-`third_party/compass/`に置く物は，Compassの`LICENSE`（commit 647cb87eのもの）である．Compassに`NOTICE`は無い．
+`third_party/compass/`に置く物は，Compassの`LICENSE`（commit 647cb87eのもの）である．Compassに`NOTICE`は無い．BSD-3-Clauseは，バイナリの配布にも著作権の表示を求めるので，ほかの再利用元と同じく，アプリに同梱し，設定の「Acknowledgements」に出す．
 
 Compassのコードを写す，または元にして書き直すファイルは次のとおりである．各ファイルの先頭に，Compassの著作権の表示（`Copyright 2026 The Compass Authors`）とBSD-3-Clauseである事，元のファイル名，変更の内容を書く．
 

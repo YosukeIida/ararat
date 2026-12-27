@@ -1,0 +1,28 @@
+// Copyright 2026 The Compass Authors. BSD-3-Clause; see third_party/compass/LICENSE.
+// Derived from Compass 647cb87e, media/webkit/common/webkit_player_features.{h,cc}.
+// Changes: one host, matched by origin; one feature; no Edge, no per-site settings.
+
+#ifndef ARARAT_ARARAT_PROTECTED_MEDIA_SITES_H_
+#define ARARAT_ARARAT_PROTECTED_MEDIA_SITES_H_
+
+#include "base/feature_list.h"
+
+class GURL;
+namespace url { class Origin; }
+
+namespace ararat {
+
+BASE_DECLARE_FEATURE(kProtectedMedia);
+
+inline constexpr char kSafariUserAgent[] =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/26.1 Safari/605.1.15";
+inline constexpr char kFairPlayKeySystem[] = "com.apple.fps";
+
+bool IsProtectedMediaOrigin(const url::Origin& origin);
+bool IsProtectedMediaUrl(const GURL& url);
+bool IsHlsDataUrl(const GURL& url);
+
+}  // namespace ararat
+
+#endif  // ARARAT_ARARAT_PROTECTED_MEDIA_SITES_H_

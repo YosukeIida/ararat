@@ -1,0 +1,22 @@
+// Copyright 2026 The Compass Authors. BSD-3-Clause; see third_party/compass/LICENSE.
+// Derived from Compass 647cb87e, media/webkit/browser/present_as_user_agent.{h,cc}.
+// Changes: iframes and redirects across the site's edge keep the right user agent; a
+// commit under Safari's user agent makes the document a protected one; no Edge.
+
+#ifndef ARARAT_ARARAT_PROTECTED_MEDIA_USER_AGENT_H_
+#define ARARAT_ARARAT_PROTECTED_MEDIA_USER_AGENT_H_
+
+namespace content {
+class NavigationThrottleRegistry;
+class WebContents;
+}
+
+namespace ararat {
+
+void AttachProtectedMediaUserAgent(content::WebContents* contents);
+void AddProtectedMediaNavigationThrottle(
+    content::NavigationThrottleRegistry& registry);
+
+}  // namespace ararat
+
+#endif  // ARARAT_ARARAT_PROTECTED_MEDIA_USER_AGENT_H_

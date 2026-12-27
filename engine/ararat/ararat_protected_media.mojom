@@ -1,0 +1,40 @@
+// Copyright 2026 The Compass Authors. BSD-3-Clause; see third_party/compass/LICENSE.
+// Derived from Compass 647cb87e, media/webkit/public/mojom/webkit_player.mojom.
+// Changes: a player loads one playlist, for its whole life; the host answers whether
+// its document is protected; errors carry no text; no video, MediaSource or tracks.
+
+module ararat.mojom;
+
+import "media/mojo/mojom/content_decryption_module.mojom";
+import "mojo/public/mojom/base/time.mojom";
+import "url/mojom/url.mojom";
+
+struct ProtectedMediaState {
+  mojo_base.mojom.TimeDelta media_time;
+  double rate;
+  bool have_enough;
+  mojo_base.mojom.TimeDelta? duration;
+};
+
+interface ProtectedMediaPlayer {
+  SetRate(double rate);
+  Seek(mojo_base.mojom.TimeDelta time) => (bool done);
+  SetVolume(double volume);
+};
+
+interface ProtectedMediaPlayerClient {
+  OnState(ProtectedMediaState state);
+  OnEnded();
+  OnError();
+  OnKeyRequest(array<uint8> init_data);
+};
+
+interface ProtectedMediaHost {
+  [Sync]
+  IsProtectedDocument() => (bool protected_document);
+  CreatePlayer(pending_receiver<ProtectedMediaPlayer> player,
+               pending_remote<ProtectedMediaPlayerClient> client,
+               url.mojom.Url playlist);
+  CreateCdm() => (pending_remote<media.mojom.ContentDecryptionModule>? cdm,
+                  media.mojom.CdmContext? cdm_context);
+};

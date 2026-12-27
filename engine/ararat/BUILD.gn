@@ -6,11 +6,14 @@
 #   history_files_unittests  their unit test
 #   passwords                the profile password store bridge
 #   passwords_unit_tests     its synthetic store tests
+#   protected_media_*        protected audio playback (docs/protected-media.ja.md): the browser
+#                            side, the renderer side and their tests
 #   entry                    the browser process's entry point and the extra parts the hook adds
 # The exports config rides all_dependent_configs so the target that links the
 # layer's objects (chrome_dll, see patches/ararat/link-ararat-layer.patch)
 # exports our symbols on the same link line as chrome's framework.exports.
 
+import("//mojo/public/tools/bindings/mojom.gni")
 import("//testing/test.gni")
 import("//ararat/core/ararat_touch_id_check.gni")
 
@@ -57,6 +60,57 @@ test("history_files_unittests") {
     "//base/test:run_all_unittests",
     "//base/test:test_support",
     "//testing/gtest",
+  ]
+}
+
+mojom("protected_media_mojom") {
+  sources = [ "ararat_protected_media.mojom" ]
+  public_deps = [
+    "//media/mojo/mojom",
+    "//mojo/public/mojom/base",
+    "//url/mojom:url_mojom_gurl",
+  ]
+}
+
+source_set("protected_media_sites") {
+  sources = [ "ararat_protected_media_sites.cc", "ararat_protected_media_sites.h" ]
+  public_deps = [ "//base" ]
+  deps = [ "//url" ]
+}
+
+source_set("protected_media_browser") {
+  sources = [
+    "ararat_protected_media_cdm.cc",
+    "ararat_protected_media_cdm.h",
+    "ararat_protected_media_host.cc",
+    "ararat_protected_media_host.h",
+    "ararat_protected_media_page.h",
+    "ararat_protected_media_player.cc",
+    "ararat_protected_media_player.h",
+  ]
+  public_deps = [
+    ":protected_media_mojom",
+    ":protected_media_sites",
+    "//base",
+    "//content/public/browser",
+    "//media/mojo/mojom",
+    "//mojo/public/cpp/bindings",
+  ]
+  deps = [ "//media", "//url" ]
+}
+
+source_set("protected_media_tab") {
+  sources = [
+    "ararat_protected_media_user_agent.cc",
+    "ararat_protected_media_user_agent.h",
+  ]
+  deps = [
+    ":protected_media_browser",
+    ":protected_media_sites",
+    "//base",
+    "//chrome/browser/profiles:profile",
+    "//content/public/browser",
+    "//third_party/blink/public/common",
   ]
 }
 
@@ -252,6 +306,9 @@ source_set("entry") {
     ":history_files",
     ":password_prompt",
     ":passwords",
+    ":protected_media_browser",
+    ":protected_media_sites",
+    ":protected_media_tab",
     "//base",
     "//base:i18n",
     "//chrome/app:command_ids",
