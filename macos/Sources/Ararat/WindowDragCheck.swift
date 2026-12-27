@@ -15,7 +15,7 @@ private final class PopupDrawProbe: NSView {
         views = types.compactMap { window.standardWindowButton($0) }
         views.append(bar)
         if let little = bar as? LittleWindowBarView {
-            views.append(contentsOf: little.focusButtons.prefix(3))
+            views += little.focusButtons.prefix(3).map { $0 as NSView }
         }
         views += bar.subviews.filter { $0 is NSTextField || $0 is NSImageView }
         for view in views {
