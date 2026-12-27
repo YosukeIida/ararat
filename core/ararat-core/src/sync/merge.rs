@@ -1425,6 +1425,24 @@ impl State {
         prior: &Self,
         changed: &BTreeSet<String>,
     ) -> Result<()> {
+        for (key, entries) in &self.entries {
+            if key.schema != 1 || prior.rows.get().is_some() && !changed.contains(&key.id) {
+                continue;
+            }
+            let Some(kind) = fields::owner(&key.kind) else { continue };
+            if kind == key.kind || kind == "settings" {
+                continue;
+            }
+            let roots = self.entries.get(&Key::v1(kind, &key.id))
+                .ok_or_else(|| invalid("Missing sync field owner"))?;
+            for entry in entries {
+                let expected = roots.iter().find(|r| r.dot == entry.dot)
+                    .map_or(Verb::Put, |r| r.operation.verb);
+                if entry.operation.verb != expected {
+                    return Err(invalid("Mixed field verbs"));
+                }
+            }
+        }
         self.compact(|_| {});
         let rows = if let Some(old) = prior.rows.get() {
             let mut rows = (**old).clone();

@@ -216,6 +216,31 @@ fn measure_read() -> Result<()> {
 }
 
 #[test]
+fn a_rotated_tab_can_be_renamed_after_creation_but_not_in_the_same_dot() -> Result<()> {
+    let base = sample(1)?.base(&OLD, &NEW, crypto::random)?.bind(&LEASE)?;
+    for later in [true, false] {
+        let mut state = read_back(&base, &NEW)?;
+        let (key, entries) = state.entries.iter_mut().find(|(k, _)| k.kind == "item_title").unwrap();
+        let tab = Key::v1("item", &key.id);
+        let title = &mut entries[0];
+        title.operation.verb = Verb::Put;
+        title.operation.body = Some(br#""Renamed""#.to_vec());
+        if later {
+            title.dependencies.insert((title.dot.device, title.dot.incarnation), title.dot.seq);
+            title.dot.seq += 1;
+            title.clock = state.high_water;
+        }
+        let result = state.finish_verified(&State::default(), &BTreeSet::new());
+        assert_eq!(result.is_ok(), later);
+        if later {
+            let row: records::ItemBody = serde_json::from_slice(state.winning()[&tab].operation.body.as_ref().unwrap())?;
+            assert_eq!(row.title.as_deref(), Some("Renamed"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn shortcut_reset_survives_rotation_with_the_newer_value() -> Result<()> {
     let mut image = sample(0)?;
     let key = Key::v1("key_binding", "new_tab");
