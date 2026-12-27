@@ -391,7 +391,6 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (NSUInteger)checkDevToolsHostCount;
 - (void)checkNewTabPage:(void (^)(BOOL ready, BOOL hasCustomizeButton))completion;
 - (BOOL)checkStoragePressure;
-- (BOOL)checkMediaRemoting;
 - (BOOL)checkAutoSignInToast;
 - (BOOL)checkCopyCommand:(NSString*)command menu:(NSMenu*)menu;
 - (BOOL)checkInspectElement;

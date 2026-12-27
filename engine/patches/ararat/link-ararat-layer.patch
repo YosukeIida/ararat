@@ -1,6 +1,6 @@
 --- a/chrome/BUILD.gn
 +++ b/chrome/BUILD.gn
-@@ -1323,6 +1323,8 @@
+@@ -1354,6 +1354,8 @@ if (is_win) {
      ]
  
      deps = [
@@ -8,7 +8,7 @@
 +      "//ararat/core:entry",
        ":dependencies",
        "//build:chromeos_buildflags",
-       "//chrome/app:command_ids",
+       "//chrome/app:chrome_crash_user_streams",
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
 @@ -1087,6 +1087,7 @@

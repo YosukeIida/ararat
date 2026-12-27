@@ -35,7 +35,7 @@
  namespace constrained_window {
  extern const void* kConstrainedWindowWidgetIdentifier;
  }  // namespace constrained_window
-@@ -101,6 +103,9 @@
+@@ -103,6 +105,9 @@ gfx::Rect GetModalDialogBounds(views::Widget* widget,
                                 const gfx::Size& size) {
    BrowserWindowInterface* const host_browser_window =
        tab_interface->GetBrowserWindowInterface();
@@ -45,30 +45,30 @@
    gfx::Point position =
        host_browser_window->GetWebContentsModalDialogHostForTab(tab_interface)
            ->GetDialogPosition(size);
-@@ -116,8 +121,7 @@
+@@ -118,8 +123,7 @@ gfx::Rect GetModalDialogBounds(views::Widget* widget,
  
    if (widget->is_top_level() && SupportsGlobalScreenCoordinates()) {
      views::Widget* const host_widget =
 -        BrowserElementsViews::From(host_browser_window)
 -            ->GetPrimaryWindowWidget();
-+        tab_interface->GetTabFeatures()->tab_dialog_manager()->GetHostWidget();
++        TabDialogManager::From(tab_interface)->GetHostWidget();
      gfx::Rect dialog_screen_bounds =
          dialog_bounds +
          host_widget->GetClientAreaBoundsInScreen().OffsetFromOrigin();
-@@ -284,13 +288,29 @@
- 
+@@ -286,14 +290,30 @@ TabDialogManager::Params::~Params() = default;
  TabDialogManager::TabDialogManager(TabInterface* tab_interface)
      : content::WebContentsObserver(tab_interface->GetContents()),
--      tab_interface_(tab_interface) {
+       tab_interface_(tab_interface),
++      is_ararat_(g_ararat_is_window &&
++                 g_ararat_is_window(tab_interface->GetBrowserWindowInterface())),
+       scoped_unowned_user_data_(tab_interface->GetUnownedUserDataHost(),
+                                 *this) {
 -  tab_subscriptions_.push_back(
 -      tab_interface_->RegisterDidBecomeVisible(base::BindRepeating(
 -          &TabDialogManager::TabDidEnterForeground, base::Unretained(this))));
 -  tab_subscriptions_.push_back(
 -      tab_interface_->RegisterWillBecomeHidden(base::BindRepeating(
 -          &TabDialogManager::TabWillEnterBackground, base::Unretained(this))));
-+      tab_interface_(tab_interface),
-+      is_ararat_(g_ararat_is_window &&
-+                 g_ararat_is_window(tab_interface->GetBrowserWindowInterface())) {
 +  if (is_ararat_) {
 +    tab_subscriptions_.push_back(tab_interface->RegisterDidInsert(
 +        base::BindRepeating([](TabDialogManager* manager, TabInterface* tab) {
@@ -92,7 +92,7 @@
    tab_subscriptions_.push_back(
        tab_interface_->RegisterWillDetach(base::BindRepeating(
            &TabDialogManager::TabWillDetach, base::Unretained(this))));
-@@ -360,6 +380,9 @@
+@@ -368,6 +388,9 @@ void TabDialogManager::ShowDialog(views::Widget* widget,
    // window) is painted as active. This prevents a background browser window
    // from becoming foreground on showing the dialog.
    views::Widget* const host_widget = GetHostWidget();
@@ -102,7 +102,7 @@
    if (host_widget && host_widget->ShouldPaintAsActive() &&
        !params_->should_show_inactive) {
      widget_->Show();
-@@ -440,6 +463,10 @@
+@@ -448,6 +471,10 @@ views::Widget* TabDialogManager::GetHostWidget() const {
    if (!browser_window_interface) {
      return nullptr;
    }
@@ -113,7 +113,7 @@
    auto* const browser_elements =
        BrowserElementsViews::From(browser_window_interface);
    return browser_elements ? browser_elements->GetPrimaryWindowWidget()
-@@ -552,6 +579,17 @@
+@@ -560,6 +587,17 @@ void TabDialogManager::PrimaryMainFrameWasResized(bool width_changed) {
    UpdateModalDialogBounds();
  }
  
@@ -131,17 +131,17 @@
  void TabDialogManager::TabDidEnterForeground(TabInterface* tab_interface) {
    if (widget_) {
      web_contents_modal_dialog_host_observer_ =
-@@ -563,8 +601,8 @@
+@@ -571,8 +609,8 @@ void TabDialogManager::TabDidEnterForeground(TabInterface* tab_interface) {
      if (parent_widget && parent_widget != widget_->parent()) {
        widget_->Reparent(parent_widget);
      }
-+    UpdateModalDialogBounds();
-     UpdateDialogVisibility();
--    UpdateModalDialogBounds();
+-    UpdateDialogVisibility();
+     UpdateModalDialogBounds();
++    UpdateDialogVisibility();
    }
  }
  
-@@ -583,6 +621,9 @@
+@@ -591,6 +629,9 @@ void TabDialogManager::TabWillDetach(TabInterface* tab_interface,
    if (widget_ && (reason == TabInterface::DetachReason::kDelete ||
                    params_->close_on_detach)) {
      CloseDialog();
@@ -151,7 +151,7 @@
    }
  }
  
-@@ -602,7 +643,11 @@
+@@ -610,7 +651,11 @@ bool TabDialogManager::GetDialogWidgetVisibility() {
    const bool is_minimized =
        browser_window_interface && browser_window_interface->GetWindow() &&
        browser_window_interface->GetWindow()->IsMinimized();
@@ -166,37 +166,38 @@
  
 --- a/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop.cc
 +++ b/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop.cc
-@@ -66,7 +66,14 @@
+@@ -66,8 +66,15 @@
  #include "ui/views/window/dialog_delegate.h"
  #include "url/origin.h"
  
 +extern bool (*g_ararat_is_window)(BrowserWindowInterface*);
 +
  namespace {
-+
+ 
 +bool IsAraratTab(tabs::TabInterface* tab) {
 +  return tab && g_ararat_is_window &&
 +         g_ararat_is_window(tab->GetBrowserWindowInterface());
 +}
- 
++
  // We could have a situation where the WebContents with an actor task opens a
  // popup which then triggers the dialog, so we need to check the opener.
-@@ -225,10 +232,12 @@
+ tabs::TabInterface* InitiatingTaskTab(tabs::TabInterface* source_tab) {
+@@ -224,10 +231,12 @@ void FedCmAccountSelectionView::ShowDialogWidget() {
    params->disable_input = true;
    params->should_show_callback = base::BindRepeating(
        &FedCmAccountSelectionView::ShouldShowDialog, base::Unretained(this));
+-  if (dialog_type_ == DialogType::BUBBLE) {
+-    params->disable_input = false;
 +  if (dialog_type_ == DialogType::BUBBLE || IsAraratTab(tab_)) {
-+    params->get_dialog_bounds = base::BindRepeating(
-+        &FedCmAccountSelectionView::GetDialogBounds, base::Unretained(this));
+     params->get_dialog_bounds = base::BindRepeating(
+         &FedCmAccountSelectionView::GetDialogBounds, base::Unretained(this));
 +  }
-   if (dialog_type_ == DialogType::BUBBLE) {
-     params->disable_input = false;
--    params->get_dialog_bounds = base::BindRepeating(
--        &FedCmAccountSelectionView::GetDialogBounds, base::Unretained(this));
++  if (dialog_type_ == DialogType::BUBBLE) {
++    params->disable_input = false;
      // Features may not be available under some unit tests. Check first.
-     if (auto* features = tab_->GetTabFeatures()) {
-       if (auto* inactive_event_controller =
-@@ -666,9 +675,10 @@
+     if (auto* inactive_event_controller =
+             tabs::InactiveWindowMouseEventController::From(tab_)) {
+@@ -661,9 +670,10 @@ bool FedCmAccountSelectionView::ShowNativeAppUi(
  }
  
  void FedCmAccountSelectionView::ShowUrl(LinkType link_type, const GURL& url) {
@@ -210,29 +211,29 @@
    TabStripModel* tab_strip_model = browser->GetTabStripModel();
  
    CHECK(tab_strip_model, base::NotFatalUntil::M162);
-@@ -1310,7 +1320,9 @@
+@@ -1309,7 +1319,9 @@ std::unique_ptr<views::Widget> FedCmAccountSelectionView::CreateDialogWidget() {
      gfx::NativeWindow top_level_native_window =
          web_contents()->GetTopLevelNativeWindow();
      views::Widget* top_level_widget =
 -        views::Widget::GetWidgetForNativeWindow(top_level_native_window);
 +        IsAraratTab(tab_)
-+            ? tab_->GetTabFeatures()->tab_dialog_manager()->GetHostWidget()
++            ? tabs::TabDialogManager::From(tab_)->GetHostWidget()
 +            : views::Widget::GetWidgetForNativeWindow(top_level_native_window);
      dialog_widget = base::WrapUnique(views::DialogDelegate::CreateDialogWidget(
          widget_delegate_.get()->AsDialogDelegate(),
          /*context=*/gfx::NativeWindow(),
-@@ -1369,6 +1381,10 @@
+@@ -1366,6 +1378,10 @@ FedCmAccountSelectionView::GetURLLoaderFactory() {
  }
  
  views::View* FedCmAccountSelectionView::GetAnchorView() {
 +  if (IsAraratTab(tab_)) {
-+    return tab_->GetTabFeatures()->tab_dialog_manager()
++    return tabs::TabDialogManager::From(tab_)
 +        ->GetHostWidget()->GetRootView();
 +  }
    return BrowserElementsViews::From(tab_->GetBrowserWindowInterface())
        ->RetrieveView(kActiveContentsWebViewRetrievalId);
  }
-@@ -1586,7 +1602,7 @@
+@@ -1583,7 +1599,7 @@ void FedCmAccountSelectionView::UpdateDialogVisibilityAndPosition() {
      return;
    }
  
@@ -241,14 +242,14 @@
  
    ShouldShowDialog(should_show_dialog);
  
-@@ -1624,7 +1640,11 @@
+@@ -1621,7 +1637,11 @@ gfx::Rect FedCmAccountSelectionView::GetDialogBounds() {
    if (auto* bubble = widget_delegate_.get()->AsBubbleDialogDelegate()) {
      return bubble->GetBubbleBounds();
    }
 -  NOTREACHED();
 +  gfx::Rect bounds = web_contents()->GetViewBounds();
 +  bounds.ToCenteredSize(GetDialogWidget()->GetRootView()->GetPreferredSize({}));
-+  bounds.AdjustToFit(tab_->GetTabFeatures()->tab_dialog_manager()
++  bounds.AdjustToFit(tabs::TabDialogManager::From(tab_)
 +                         ->GetHostWidget()->GetClientAreaBoundsInScreen());
 +  return bounds;
  }

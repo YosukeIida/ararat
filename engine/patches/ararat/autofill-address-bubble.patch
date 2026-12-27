@@ -127,18 +127,7 @@ Based on Ardia engine/patches/chromium-autofill-address-bubble-window.patch (GPL
    UpdatePageActionIcon();
 --- a/chrome/browser/ui/autofill/payments/save_card_bubble_controller_impl.cc
 +++ b/chrome/browser/ui/autofill/payments/save_card_bubble_controller_impl.cc
-@@ -883,7 +883,9 @@
-     return nullptr;
-   }
-   BrowserWindowInterface* browser = tab->GetBrowserWindowInterface();
--  CHECK(browser);
-+  if (!browser) {
-+    return nullptr;
-+  }
-   return AutofillBubbleHandler::Get(browser->GetUnownedUserDataHost());
- }
- 
-@@ -893,7 +895,9 @@
+@@ -863,7 +863,9 @@ void SaveCardBubbleControllerImpl::DoShowBubble() {
    }
  
    AutofillBubbleHandler* autofill_bubble_handler = GetAutofillBubbleHandler();

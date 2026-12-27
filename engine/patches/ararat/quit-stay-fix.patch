@@ -1,7 +1,8 @@
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index f0d4980..fc23a0f 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -471,6 +471,7 @@
+@@ -487,6 +487,7 @@ BASE_FEATURE(kDisallowActivationForSpeculativeAndPendingCommitRFH,
  // Maximum amount of time to wait for beforeunload/unload handlers to be
  // processed by the renderer process.
  constexpr base::TimeDelta kUnloadTimeout = base::Milliseconds(500);
@@ -9,15 +10,15 @@ diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/b
  
  constexpr base::TimeDelta kSubframeProcessShutdownDelay = base::Seconds(2);
  static_assert(kSubframeProcessShutdownDelay + kUnloadTimeout <
-@@ -4681,6 +4682,7 @@
+@@ -4788,6 +4789,7 @@ void RenderFrameHostImpl::RenderProcessGone(
      SiteInstanceGroup* site_instance_group,
      const ChildProcessTerminationInfo& info) {
    CHECK_EQ(site_instance_->group(), site_instance_group);
 +  expired_close_replies_ = 0;
  
-   if (IsInBackForwardCache()) {
-     EvictFromBackForwardCacheWithReason(
-@@ -7421,7 +7423,8 @@
+   // Observers and callbacks run by the calls below can synchronously delete
+   // `this` (e.g. https://crbug.com/590106540). Return early if that happens.
+@@ -7553,7 +7555,8 @@ bool RenderFrameHostImpl::BeforeUnloadTimedOut() const {
    return beforeunload_timeout_ &&
           (send_before_unload_start_time_ != base::TimeTicks()) &&
           (base::TimeTicks::Now() - send_before_unload_start_time_) >
@@ -27,7 +28,7 @@ diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/b
  }
  
  void RenderFrameHostImpl::OnUnloadACK() {
-@@ -7686,6 +7689,12 @@
+@@ -7818,6 +7821,12 @@ void RenderFrameHostImpl::RunBeforeUnloadConfirm(
    }
  
    // Don't show the dialog and indicate navigation should continue.
@@ -40,8 +41,8 @@ diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/b
    if (GetContentClient()->browser()->ShouldSkipBeforeUnloadDialog(this)) {
      std::move(ipc_response_callback).Run(/*success=*/true);
      return;
-@@ -7758,7 +7767,25 @@
-       },
+@@ -7906,7 +7915,25 @@ void RenderFrameHostImpl::RunBeforeUnloadConfirm(
+       weak_ptr_factory_.GetWeakPtr(), form_edit_scope, user_edit_scope,
        std::move(ipc_response_callback));
    auto dialog_closed_callback = base::BindOnce(
 -      &RenderFrameHostImpl::JavaScriptDialogClosed,
@@ -67,7 +68,7 @@ diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/b
        weak_ptr_factory_.GetWeakPtr(), std::move(ipc_callback_wrapper));
  
    delegate_->RunBeforeUnloadConfirm(this, is_reload,
-@@ -12552,6 +12579,7 @@
+@@ -12746,6 +12773,7 @@ void RenderFrameHostImpl::DispatchBeforeUnload(BeforeUnloadType type,
      is_waiting_for_beforeunload_completion_ = true;
      beforeunload_dialog_request_cancels_unload_ = false;
      unload_ack_is_for_navigation_ = for_navigation;
@@ -75,7 +76,7 @@ diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/b
      send_before_unload_start_time_ = base::TimeTicks::Now();
      if (delegate_->IsJavaScriptDialogShowing()) {
        // If there is a JavaScript dialog up, don't bother sending the renderer
-@@ -12564,7 +12592,9 @@
+@@ -12758,7 +12786,9 @@ void RenderFrameHostImpl::DispatchBeforeUnload(BeforeUnloadType type,
        // Start a timer that will be shared by all frames that need to run
        // beforeunload in the current frame's subtree.
        if (beforeunload_timeout_) {
@@ -86,7 +87,7 @@ diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/b
        }
  
        beforeunload_pending_replies_.clear();
-@@ -12811,6 +12841,13 @@
+@@ -13005,6 +13035,13 @@ bool RenderFrameHostImpl::ShouldRunBeforeUnloadAsynchronously(
  
  void RenderFrameHostImpl::SimulateBeforeUnloadCompleted(bool proceed) {
    CHECK(is_waiting_for_beforeunload_completion_);
@@ -100,7 +101,7 @@ diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/b
    base::TimeTicks approx_renderer_start_time = send_before_unload_start_time_;
  
    // Dispatch the ACK to prevent re-entrancy.
-@@ -18250,6 +18287,11 @@
+@@ -18647,6 +18684,11 @@ void RenderFrameHostImpl::SendBeforeUnload(
                return;
              }
  

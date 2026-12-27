@@ -1,6 +1,6 @@
 --- a/components/history/core/browser/history_backend.cc
 +++ b/components/history/core/browser/history_backend.cc
-@@ -1576,7 +1576,8 @@
+@@ -1550,7 +1550,8 @@ void HistoryBackend::AddPagesWithDetails(const URLRows& urls,
  
      URLRow existing_url;
      URLID url_id = db_->GetRowForURL(i->url(), &existing_url);
@@ -10,10 +10,11 @@
        // Add the page if it doesn't exist.
        url_id = db_->AddURL(*i);
        if (!url_id) {
-@@ -1604,6 +1605,16 @@
+@@ -1577,6 +1578,16 @@ void HistoryBackend::AddPagesWithDetails(const URLRows& urls,
+         DLOG(ERROR) << "AddPagesWithDetails: Adding visit failed: " << i->url();
          return;
        }
- 
++
 +      if (url_exists && visit_info.visit_time > existing_url.last_visit()) {
 +        existing_url.set_last_visit(visit_info.visit_time);
 +        if (db_->UpdateURLRow(url_id, existing_url)) {
@@ -23,10 +24,9 @@
 +                      << i->url();
 +        }
 +      }
-+
-       if (visit_info.visit_time < first_recorded_time_) {
-         first_recorded_time_ = visit_info.visit_time;
-       }
+     }
+   }
+ 
 --- a/components/history/core/browser/history_backend_unittest.cc
 +++ b/components/history/core/browser/history_backend_unittest.cc
 @@ -22,6 +22,7 @@
@@ -36,8 +36,8 @@
 +#include "base/functional/callback_helpers.h"
  #include "base/memory/raw_ptr.h"
  #include "base/memory/ref_counted.h"
- #include "base/run_loop.h"
-@@ -39,6 +40,7 @@
+ #include "base/numerics/safe_conversions.h"
+@@ -40,6 +41,7 @@
  #include "components/favicon/core/favicon_backend.h"
  #include "components/favicon/core/favicon_types.h"
  #include "components/favicon_base/favicon_usage_data.h"
@@ -45,7 +45,7 @@
  #include "components/history/core/browser/features.h"
  #include "components/history/core/browser/history_backend_client.h"
  #include "components/history/core/browser/history_constants.h"
-@@ -1522,6 +1524,10 @@
+@@ -1523,6 +1525,10 @@ TEST_F(HistoryBackendTest, FormSubmitRedirect) {
  
  TEST_F(HistoryBackendTest, AddPagesWithDetails) {
    ASSERT_TRUE(backend_.get());
@@ -56,7 +56,7 @@
  
    // Import one non-typed URL, and two recent and one expired typed URLs.
    URLRow row1(GURL("https://news.google.com/"));
-@@ -1579,6 +1585,21 @@
+@@ -1580,6 +1586,21 @@ TEST_F(HistoryBackendTest, AddPagesWithDetails) {
    EXPECT_EQ(stored_row3.id(), it_row3->id());
  }
  
@@ -78,7 +78,7 @@
  // This verifies that a notification is fired. In-depth testing of logic should
  // be done in HistoryTest.SetTitle.
  TEST_F(HistoryBackendTest, SetPageTitleFiresNotificationWithCorrectDetails) {
-@@ -2616,10 +2637,28 @@
+@@ -2698,10 +2719,28 @@ TEST_F(HistoryBackendTest, BoundedTextQueryMatchesFullSort) {
    backend_->AddPagesWithDetails({unrelated}, SOURCE_SAFARI_IMPORTED);
    check_results(false);
  

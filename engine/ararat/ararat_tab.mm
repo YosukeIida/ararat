@@ -1272,7 +1272,7 @@ static bool IsTouchIDLoginFixture(content::WebContents* contents,
   auto* tab = tabs::TabInterface::MaybeGetFromContents(contents_);
   auto* warning = tab ? AskBeforeHttpDialogController::From(tab) : nullptr;
   if (!warning || !warning->HasOpenDialog()) return @{};
-  auto* manager = tab->GetTabFeatures()->tab_dialog_manager();
+  auto* manager = tabs::TabDialogManager::From(tab);
   auto* host = manager->GetHostWidget();
   if (!host) return @{};
   for (views::Widget* widget : views::Widget::GetAllOwnedWidgets(host->GetNativeView())) {
