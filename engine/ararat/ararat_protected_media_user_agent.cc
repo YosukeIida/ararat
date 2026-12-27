@@ -198,9 +198,9 @@ void DropUserAgentOverrides(
     std::vector<sessions::SerializedNavigationEntry>& history,
     content::BrowserContext* context) {
   using Builder = sessions::ContentSerializedNavigationBuilder;
-  auto restore_context = content::NavigationEntryRestoreContext::Create();
   for (sessions::SerializedNavigationEntry& saved : history) {
     if (saved.is_overriding_user_agent()) {
+      auto restore_context = content::NavigationEntryRestoreContext::Create();
       auto entry =
           Builder::ToNavigationEntry(&saved, context, restore_context.get());
       entry->SetIsOverridingUserAgent(false);

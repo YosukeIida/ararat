@@ -26,6 +26,7 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/threading/thread_restrictions.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/headless/headless_mode_init.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_test_util.h"
@@ -59,6 +60,7 @@
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "third_party/widevine/cdm/widevine_cdm_common.h"
+#include "ui/gfx/switches.h"
 #include "url/gurl.h"
 
 namespace ararat {
@@ -190,6 +192,10 @@ class ProtectedMediaBrowserTestBase : public InProcessBrowserTest {
         base::StrCat({"MAP *:443 ", server_.host_port_pair().ToString(),
                       ",EXCLUDE 127.0.0.1"}));
     command_line->AppendSwitch(switches::kInProcessGPU);
+    command_line->AppendSwitch(::switches::kHeadless);
+    auto headless = headless::InitHeadlessMode();
+    CHECK(headless.has_value());
+    headless_ = std::move(headless.value());
     command_line->AppendSwitchASCII("autoplay-policy",
                                     "no-user-gesture-required");
   }
@@ -327,6 +333,7 @@ class ProtectedMediaBrowserTestBase : public InProcessBrowserTest {
   }
 
   base::test::ScopedFeatureList features_;
+  std::unique_ptr<headless::HeadlessModeHandle> headless_;
   net::EmbeddedTestServer server_{net::EmbeddedTestServer::TYPE_HTTPS};
   base::Lock lock_;
   std::vector<Request> requests_ GUARDED_BY(lock_);
@@ -867,6 +874,38 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest,
   ASSERT_EQ(To(kPlayer).size(), 2u);
   EXPECT_NE(To(kPlayer)[1].user_agent, kSafariUserAgent);
   EXPECT_NE(To(kPlayer)[1].brands, "");
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest,
+                       ForgettingKeepsWhatHistoryEntriesShare) {
+  Open(kPlayer);
+  const int first = tab()->GetController().GetLastCommittedEntryIndex();
+  ASSERT_TRUE(content::ExecJs(tab(), R"((async () => {
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    for (const path of ['one', 'two', 'three']) {
+      frame.src = 'https://open.spotify.com/' + path;
+      await next(frame, 'load');
+      await new Promise(done => setTimeout(done));
+    }
+  })())"));
+  const int last = tab()->GetController().GetEntryCount() - 1;
+  ASSERT_EQ(last, first + 2);
+  std::vector<sessions::SerializedNavigationEntry> history;
+  for (int i = first; i <= last; ++i) {
+    history.push_back(
+        sessions::ContentSerializedNavigationBuilder::FromNavigationEntry(
+            i - first, tab()->GetController().GetEntryAtIndex(i)));
+    ASSERT_TRUE(history.back().is_overriding_user_agent());
+  }
+  const std::vector<sessions::SerializedNavigationEntry> before = history;
+  DropUserAgentOverrides(history, tab()->GetBrowserContext());
+  for (size_t i = 0; i < history.size(); ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_FALSE(history[i].is_overriding_user_agent());
+    EXPECT_EQ(history[i].virtual_url(), before[i].virtual_url());
+    EXPECT_EQ(history[i].encoded_page_state(), before[i].encoded_page_state());
+  }
 }
 
 class GoesOnAtCommit : public content::WebContentsObserver {
