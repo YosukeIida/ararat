@@ -25,6 +25,40 @@ use ararat_core::{
 use sync_world::*;
 
 #[test]
+fn private_tabs_survive_a_restart_and_shared_edits_still_arrive_on_both_macs() {
+    let (mut world, shared) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    rusqlite::Connection::open(&mac.path).unwrap()
+        .execute("INSERT INTO sync_local_key VALUES ('space', 'private')", []).unwrap();
+    mac.edit(|w| w.create_space("w", "Private", "private").unwrap());
+    let private = mac.open_tab("https://private.test/");
+    mac.edit(|w| w.move_item(&shared, "private:today", 0, false).unwrap());
+    world.reopen(0);
+    let mac = &mut world.macs[0];
+    mac.edit(|w| w.rename_tab(&shared, "Personal").unwrap());
+    mac.edit(|w| w.move_item(&private, "home:today", 0, false).unwrap());
+    mac.edit(|w| w.rename_space("home", "Changed").unwrap());
+    world.settle().unwrap();
+    let other = &world.macs[1].workspace;
+    assert_eq!(other.spaces.len(), 1);
+    assert_eq!(other.spaces[0].title, "Changed");
+    assert_eq!(other.items[&shared].membership.parent.as_deref(), Some("home:today"));
+    assert_eq!(other.items[&shared].title, None);
+    assert!(!other.items.contains_key(&private));
+    assert!(!world.macs[1].shared().contains_key(&Key::v1("last_selected", &private)));
+    let incoming = world.macs[1].open_tab("https://incoming.test/");
+    world.settle().unwrap();
+    let local = &world.macs[0].workspace;
+    assert!(local.items.contains_key(&incoming));
+    assert_eq!(local.items[&shared].membership.parent.as_deref(), Some("private:today"));
+    assert_eq!(local.items[&shared].title.as_deref(), Some("Personal"));
+    assert_eq!(local.items[&private].membership.parent.as_deref(), Some("home:today"));
+    for mac in &world.macs {
+        assert_eq!(mac.store().replica_pending().unwrap().edits, 0);
+    }
+}
+
+#[test]
 fn a_tab_moved_into_a_space_deleted_on_the_other_mac_still_arrives() {
     let mut world = World::with_shared_spaces(&["trip"]);
     world.macs[0].edit(|workspace| workspace.delete_space("trip").unwrap());

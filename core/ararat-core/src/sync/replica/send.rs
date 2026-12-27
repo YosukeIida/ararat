@@ -1704,6 +1704,9 @@ fn deleting_folder_places_its_new_shared_child_in_today() -> Result<()> {
 }
 
 #[cfg(test)]
+mod keep_local_test;
+
+#[cfg(test)]
 struct OfflineSend;
 
 #[cfg(test)]

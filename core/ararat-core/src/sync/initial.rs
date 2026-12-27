@@ -1916,7 +1916,8 @@ fn merge_value(
     Ok(remote)
 }
 
-fn dependents(records: &Projection, roots: &BTreeSet<Key>) -> Result<BTreeSet<Key>> {
+pub(super) fn dependents(records: &Projection, roots: &BTreeSet<Key>) -> Result<BTreeSet<Key>> {
+    if roots.is_empty() { return Ok(BTreeSet::new()); }
     let mut excluded = roots.clone();
     let spaces = spaces(records)?;
     let items = items(records)?;
@@ -1952,32 +1953,31 @@ fn dependents(records: &Projection, roots: &BTreeSet<Key>) -> Result<BTreeSet<Ke
                 excluded.insert(parent);
             }
         }
-        for (key, raw) in records {
-            let target = match records::parse(key, raw)? {
-                Some(Body::RoutingRule(rule)) => Some(rule.destination),
-                Some(Body::RoutingDefault(target)) => Some(target),
-                Some(Body::Settings(settings)) => match settings.little_window_open_in {
-                    LittleWindowOpenIn::Space(id) => Some(Target::Space { id }),
-                    LittleWindowOpenIn::MostRecent => None,
-                },
-                _ => None,
-            };
-            let excludes_target = match target {
-                Some(Target::Space { id }) => excluded.contains(&Key::v1("space", &id)),
-                Some(Target::LittleWindow { profile }) => {
-                    excluded.contains(&Key::v1("profile_name", &profile))
-                }
-                _ => false,
-            };
-            if excludes_target
-                || key.kind == "last_selected" && excluded.contains(&Key::v1("item", &key.id))
-            {
-                excluded.insert(key.clone());
-            }
-        }
         if excluded.len() == count {
             break;
         }
+    }
+    for (key, raw) in records {
+        let private_profile = |id: &str| excluded.contains(&Key::v1("profile_name", id));
+        let private_space = |id: &str| excluded.contains(&Key::v1("space", id));
+        let private_target = |target: Target| match target {
+            Target::Space { id } => private_space(&id),
+            Target::LittleWindow { profile } => private_profile(&profile),
+            Target::MostRecent => false,
+        };
+        let local = match key.kind.as_str() {
+            "last_selected" => excluded.contains(&Key::v1("item", &key.id)),
+            "archive_after" => private_profile(&key.id),
+            "routing_rule" | "routing_default" | "settings" => match records::parse(key, raw)? {
+                Some(Body::RoutingRule(rule)) => private_profile(&rule.profile) || private_target(rule.destination),
+                Some(Body::RoutingDefault(target)) => private_target(target),
+                Some(Body::Settings(settings)) => matches!(settings.little_window_open_in,
+                    LittleWindowOpenIn::Space(id) if private_space(&id)),
+                _ => false,
+            },
+            _ => false,
+        };
+        if local { excluded.insert(key.clone()); }
     }
     Ok(excluded)
 }

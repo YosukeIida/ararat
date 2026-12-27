@@ -1719,7 +1719,7 @@ fn only_the_previous_group_can_match_an_archived_tab_from_the_backup() -> Result
     Ok(())
 }
 
-struct Clocked;
+pub(super) struct Clocked;
 impl Transport for Clocked {
     fn execute(&self, _: Request) -> Result<Response> {
         Ok(Response { status: 200, body: encode(&array([uint(NOW), bytes([43; 16])])) })

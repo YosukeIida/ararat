@@ -1454,6 +1454,16 @@ fn changes(
     excluded: &BTreeSet<Key>,
     activity: Option<(super::clock::Reading, &[crate::model::Op])>,
 ) -> Result<Option<Intent>> {
+    projected_changes(before, after, &records::project(after)?, excluded, activity)
+}
+
+fn projected_changes(
+    before: &Workspace,
+    after: &Workspace,
+    new: &records::Projection,
+    excluded: &BTreeSet<Key>,
+    activity: Option<(super::clock::Reading, &[crate::model::Op])>,
+) -> Result<Option<Intent>> {
     let (reading, unsampled) = activity.unzip();
     let unsampled = unsampled.unwrap_or_default();
     let visits: BTreeSet<_> = unsampled.iter().filter_map(|op| match op {
@@ -1461,7 +1471,6 @@ fn changes(
         _ => None,
     }).collect();
     let old = records::project(before)?;
-    let new = records::project(after)?;
     let mut archived = BTreeSet::new();
     let keys: BTreeSet<_> = old.keys().chain(new.keys()).collect();
     let mut ops = vec![];
@@ -1574,7 +1583,13 @@ pub(super) fn capture(
     imported: Option<u64>,
 ) -> Result<()> {
     let unsampled = activity.as_ref().is_some_and(|(_, ops)| !ops.is_empty());
-    if let Some(mut intent) = changes(before, after, &super::store::local_keys(db)?, activity.clone())? {
+    let new = records::project(after)?;
+    let roots = super::store::local_keys(db)?;
+    let excluded = super::initial::dependents(&new, &roots)?;
+    for key in excluded.difference(&roots) {
+        db.execute("INSERT INTO sync_local_key VALUES (?1, ?2)", params![key.kind, key.id])?;
+    }
+    if let Some(mut intent) = projected_changes(before, after, &new, &excluded, activity.clone())? {
         if intent.ops.iter().any(|op| op.key.kind == "item"
             && (before.is_archived(&op.key.id) || after.is_archived(&op.key.id)))
         {
