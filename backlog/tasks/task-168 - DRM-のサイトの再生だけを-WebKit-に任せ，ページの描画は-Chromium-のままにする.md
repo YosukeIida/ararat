@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-27T14:36:46Z'
+updated_date: '2026-12-27T17:04:22Z'
 labels: []
 dependencies: []
 priority: medium
@@ -64,4 +64,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-27: 7347d027 の再確認（Astra xhigh）で，段階 3 の前に直す 7 件と，段階 4 の消去の 3 件（reports/protected-media-review-2-final.txt）．方式は維持できる．Fable 5.2（protected-media-design-3）がその箇所だけを直している
 
 2026-12-27: 再確認の 10 件を直した設計を develop に入れた（docs/protected-media.ja.md，b1dacba9）．段階 1 は Chromium 159 の後に始められる．プロキシのプロファイルは最初は再生しない．段階 4 の前に，消し方（3.7 節）のレビューが要る．owner の返事待ち: 段階 1〜2 を作り，Spotify で試す前に止まる形でよいか
+
+2026-12-28: owner の指示: 段階 1〜2 まで実装し，Spotify で試す前（段階 3）に聞く．段階 0〜1 を Claude（protected-media-1）に出した．build は chromium-build-159 の APFS の複製（chromium-build-drm）で行う．機能は既定で無効．次: 別の系統のレビュー → 段階 2
 <!-- SECTION:NOTES:END -->
