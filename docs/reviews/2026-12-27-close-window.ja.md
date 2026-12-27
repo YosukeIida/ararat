@@ -21,6 +21,15 @@ File メニューの Close Window のアクションは赤いボタンと同じ 
 | `chrome.windows.remove` | `extensions/api/tabs/windows_api.cc` の `WindowsRemoveFunction::Run` が指定した Chromium の窓に直接 `Close()` を呼ぶ．その `Browser` の全タブが対象になる． |
 | プロファイル削除 | `ararat_profile_deletion.mm` でダウンロードと beforeunload を確認し，`AraratReleaseProfileHosts` の後に対象の各 `Browser` に直接 `Close()` を呼ぶ． |
 
+## 遅れて届く終了確認（TASK-196）
+
+通常窓では全プロファイルのダウンロード警告を先に処理する．⌘Q では macOS の `shouldQuitWithInProgressDownloads` の後，`BrowserCloseManager` が各窓の `Browser` を作成順に確認する．どちらも `UnloadController` からタブごとに `DispatchBeforeUnload(false)` を呼ぶ．
+
+1. 修正前はレンダラーが 500 ms 以内に応答しないと，`RenderFrameHostImpl::BeforeUnloadTimeout` が `SimulateBeforeUnloadCompleted(true)` で続行をキューに入れた．
+2. その直後に確認が届くと，`RunBeforeUnloadConfirm` がタイマーを停止してもキューの続行は残る．続行を処理した後でも，レンダラー自身が始めたページ遷移と同様に，待機中のフレームがないまま確認を表示できた．別のタブや窓の確認中に，前のタブの Stay が届いても終了を取り消せない．負荷試験 43/c2 がこの順序だったかは未確認である．
+3. 修正後は `TAB_CLOSE` の初回応答を最大 2 秒待つ．時間切れまたは Stay でブラウザが結果を確定した時点で，各フレームの未着の応答数を記録する．その応答に先行する確認は表示せず，応答も次の操作に渡さない．待ち時間の延長だけでは期限後の競合が残る．
+4. Stay は通常窓の `CloseConfirmed(false)` または終了時の `CancelBrowserClose` に届き，それぞれ窓内の全プロファイルまたは全窓の確認状態をリセットする．`quit-cancel` は初回の確認を 750 ms 遅らせ，Stay 後に同じタブが残り，入力値を保持したページで再び確認が出ることを検査する．
+
 ## 残る一括終了経路
 
 上表の拡張機能とプロファイル削除も使うため，`AraratBrowserWindow::Close` 自体は変更していない．以下は Chromium のソースで確認した経路で，Ararat の通常の画面からの到達性と Archive への影響は未検証である．

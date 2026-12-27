@@ -1,7 +1,46 @@
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -7757,7 +7757,25 @@ void RenderFrameHostImpl::RunBeforeUnloadConfirm(
+@@ -471,6 +471,7 @@
+ // Maximum amount of time to wait for beforeunload/unload handlers to be
+ // processed by the renderer process.
+ constexpr base::TimeDelta kUnloadTimeout = base::Milliseconds(500);
++constexpr base::TimeDelta kCloseBeforeUnloadTimeout = base::Seconds(2);
+ 
+ constexpr base::TimeDelta kSubframeProcessShutdownDelay = base::Seconds(2);
+ static_assert(kSubframeProcessShutdownDelay + kUnloadTimeout <
+@@ -4681,6 +4682,7 @@
+     SiteInstanceGroup* site_instance_group,
+     const ChildProcessTerminationInfo& info) {
+   CHECK_EQ(site_instance_->group(), site_instance_group);
++  expired_close_replies_ = 0;
+ 
+   if (IsInBackForwardCache()) {
+     EvictFromBackForwardCacheWithReason(
+@@ -7421,7 +7423,8 @@
+   return beforeunload_timeout_ &&
+          (send_before_unload_start_time_ != base::TimeTicks()) &&
+          (base::TimeTicks::Now() - send_before_unload_start_time_) >
+-             beforeunload_timeout_delay_;
++             (beforeunload_for_close_ ? kCloseBeforeUnloadTimeout
++                                      : beforeunload_timeout_delay_);
+ }
+ 
+ void RenderFrameHostImpl::OnUnloadACK() {
+@@ -7686,6 +7689,12 @@
+   }
+ 
+   // Don't show the dialog and indicate navigation should continue.
++  for (auto* frame = this; frame; frame = frame->GetParent()) {
++    if (frame->expired_close_replies_ && frame->GetProcess() == GetProcess()) {
++      std::move(ipc_response_callback).Run(true);
++      return;
++    }
++  }
+   if (GetContentClient()->browser()->ShouldSkipBeforeUnloadDialog(this)) {
+     std::move(ipc_response_callback).Run(/*success=*/true);
+     return;
+@@ -7758,7 +7767,25 @@
        },
        std::move(ipc_response_callback));
    auto dialog_closed_callback = base::BindOnce(
@@ -28,3 +67,60 @@ diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/b
        weak_ptr_factory_.GetWeakPtr(), std::move(ipc_callback_wrapper));
  
    delegate_->RunBeforeUnloadConfirm(this, is_reload,
+@@ -12552,6 +12579,7 @@
+     is_waiting_for_beforeunload_completion_ = true;
+     beforeunload_dialog_request_cancels_unload_ = false;
+     unload_ack_is_for_navigation_ = for_navigation;
++    beforeunload_for_close_ = type == BeforeUnloadType::TAB_CLOSE;
+     send_before_unload_start_time_ = base::TimeTicks::Now();
+     if (delegate_->IsJavaScriptDialogShowing()) {
+       // If there is a JavaScript dialog up, don't bother sending the renderer
+@@ -12564,7 +12592,9 @@
+       // Start a timer that will be shared by all frames that need to run
+       // beforeunload in the current frame's subtree.
+       if (beforeunload_timeout_) {
+-        beforeunload_timeout_->Start(beforeunload_timeout_delay_);
++        beforeunload_timeout_->Start(beforeunload_for_close_
++                                         ? kCloseBeforeUnloadTimeout
++                                         : beforeunload_timeout_delay_);
+       }
+ 
+       beforeunload_pending_replies_.clear();
+@@ -12811,6 +12841,13 @@
+ 
+ void RenderFrameHostImpl::SimulateBeforeUnloadCompleted(bool proceed) {
+   CHECK(is_waiting_for_beforeunload_completion_);
++  if (beforeunload_for_close_) {
++    for (const auto& id : beforeunload_pending_replies_) {
++      if (auto* frame = FromID(id); frame && frame->IsRenderFrameLive()) {
++        ++frame->expired_close_replies_;
++      }
++    }
++  }
+   base::TimeTicks approx_renderer_start_time = send_before_unload_start_time_;
+ 
+   // Dispatch the ACK to prevent re-entrancy.
+@@ -18250,6 +18287,11 @@
+               return;
+             }
+ 
++            if (impl->expired_close_replies_) {
++              --impl->expired_close_replies_;
++              return;
++            }
++
+             TRACE_EVENT("navigation",
+                         "RenderFrameHostImpl::SendBeforeUnload."
+                         "before_unload_ack");
+diff --git a/content/browser/renderer_host/render_frame_host_impl.h b/content/browser/renderer_host/render_frame_host_impl.h
+--- a/content/browser/renderer_host/render_frame_host_impl.h
++++ b/content/browser/renderer_host/render_frame_host_impl.h
+@@ -4661,6 +4661,8 @@
+   // is for closing the entire tab ( = false), or only this RenderFrameHost in
+   // the case of a navigation ( = true).
+   bool unload_ack_is_for_navigation_ = false;
++  bool beforeunload_for_close_ = false;
++  unsigned expired_close_replies_ = 0;
+ 
+   // The timeout monitor that runs from when the beforeunload is started in
+   // DispatchBeforeUnload() until either the render process invokes the
