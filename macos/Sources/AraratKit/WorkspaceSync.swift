@@ -728,7 +728,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     private var activity: SyncActivity?
     private var backup: String?
     private var creator = false
-    private var genesis: (action: SyncGenesisAction, operatorKey: Data)?
+    private var genesis: (action: SyncGenesisAction, deployment: SyncDeployment)?
     private var group: SyncGroupAction?
     private var pendingPreview: WorkspaceSyncEvent?
     private enum JoinStep {
@@ -1919,19 +1919,20 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func prepareCreate(deployment: SyncDeployment, choices: String) throws -> SyncProvision {
         try requireNewGroup()
+        creator = true
+        if let genesis, genesis.deployment == deployment { return genesis.action.provisionApproval() }
         let path = try nextBackup()
         let action = try store.prepareReplicaGenesis(origin: deployment.origin, generation: deployment.generation,
                                                   backup: path, choices: choices)
         backup = path
-        creator = true
-        genesis = (action, deployment.operator)
+        genesis = (action, deployment)
         return action.provisionApproval()
     }
 
     public func importProof(_ proof: String, choices: String) throws -> SyncInitialPreview {
         try requireNewGroup()
         guard let genesis else { throw invalid("Create a new request first.") }
-        let group = try genesis.action.confirmReplicaProvision(operatorKey: genesis.operatorKey,
+        let group = try genesis.action.confirmReplicaProvision(operatorKey: genesis.deployment.operator,
             proof: decodeSyncProof(proof: proof), platform: platform)
         return try preparePreview(group, choices: choices)
     }
@@ -2616,7 +2617,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         let invitation = try parseSyncPairingLink(link: link)
         let deployment = invitation.deployment
         let rendezvous = invitation.rendezvous
-        if retired, slot.activated, try syncCredentialDeployment(bytes: savedGroup.credentials) != deployment {
+        if retired, slot.activated, try syncCredentialDeployment(bytes: savedGroup.credentials).operator != deployment.operator {
             throw invalid("Use a link from another Mac on your sync server.")
         }
         guard code.utf8.count == 8, code.utf8.allSatisfy({ (48...57).contains($0) }) else {

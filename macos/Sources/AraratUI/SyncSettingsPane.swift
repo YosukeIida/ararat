@@ -282,7 +282,10 @@ final class SyncSettingsModel: ObservableObject {
     }
 
     func operationMessage(_ message: String) -> String {
-        SyncSettingsPane.statusMessage(message, pairing: status.resumingPairing || pairing,
+        if rootMode == .create && message == "Relay returned HTTP 409" {
+            return "This sync server already has a group. Pair with a Mac in that group, or ask the operator to set up a new generation."
+        }
+        return SyncSettingsPane.statusMessage(message, pairing: status.resumingPairing || pairing,
             groupChange: status.active || status.changingGroup || rootMode == .recovery || rootMode == .newPhrase || status.recoverySelection != nil, rotating: status.rotating)
     }
 
@@ -652,6 +655,7 @@ struct SyncSettingsPane: View {
     @State private var generation = ""
     @State private var operatorKey = ""
     @State private var pairingLink = ""
+    @State private var copied = ""
     @State private var pairingCode = ""
     @State private var confirmation: SyncResetReview?
     @State private var modal: Confirmation?
@@ -912,10 +916,15 @@ struct SyncSettingsPane: View {
         TextField("Paste pairing link", text: $pairingLink)
             .onChange(of: pairingLink) { pairingCode = "" }
         if let invitation {
-            Text("Check the server against your other Mac before pairing.")
+            if invitation.deployment != setupServer {
+                Text("This link uses a different sync server. Continue only if your own other Mac shows the same address and key. Pairing shares this Mac’s tabs with the Mac that sent the link.")
+                    .foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Check that your other Mac shows this server.")
+            }
             serverLine(invitation.deployment)
         } else if !link.isEmpty {
-            Text("Update Ararat on both Macs and paste a new pairing link.")
+            Text("Ararat can’t read this link. Copy the whole link again. If that doesn’t help, update Ararat on both Macs.")
         }
         SecureField("8-digit code", text: $pairingCode)
         Button("Start pairing") {
@@ -937,6 +946,8 @@ struct SyncSettingsPane: View {
         NSPasteboard.general.clearContents()
         if !NSPasteboard.general.setString(value, forType: .string) {
             model.error = "Couldn’t copy. Select the text and copy it again."
+        } else {
+            copied = value
         }
     }
 
@@ -954,9 +965,10 @@ struct SyncSettingsPane: View {
                 ScrollView(.horizontal) {
                     Text(verbatim: provision.command).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                 }
-                Button("Copy") { copy(provision.command) }
+                Button(copied == provision.command ? "Copied" : "Copy") { copy(provision.command) }
             }
             Text("Check number: \(provision.number)").monospacedDigit()
+            Text("If Terminal can’t find sync-operator, install it with the steps in docs/sync-operator.md in the Ararat repository.").font(.caption).foregroundStyle(.secondary)
             Text("Paste the proof from sync-operator.")
             Button("Paste") {
                 guard let proof = NSPasteboard.general.string(forType: .string), proof.utf8.count <= 5464 else {
@@ -1039,8 +1051,12 @@ struct SyncSettingsPane: View {
                         .accessibilityLabel("Pairing link QR code")
                 }
                 Text(verbatim: invite.link).textSelection(.enabled)
-                Button("Copy Link") { copy(invite.link) }
+                Button(copied == invite.link ? "Copied" : "Copy Link") { copy(invite.link) }
                 Text(invite.code).font(.system(.title3, design: .monospaced))
+                if let server = try? parseSyncPairingLink(link: invite.link).deployment {
+                    Text("Check that your other Mac shows this server.")
+                    serverLine(server)
+                }
                 Text("Expires at \(invite.expires.formatted(date: .omitted, time: .shortened)).")
                 Text("If the link isn’t recognized, update Ararat on both Macs and create a new invitation.")
             }
@@ -1119,10 +1135,9 @@ struct SyncSettingsPane: View {
 
     private func serverLine(_ server: SyncDeployment) -> some View {
         let label = server == Self.defaultServer ? "Ararat sync server"
-            : "\(server.origin) · \(WorkspaceSync.base64url(server.operator))"
-        return ScrollView(.horizontal) {
-            Text(verbatim: label).font(.caption.monospaced()).textSelection(.enabled)
-        }
+            : "\(server.origin)\n\(WorkspaceSync.base64url(server.operator))"
+        return Text(verbatim: label).font(.caption.monospaced()).textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
 

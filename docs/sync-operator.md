@@ -33,14 +33,14 @@ The default server is private. Its operator must approve each new group. Only ru
 
 1. On the first Mac, choose **Settings › Sync › Create a sync group**. For a different deployment, choose **Use another sync server…** first. Resolve any oversized items and keep the request open.
 2. Click **Copy**. On the operator’s Mac, run the copied line in a terminal. For the default server the command is `sync-operator approve REQUEST`. For another server it is `sync-operator approve REQUEST ORIGIN GENERATION`. Check those arguments against the deployment record. The tool rejects requests for a different origin or generation.
-3. Check the group ID and genesis digest. Compare the eight-digit number with the one in Ararat on the first Mac. Type `y` and press Return only if they match. Any other reply cancels. Piped input cannot approve a request.
+3. Compare the eight-digit number with the one in Ararat on the first Mac. Type `y` and press Return only if they match. Any other reply cancels. Piped input cannot approve a request.
 4. The tool prints the proof on one line and calls `pbcopy` on macOS. If the operator used a different Mac, copy that output line to the first Mac. Click **Paste** in the same request and review the first sync. A new request needs a new proof. Save the 24 words in order when prompted.
 
 The request encodes the action, origin, generation, group ID and SHA-256 digest of the genesis entry. To verify the entry itself, compare the digest with an independent record. The proof adds the operator’s signature. Both use unpadded base64url over CBOR and contain no private keys or recovery words.
 
 ### Pair another Mac
 
-Click **Pair a Mac** and **Copy Link**. On the second Mac, select **Pair with another Mac** and paste the link. The QR code contains the same link. Check the server against the first Mac, enter the separate eight-digit code and click **Start pairing**. Compare device IDs, approve on both Macs and review the merge. If the link is outdated, update both Macs and create a new invitation.
+Click **Pair a Mac** and **Copy Link**. On the second Mac, select **Pair with another Mac** and paste the link. The QR code contains the same link. Check that both Macs show the same server, enter the separate eight-digit code and click **Start pairing**. Compare device IDs, approve on both Macs and review the merge. If the link is outdated, update both Macs and create a new invitation.
 
 Paste into the intended app. Ararat does not register a URL handler for invitations. [Apple documents](https://developer.apple.com/documentation/xcode/defining-a-custom-url-scheme-for-your-app) that a shared scheme could open either Stable or Preview and that other apps can trigger a launch. Pasting alone makes no connection.
 

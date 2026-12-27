@@ -2810,6 +2810,40 @@ func rejoiningKeepsTheSavedServerWhenALinkNamesAnother() async throws {
     #expect(!slot.contains(.pairing) && !slot.contains(.rejoin))
 }
 
+@Test @MainActor
+func removedMacCanPairWithTheSameOperatorsNewGeneration() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.retired = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick(force: true)
+    try await waitUntil { model.status.canRejoin }
+    var deployment = try #require(model.status.deployment)
+    deployment.generation = Data(repeating: 9, count: 16)
+    let link = try syncPairingLink(deployment: deployment, rendezvous: Data(count: 16))
+    var requested = false
+    platform.onRequest = { requested = true }
+    #expect(throws: (any Error).self) { try sync.joinPair(link: link, code: "12345678") }
+    #expect(requested)
+}
+
+@Test @MainActor
+func returningToGroupCreationKeepsTheRequestWaitingForItsProof() throws {
+    let path = try statusDatabasePath()
+    let platform = MemorySlot(path)
+    let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: StatusSlot([:]), installed: {})
+    var deployment = defaultSyncDeployment()
+    let first = try sync.prepareCreate(deployment: deployment, choices: "{}")
+    let again = try sync.prepareCreate(deployment: deployment, choices: "{}")
+    #expect(again.command == first.command && again.number == first.number)
+    deployment.generation = Data(repeating: 9, count: 16)
+    let other = try sync.prepareCreate(deployment: deployment, choices: "{}")
+    #expect(other.command != first.command)
+}
+
 @Test(arguments: [true, false]) @MainActor
 func pairingAgainNamesTheEarlierEntryInDevices(listed: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
