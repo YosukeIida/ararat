@@ -743,6 +743,7 @@ struct SettingsDetail: View {
                     .background(SettingsMarker(id: SettingsModel.headerIconMarker))
             }
             Text(model.page == .about ? "Ararat" : model.title)
+                .lineLimit(1)
                 .font(model.page == .about ? .system(size: 26, weight: .bold) : .title.bold()).background(SettingsMarker(id: SettingsModel.headerTitleMarker))
             Text(model.subtitle).foregroundStyle(.secondary).background(SettingsMarker(id: SettingsModel.headerSubtitleMarker))
         }.frame(maxWidth: .infinity).padding(.top, 18).padding(.bottom, model.page == .about ? 8 : 18)
