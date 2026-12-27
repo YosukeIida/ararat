@@ -3391,6 +3391,7 @@ fn first_join_keeps_the_tree_when_one_split_pane_is_archived() -> Result<()> {
 }
 
 mod kept_profile;
+mod rejoin_splits;
 
 #[test]
 fn rejoin_restored_split_after_one_pane_moved_and_space_disappeared() -> Result<()> {
