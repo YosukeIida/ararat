@@ -1,10 +1,10 @@
 ---
 id: TASK-267
 title: 右クリックの Copy Image で Ararat が落ちる（Copy Link などの通知も同じ経路）
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T02:49:03Z'
-updated_date: '2026-12-27T06:30:31Z'
+updated_date: '2026-12-27T07:56:40Z'
 labels: []
 dependencies: []
 priority: high
@@ -21,9 +21,9 @@ ordinal: 273000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Copy Image を選んでも落ちず，画像を別のアプリに貼り付けられる
-- [ ] #2 Copy Link，Copy Video Frame，Copy Link to Highlight でも落ちず，続けて 2 回選んでも動く
-- [ ] #3 通常の窓，プライベートの窓，Little Window，Peek で上の操作を試す検査がある
+- [x] #1 Copy Image を選んでも落ちず，画像を別のアプリに貼り付けられる
+- [x] #2 Copy Link，Copy Video Frame，Copy Link to Highlight でも落ちず，続けて 2 回選んでも動く
+- [x] #3 通常の窓，プライベートの窓，Little Window，Peek で上の操作を試す検査がある
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -38,4 +38,6 @@ design の調査: 落ちた場所は RenderViewContextMenu::ExecCopyImageAt（re
 2026-12-27: preview.6 の候補で再現した（data/crash-repro/result.md）．通常，プライベート，Peek で 4 つのコピーが全部落ちる．Little Window では落ちない．直しは 6db167fa
 
 2026-12-27: VM で 4 種 × 4 窓 × 2 回とも落ちず，貼り付けできた（data/gate035-hand/result.md の 2）．最終候補（pstack/easy-sync-review/work）に入っている．Swift 1,629 件合格．中継の全件と VM の確認中で，合格したら 0.0.11-preview.7 と 0.0.11 に入る
+
+2026-12-27: 自動の検査 copy-menu（33 件，C1/C2）と全 VM に合格し，develop に統合した
 <!-- SECTION:NOTES:END -->

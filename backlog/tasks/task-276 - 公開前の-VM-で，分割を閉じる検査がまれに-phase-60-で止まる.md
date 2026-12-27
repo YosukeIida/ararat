@@ -1,0 +1,22 @@
+---
+id: TASK-276
+title: 公開前の VM で，分割を閉じる検査がまれに phase 60 で止まる
+status: To Do
+assignee: []
+created_date: '2026-12-27T08:00:13Z'
+labels: []
+dependencies: []
+priority: low
+ordinal: 282000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+12 月 20 日以降の 98 回のうち 2 回（data/gate025-vm-27-all の c2-close-selection-resolved，data/gate036-vm-27-all の c2-close-selection-registered）．どちらも窓がキーでなく，手前が Finder で，選択が空．計算機の負荷が高い時に見えた．続けて 12 回流すと合格した．アプリと検査のどちらの問題かは未確認
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 原因が分かり，アプリの問題なら直っている
+<!-- AC:END -->

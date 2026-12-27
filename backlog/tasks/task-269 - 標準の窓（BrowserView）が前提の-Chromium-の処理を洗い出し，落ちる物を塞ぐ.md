@@ -4,7 +4,7 @@ title: 標準の窓（BrowserView）が前提の Chromium の処理を洗い出�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T02:53:38Z'
-updated_date: '2026-12-27T06:30:31Z'
+updated_date: '2026-12-27T06:47:58Z'
 labels: []
 dependencies: []
 priority: medium
@@ -35,4 +35,6 @@ design の調査（読んだだけで，再現は未確認）: storage_pressure_
 2026-12-27: #1 は VM で試したが未確定（残り約 1.6% で保存は失敗し，落ちなかった．通知の経路に着いた証拠が無い）．copy-toast の調査で見つけた，一覧に無い候補は reports/copy-toast-final.txt の表
 
 2026-12-27: Codex（browserview-gaps）に出した．0.0.12 向け
+
+2026-12-27: 直しが届いた（pstack/browserview-gaps/work，89cb0369．docs/reviews/2026-12-27-browserview-gaps.ja.md に，着く物と着かない物の表）．親が差分を読んだ．エンジンの作り直しと VM の確認が残る．0.0.12 向け
 <!-- SECTION:NOTES:END -->

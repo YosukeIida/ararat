@@ -4,7 +4,7 @@ title: プロファイルのディレクトリが消えた瞬間に強制終了�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T05:41:23Z'
-updated_date: '2026-12-27T06:30:31Z'
+updated_date: '2026-12-27T07:02:48Z'
 labels: []
 dependencies: []
 priority: low
@@ -26,4 +26,6 @@ data/gate035-hand/result.md の 4 の B．3 回中 2 回．Cancel Deletion で�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-27: Codex（deletion-instant）に出した．0.0.12 向け
+
+2026-12-27: 直し（pstack/deletion-instant/work，72c1f5d7）はレビュー合格（reports/deletion-instant-review-final.txt）．エンジンの作り直しと VM の profiledelete（removed を含む）が残る．A（確認の 0.15 秒以内の終了）は，記録の前なので今のままが正しい．気付き: MDM で管理する Mac だけ，版の更新の時の写し（Snapshots）に履歴が残り得る（Chromium の動作．前からある．再現はしていない）
 <!-- SECTION:NOTES:END -->
