@@ -691,19 +691,22 @@ final class PromptFixtureServer {
         const form = document.querySelector('form');
         if (!form) return 'missing_form';
         const scenario = new URL(location.href).searchParams.get('case');
-        const known = scenario === 'save' || scenario === 'update';
-        // Chromium keeps the prior autofilled value after a script assignment.
-        // Edit as the renderer's text editor so submission uses the new value.
+        const updated = scenario === 'update' || scenario === 'samePassword';
+        const known = scenario === 'save' || updated;
         for (const [id, value] of [
           ['username', known ? 'fixture' : 'fixture-' + scenario + (location.search.includes('variant=2') ? '-2' : '')],
-          ['password', scenario === 'update' ? 'fixture-updated-72' : 'fixture-initial-43'],
+          ['password', updated ? 'fixture-updated-72' : 'fixture-initial-43'],
         ]) {
           const input = document.getElementById(id);
           if (!input || input.form !== form) return 'missing_field';
+          if (input.dataset.typed) {
+            if (input.value !== value) return 'typing';
+            continue;
+          }
+          input.dataset.typed = 'true';
           input.focus();
           input.select();
-          if (!document.execCommand('insertText', false, value) || input.value !== value)
-            return 'edit_failed';
+          return {type: value};
         }
         return 'filled';
       }

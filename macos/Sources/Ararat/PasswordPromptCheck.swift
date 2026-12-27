@@ -5,12 +5,13 @@ import os
 @MainActor
 final class PasswordPromptCheck {
     enum Scenario: String, CaseIterable {
-        case save, update, notNow, masterOff, offerOff, masterRevoked, offerRevoked
+        case save, update, samePassword, notNow, masterOff, offerOff, masterRevoked, offerRevoked
         case privateWindow, background, tabSwitch, crossHost, tabClose, never, neverAgain
         case implicitClose, suppressed, newerSubmission, littleWindow, confirmation
 
         var expectsNoPrompt: Bool {
-            self == .masterOff || self == .offerOff || self == .privateWindow || self == .neverAgain
+            self == .samePassword || self == .masterOff || self == .offerOff ||
+                self == .privateWindow || self == .neverAgain
         }
 
         var usesBlocklistFixture: Bool { self == .never || self == .neverAgain }
@@ -192,13 +193,13 @@ final class PasswordPromptCheck {
                     guard let self, let runtime, !self.finished else { return }
                     self.pending = false
                     switch result {
-                    case "filled", "missing_form", "missing_field", "missing_script", "edit_failed", "no_renderer_result":
+                    case "filled", "missing_form", "missing_field", "missing_script", "typing", "no_renderer_result":
                         self.rendererForm = result
                     default: self.rendererForm = "unexpected_renderer_result"
                     }
                     self.updateDetails(self.tab)
                     if result == "filled" { self.phase = .submit }
-                    else { self.record(false, runtime: runtime) }
+                    else if result != "typing" { self.record(false, runtime: runtime) }
                 }
             }
             if !started { pending = false }
@@ -296,7 +297,7 @@ final class PasswordPromptCheck {
                 guard tab.checkPasswordPromptAction("close") else { record(false, runtime: runtime); return }
             case .background:
                 guard tab.checkPasswordPromptAction("escape") else { record(false, runtime: runtime); return }
-            case .masterOff, .offerOff, .privateWindow, .neverAgain, .confirmation:
+            case .samePassword, .masterOff, .offerOff, .privateWindow, .neverAgain, .confirmation:
                 return
             }
             phase = .closed
