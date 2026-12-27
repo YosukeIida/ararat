@@ -11791,21 +11791,29 @@ fn check_retired(store: &WorkspaceStore, mac: &Arc<Mac>, group: [u8; 16], keys: 
 
 #[test]
 #[ignore]
-fn new_group_pairing_resumes_after_a_relaunch_forgets_the_retirement() { rejoin_after_relaunch(false, false); }
+fn new_group_pairing_resumes_after_a_relaunch_forgets_the_retirement() { rejoin_after_relaunch(false, false, false); }
 
 #[test]
 #[ignore]
-fn new_group_recovery_resumes_after_a_relaunch_forgets_the_retirement() { rejoin_after_relaunch(true, false); }
+fn new_group_recovery_resumes_after_a_relaunch_forgets_the_retirement() { rejoin_after_relaunch(true, false, false); }
 
 #[test]
 #[ignore]
-fn new_group_pairing_of_a_restored_copy_resumes_after_a_relaunch() { rejoin_after_relaunch(false, true); }
+fn new_group_pairing_of_a_restored_copy_resumes_after_a_relaunch() { rejoin_after_relaunch(false, true, false); }
 
 #[test]
 #[ignore]
-fn new_group_recovery_of_a_restored_copy_resumes_after_a_relaunch() { rejoin_after_relaunch(true, true); }
+fn new_group_recovery_of_a_restored_copy_resumes_after_a_relaunch() { rejoin_after_relaunch(true, true, false); }
 
-fn rejoin_after_relaunch(phrase: bool, restored: bool) {
+#[test]
+#[ignore]
+fn new_group_pairing_after_a_cancelled_rejoin_resumes_after_a_relaunch() { rejoin_after_relaunch(false, false, true); }
+
+#[test]
+#[ignore]
+fn new_group_recovery_after_a_cancelled_rejoin_resumes_after_a_relaunch() { rejoin_after_relaunch(true, false, true); }
+
+fn rejoin_after_relaunch(phrase: bool, restored: bool, cancelled: bool) {
     let (a, first, dir, old) = creator();
     let path = |name: &str| dir.join(name).display().to_string();
     let (b, other) = second(&dir, "b");
@@ -11822,6 +11830,17 @@ fn rejoin_after_relaunch(phrase: bool, restored: bool) {
         drop(b);
         open(&file, other.clone())
     } else { b };
+    if cancelled {
+        let mut keys = old.credential_bytes().unwrap();
+        settle_copy(&a, &first, &mut keys);
+        let current = restore_replica_group(keys, first.clone()).unwrap();
+        let pin = other.pins.lock().unwrap().take();
+        let extra = admit(&a, &first, &current, &b, &other, path("cancelled")).1.credential_bytes().unwrap();
+        *other.pins.lock().unwrap() = pin;
+        b.cancel_replica_pairing(None, Some(extra)).unwrap();
+        assert!(b.moved_pairing().unwrap() && !b.replica_retired().unwrap());
+        settle_copy(&b, &other, &mut old_keys);
+    }
     let kept = archived(&b, "https://archived.test/");
     b.create_tab("w".into(), "https://unsent.test/".into()).unwrap();
 
@@ -11852,6 +11871,7 @@ fn rejoin_after_relaunch(phrase: bool, restored: bool) {
     drop(b);
     let b = open(&file, other.clone());
     assert!(!b.replica_retired().unwrap_or(false));
+    assert_eq!(b.moved_pairing().unwrap(), cancelled);
     if let Some(keys) = &joining {
         assert!(b.restore_replica_join(keys.clone(), other.clone()).is_err());
     } else {
@@ -11863,6 +11883,7 @@ fn rejoin_after_relaunch(phrase: bool, restored: bool) {
     assert!(b.store.replica_local().unwrap().is_archived(&kept));
 
     check_retired(&b, &other, group, old_keys.clone()).unwrap();
+    assert!(!b.moved_pairing().unwrap());
     let mut joined = if let Some(keys) = joining {
         let action = b.restore_replica_join(keys, other.clone()).unwrap();
         other.interrupt_pin.store(true, SeqCst);
@@ -11874,6 +11895,7 @@ fn rejoin_after_relaunch(phrase: bool, restored: bool) {
     assert!(!b.replica_retired().unwrap());
     assert!(check_retired(&b, &other, group, old_keys).is_err());
     assert!(!b.replica_retired().unwrap());
+    assert!(!b.moved_pairing().unwrap());
     for _ in 0..2 {
         settle_copy(&b, &other, &mut joined);
         settle_copy(&a, &first, &mut next);

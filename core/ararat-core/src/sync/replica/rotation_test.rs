@@ -264,6 +264,52 @@ fn shortcut_reset_survives_rotation_with_the_newer_value() -> Result<()> {
 }
 
 #[test]
+fn a_tab_deleted_beside_a_newer_value_stays_deleted_after_rotation() -> Result<()> {
+    let mut image = sample(2)?;
+    let (tab, body) = image.state.winning().iter()
+        .find(|(k, _)| k.kind == "item").map(|(k, e)| (k.clone(), e.operation.body.clone())).unwrap();
+    let newer = Key { schema: 2, ..tab.clone() };
+    let prior = image.state.entries[&tab][0].dot;
+    let mut last = merge::Dot { seq: 2, ..prior };
+    let delete = Operation { key: tab.clone(), verb: Verb::Delete, body: None };
+    for ops in [
+        vec![Operation { key: newer.clone(), verb: Verb::Put, body: Some(b"{}".to_vec()) }],
+        records::expand(&delete, body.as_deref())?,
+    ] {
+        let dot = merge::Dot { seq: last.seq + 1, ..last };
+        let clock = image.state.high_water();
+        image.state.merge_verified(dot, &[last], clock.advance(None, clock.millis, dot.device)?, ops)?;
+        last = dot;
+    }
+    let base = image.base(&OLD, &NEW, crypto::random)?.bind(&LEASE)?;
+    let state = read_back(&base, &NEW)?;
+    assert_eq!(state.winning()[&tab].operation.verb, Verb::Delete);
+    assert_eq!(state.entries[&newer], image.state.entries[&newer]);
+    assert!(!state.entries.keys().any(|k| k.id == tab.id && k.kind.starts_with("item_")));
+    assert_eq!(state.winning().iter().filter(|(k, e)| k.kind == "item" && k.schema == 1 && e.operation.body.is_some()).count(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_shortcut_reset_without_newer_values_still_rotates_as_a_deletion() -> Result<()> {
+    let mut image = sample(0)?;
+    let key = Key::v1("key_binding", "new_tab");
+    let id = ItemKeys::new(&OLD, [42; 16], 1).name(&key.kind, &key.id);
+    let prior = image.state.entries[&edit("kept").key][0].dot;
+    let clock = image.state.high_water();
+    image.state.merge_verified(
+        merge::Dot { seq: 3, ..prior }, &[prior], clock.advance(None, clock.millis, prior.device)?,
+        vec![Operation { key: key.clone(), verb: Verb::Delete, body: None }],
+    )?;
+    image.pin.deletions.insert(id, (descriptor([1; 16], [2; 16], [3; 32], true), 5));
+    let base = image.base(&OLD, &NEW, crypto::random)?.bind(&LEASE)?;
+    assert_eq!(read_back(&base, &NEW)?.winning()[&key].operation.verb, Verb::Delete);
+    image.map.items.insert(id, descriptor([1; 16], [2; 16], [3; 32], false));
+    assert!(image.base(&OLD, &NEW, crypto::random).is_err());
+    Ok(())
+}
+
+#[test]
 fn rotation_preserves_frontiers_and_rejects_incomplete_uploads() -> Result<()> {
     let image = sample(300)?;
     let mut base = image.base(&OLD, &NEW, crypto::random)?.bind(&LEASE)?;

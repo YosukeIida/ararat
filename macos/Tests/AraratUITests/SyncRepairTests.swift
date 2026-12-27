@@ -585,6 +585,30 @@ private func pairingWithANewGroupRetriesWhileOffline(_ cancelled: Bool, busy: Bo
     #expect(mac.slot.contains(.pairing) && mac.shown("sync-cancel-pairing") != nil)
 }
 
+@Test(arguments: ["offline", "500", "401", "403", "426", "429", "forged"]) @MainActor
+private func returnedKeysCanBeKeptWhenTheRetirementCheckFails(_ failure: String) async throws {
+    let mac = try RepairMac()
+    defer { mac.model.detach() }
+    try mac.recordMovedPairing()
+    try mac.joinNewGroup()
+    mac.platform.relay = { _ in
+        if failure == "offline" { throw CoreError.Sync(message: "Relay request failed", kind: .temporaryNetwork) }
+        if failure == "forged" {
+            return SyncHttpResponse(retryAfter: nil, status: 200, body: retirementNotice.dropLast() + [0])
+        }
+        return SyncHttpResponse(retryAfter: 60, status: UInt16(failure)!, body: Data())
+    }
+    let pin = try mac.platform.pinRead()
+    try mac.reopen()
+    await mac.tick()
+    #expect(mac.shown("sync-error") != nil)
+    #expect(mac.slot.contains(.rejoin) && mac.shown("sync-cancel-pairing") != nil)
+    #expect(await mac.perform { try $0.cancelPairing() } == nil)
+    #expect(!mac.slot.contains(.rejoin) && !mac.slot.contains(.pairing))
+    #expect(try mac.slot.read() == group && mac.platform.pinRead() == pin)
+    #expect(try mac.store.replicaPending().edits == mac.edits)
+}
+
 private extension RepairMac {
     func approvedPair() throws -> Data {
         let joining = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: slot.read(.rejoin) ?? group)
