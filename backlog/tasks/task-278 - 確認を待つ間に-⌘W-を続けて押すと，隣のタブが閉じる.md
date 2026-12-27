@@ -1,9 +1,10 @@
 ---
 id: TASK-278
 title: 確認を待つ間に ⌘W を続けて押すと，隣のタブが閉じる
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T10:23:15Z'
+updated_date: '2026-12-27T12:13:11Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,3 +21,9 @@ beforeunload の確認を待つ間に，⌘W を 0.1 秒の間隔でもう 1 回
 <!-- AC:BEGIN -->
 - [ ] #1 確認を待つ間の ⌘W の動きを決め，そのとおりに動く
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-27: Codex（close-twice-ntp）に出した．0.0.13 向け
+<!-- SECTION:NOTES:END -->

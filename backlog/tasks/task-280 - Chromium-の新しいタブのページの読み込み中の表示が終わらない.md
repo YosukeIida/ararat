@@ -1,9 +1,10 @@
 ---
 id: TASK-280
 title: Chromium の新しいタブのページの読み込み中の表示が終わらない
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T11:27:42Z'
+updated_date: '2026-12-27T12:13:12Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,3 +21,9 @@ chrome://new-tab-page/ で，ページは出るが読み込みが終わらない
 <!-- AC:BEGIN -->
 - [ ] #1 ページを開いて数秒で読み込み中の表示が終わる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-27: Codex（close-twice-ntp）に出した．0.0.13 向け
+<!-- SECTION:NOTES:END -->

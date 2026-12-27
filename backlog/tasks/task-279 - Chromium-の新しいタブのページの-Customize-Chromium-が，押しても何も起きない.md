@@ -1,9 +1,10 @@
 ---
 id: TASK-279
 title: Chromium の新しいタブのページの Customize Chromium が，押しても何も起きない
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T10:23:16Z'
+updated_date: '2026-12-27T12:13:11Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,3 +21,9 @@ chrome://new-tab-page/ を直接開いた時だけ見えるボタン．0.0.12 �
 <!-- AC:BEGIN -->
 - [ ] #1 ボタンを隠すか，動くようにする
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-27: Codex（close-twice-ntp）に出した．0.0.13 向け
+<!-- SECTION:NOTES:END -->
