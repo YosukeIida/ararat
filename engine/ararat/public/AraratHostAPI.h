@@ -173,6 +173,7 @@ typedef struct {
 - (void)checkExtensionPopupWindow:(BOOL)remove;
 - (void)checkOpenActionPopup;
 - (void)checkStartWebStoreFixture:(void (^)(BOOL started))completion;
+- (NSDictionary<NSString*, id>*)checkHttpWarningButton:(BOOL)proceed;
 - (BOOL)checkIsDialogActive;
 - (BOOL)checkDialogHostIsOurs;
 - (BOOL)checkAcceptJavaScriptDialog:(NSString*)text;

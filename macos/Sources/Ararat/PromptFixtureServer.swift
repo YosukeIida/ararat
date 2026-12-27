@@ -347,6 +347,11 @@ final class PromptFixtureServer {
     connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { chunk, _, complete, error in
       var request = data
       if let chunk { request.append(chunk) }
+      if request.first == 0x16 {
+        connection.send(content: Data("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n".utf8),
+                        completion: .contentProcessed { _ in connection.cancel() })
+        return
+      }
       if let headerEnd = request.range(of: Data("\r\n\r\n".utf8)) {
         let headerLines = String(decoding: request[..<headerEnd.lowerBound], as: UTF8.self)
           .components(separatedBy: "\r\n")

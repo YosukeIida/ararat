@@ -71,6 +71,7 @@
 #include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ssl/https_upgrades_interceptor.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_backend.h"
@@ -147,6 +148,8 @@
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/window_metadata/window_metadata_controller.h"
+#include "chrome/browser/ui/tabs/public/tab_dialog_manager.h"
+#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
@@ -2043,7 +2046,8 @@ class PeekObserver : public content::WebContentsObserver {
   auto* contents = self.contents;
   if (!contents) return NO;
   auto* manager = web_modal::WebContentsModalDialogManager::FromWebContents(contents);
-  return manager && manager->IsDialogActive();
+  return (manager && manager->IsDialogActive()) ||
+      tab_->GetTabFeatures()->tab_dialog_manager()->IsBlockingInput();
 }
 
 - (BOOL)showsOpenAsTabHint { return shows_open_as_tab_hint_; }
@@ -2173,6 +2177,7 @@ class PeekObserver : public content::WebContentsObserver {
 }
 
 - (void)invalidate {
+  if (tab_) tab_->GetTabFeatures()->tab_dialog_manager()->CloseDialog();
   [self takeTab];
   [self finishClose:NO];
 }
@@ -3418,6 +3423,10 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     return;
   }
   NavigateParams params(browser_, GURL(url.UTF8String), ui::PAGE_TRANSITION_LINK);
+  if ([screen isEqualToString:@"dialogs"]) {
+    HttpsUpgradesInterceptor::SetHttpPortForTesting(
+        params.url.host() == "ararat-http.example.com" ? params.url.IntPort() : 0);
+  }
   params.source_contents = browser_->GetTabStripModel()->GetActiveWebContents();
   if ([disposition isEqualToString:@"current"]) params.disposition = WindowOpenDisposition::kCurrentTab;
   else if ([disposition isEqualToString:@"foreground"]) params.disposition = WindowOpenDisposition::kNewForegroundTab;
