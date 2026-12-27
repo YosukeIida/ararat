@@ -1143,7 +1143,9 @@ impl Workspace {
         let latest = self.items.values()
             .filter(|item| matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded))
             .map(|item| item.lifecycle_changed_at)
-            .chain(self.history_purges.values().map(|(_, _, at)| *at))
+            .chain(self.history_purges.values()
+                .filter(|(_, id, _)| self.items.contains_key(id))
+                .map(|(_, _, at)| *at))
             .max().unwrap_or(0);
         next(previous).max(latest.saturating_add(1))
     }

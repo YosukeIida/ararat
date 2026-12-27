@@ -68,6 +68,25 @@ fn deletion_on_a_slow_mac_purges_history_from_before_the_received_archive() {
 }
 
 #[test]
+fn a_pending_deletion_from_a_fast_mac_does_not_date_other_tabs_in_the_future() {
+    let mut ws = ararat_core::model::Workspace::default();
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_tab("w", "https://fast.test/").unwrap();
+    let id = ws.selected("w").unwrap().to_owned();
+    ws.archive_item(&id).unwrap();
+    ws.history_purges.clear();
+    let future = 4_000_000_000_000;
+    ws.items.get_mut(&id).unwrap().lifecycle_changed_at = future;
+    ws.delete_archive_item(&id).unwrap();
+    ws.create_tab("w", "https://local.test/").unwrap();
+    let local = ws.selected("w").unwrap().to_owned();
+    assert!(ws.items[&local].lifecycle_changed_at < future);
+    ws.history_purges.clear();
+    ws.archive_item(&local).unwrap();
+    assert!(ws.items[&local].lifecycle_changed_at < future);
+}
+
+#[test]
 fn deleting_a_folder_queues_each_tab_including_unloaded_split_members() {
     let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None).unwrap().0;
     ws.move_item("split-1", "folder-docs", 1, false).unwrap();
