@@ -43,6 +43,7 @@
 #include "components/ukm/test_ukm_recorder.h"
 #include "content/public/browser/cdm_registry.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/prerender_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -52,6 +53,7 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/no_renderer_crashes_assertion.h"
+#include "content/public/test/prerender_test_util.h"
 #include "content/public/test/test_launcher.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "media/base/cdm_capability.h"
@@ -61,6 +63,7 @@
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "third_party/widevine/cdm/widevine_cdm_common.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/gfx/switches.h"
 #include "url/gurl.h"
 
@@ -936,6 +939,38 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest,
     EXPECT_EQ(history[i].virtual_url(), before[i].virtual_url());
     EXPECT_EQ(history[i].encoded_page_state(), before[i].encoded_page_state());
   }
+}
+
+class ProtectedMediaPrerenderTest : public ProtectedMediaBrowserTestBase {
+ protected:
+  content::test::PrerenderTestHelper prerender_{base::BindLambdaForTesting(
+      [this] { return tab(); })};
+};
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaPrerenderTest,
+                       APlayerDrawnAheadIsLoadedAgainAsSafari) {
+  Open(kElsewhere);
+  const ui::PageTransition typed = ui::PageTransitionFromInt(
+      ui::PAGE_TRANSITION_TYPED | ui::PAGE_TRANSITION_FROM_ADDRESS_BAR);
+  const auto ahead = prerender_.AddEmbedderTriggeredPrerenderAsync(
+      GURL(kPlayer), content::PreloadingTriggerType::kEmbedder,
+      "DirectURLInput", typed);
+  ASSERT_TRUE(ahead);
+  prerender_.WaitForPrerenderLoadCompletion(GURL(kPlayer));
+  ASSERT_EQ(To(kPlayer).size(), 1u);
+  EXPECT_NE(To(kPlayer)[0].user_agent, kSafariUserAgent);
+
+  content::TestActivationManager activation(tab(), GURL(kPlayer));
+  prerender_.NavigatePrimaryPageAsync(GURL(kPlayer), typed);
+  activation.WaitForNavigationFinished();
+  EXPECT_TRUE(activation.was_activated());
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return To(kPlayer).size() == 2u; }));
+  ASSERT_TRUE(WaitForUrl(kPlayer));
+  EXPECT_EQ(To(kPlayer)[1].user_agent, kSafariUserAgent);
+  EXPECT_TRUE(IsProtected());
+  EXPECT_EQ(Run("return navigator.userAgent + typeof WebKitMediaKeys"),
+            base::StrCat({kSafariUserAgent, "function"}));
 }
 
 class GoesOnAtCommit : public content::WebContentsObserver {

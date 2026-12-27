@@ -56,7 +56,8 @@ class ProtectedMediaTab
       return;
     }
     latest_[handle->GetFrameTreeNodeId()] = handle->GetNavigationId();
-    if (handle->IsServedFromBackForwardCache()) {
+    if (handle->IsServedFromBackForwardCache() ||
+        handle->IsPrerenderedPageActivation()) {
       return;
     }
     const bool protect = Protects(handle);

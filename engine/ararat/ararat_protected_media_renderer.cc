@@ -69,9 +69,9 @@ class ProtectedMediaFrame
   }
 
   mojom::ProtectedMediaHost* Host() {
-    const blink::WebDocument document =
-        render_frame()->GetWebFrame()->GetDocument();
+    blink::WebDocument document = render_frame()->GetWebFrame()->GetDocument();
     if (!render_frame()->IsMainFrame() || document.IsNull() ||
+        document.IsPrerendering() ||
         !IsProtectedMediaOrigin(url::Origin(document.GetSecurityOrigin()))) {
       return nullptr;
     }
