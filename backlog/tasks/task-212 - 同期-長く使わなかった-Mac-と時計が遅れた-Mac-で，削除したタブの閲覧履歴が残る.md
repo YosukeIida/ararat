@@ -4,7 +4,7 @@ title: '同期: 長く使わなかった Mac と時計が遅れた Mac で，削
 status: In Progress
 assignee: []
 created_date: '2026-12-25T00:32:26Z'
-updated_date: '2026-12-27T09:21:13Z'
+updated_date: '2026-12-27T09:43:18Z'
 labels: []
 dependencies:
   - TASK-181
@@ -41,4 +41,6 @@ TASK-181 の後も，次の 2 つでは，別の Mac で完全に削除したタ
 2026-12-27: Codex（history-purge）に出した．181 の #3 を含む
 
 2026-12-27: 直しが届いた（pstack/history-purge/work，3f59621a．181 の #3 を含む）．親が差分を読み，sync-leftovers と合わせて（11242c19）レビュー中．残り: 中継と Swift の試験，VM の history-purge
+
+2026-12-27: レビュー（reports/history-purge-review-final.txt）で止める指摘 1 件: グループに参加し直した Mac では，回収後に履歴が残る（前からある）．もう 1 件: 進んだ時計の時刻が以後のタブに移る（この直しで発生）．Codex（history-purge-rejoin）が直している．残すべき履歴を消す例は見つからなかった
 <!-- SECTION:NOTES:END -->
