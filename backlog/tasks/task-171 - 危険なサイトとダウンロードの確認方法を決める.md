@@ -1,10 +1,10 @@
 ---
 id: TASK-171
 title: 危険なサイトとダウンロードの確認方法を決める
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T02:03:41Z'
-updated_date: '2026-12-27T13:00:22Z'
+updated_date: '2026-12-27T13:20:03Z'
 labels: []
 dependencies: []
 priority: medium
@@ -27,4 +27,6 @@ docs/architecture.md:154,316,389 は，URL とダウンロードの評判の確�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-27: ownerの指示でMediumに上げた（designが選んだ）．Stableの前に扱う決定だったが，Stableは公開済み．先に#1の比較だけを進め，情報源はownerが選ぶ
+
+2026-12-27: #1 の比較だけを Claude（safe-browsing-options）に出した．情報源は owner が選ぶ
 <!-- SECTION:NOTES:END -->
