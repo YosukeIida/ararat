@@ -72,6 +72,11 @@ mojom("protected_media_mojom") {
   ]
 }
 
+source_set("enabled_features") {
+  sources = [ "ararat_enabled_features.cc", "ararat_enabled_features.h" ]
+  deps = [ "//base" ]
+}
+
 source_set("protected_media_sites") {
   sources = [ "ararat_protected_media_sites.cc", "ararat_protected_media_sites.h" ]
   public_deps = [ "//base" ]
@@ -152,10 +157,12 @@ source_set("protected_media_test_support") {
 
 test("protected_media_unittests") {
   sources = [
+    "ararat_enabled_features_unittest.cc",
     "ararat_protected_media_browser_unittest.cc",
     "ararat_protected_media_renderer_unittest.cc",
   ]
   deps = [
+    ":enabled_features",
     ":protected_media_browser",
     ":protected_media_mojom",
     ":protected_media_renderer",
@@ -408,6 +415,7 @@ source_set("entry") {
     ":arc_favicons",
     ":arc_history",
     ":core",
+    ":enabled_features",
     ":history_files",
     ":password_prompt",
     ":passwords",
