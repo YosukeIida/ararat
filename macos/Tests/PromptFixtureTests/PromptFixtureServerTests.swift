@@ -90,6 +90,7 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         ("/profiledelete-cookie-read?external", "Profile deletion cookie missing"),
         ("/keyboard", "registerFixtureProtocol"),
         ("/slides", "window.open('/presenter', '_blank', 'popup,width=640,height=360"),
+        ("/slides", "window.open('/presenter', 'deck-presenter', 'width=1400,height=820')"),
         ("/slides", "['popup=1', 'toolbar=no', 'plain']"),
         ("/slides", "window.open('/popup-probe?plain', '_blank')"),
         ("/popup-probe?toolbar=no", "document.title = location.search.slice(1)"),

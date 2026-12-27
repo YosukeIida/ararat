@@ -1,6 +1,13 @@
 import AppKit
 import AraratEngineAPI
 
+extension CheckWindowWait {
+    @MainActor
+    static func httpWarningReady(active: Bool, key: Int?, parent: Int, warning: Int, hit: Int) -> Bool {
+        keyWindowReady(active && (key == warning || key == parent)) && hit == warning
+    }
+}
+
 extension Runtime {
     func checkHttpWarning(_ host: any ARWindowHostAPI, tab: any ARTabAPI) -> Bool {
         guard let port = promptFixturePort else { return false }
@@ -16,8 +23,10 @@ extension Runtime {
             let button = tab.checkHttpWarningButton(browserCheckPhase == 104)
             guard let window = button["window"] as? NSWindow, window.isVisible,
                   window.parent === host.window(), let view = promptPageCard,
-                  CheckWindowWait.keyWindowReady(window.isKeyWindow),
                   let point = (button["point"] as? NSValue)?.pointValue else { return false }
+            let hit = NSWindow.windowNumber(at: window.convertPoint(toScreen: point), belowWindowWithWindowNumber: 0)
+            guard CheckWindowWait.httpWarningReady(active: NSApp.isActive, key: NSApp.keyWindow?.windowNumber,
+                parent: host.window().windowNumber, warning: window.windowNumber, hit: hit) else { return false }
             let page = host.window().convertToScreen(view.convert(view.bounds, to: nil))
             guard abs(page.midX - window.frame.midX) <= 2, page.contains(NSPoint(x: window.frame.midX, y: window.frame.midY)) else { return false }
             dialogsScreenTicks += 1

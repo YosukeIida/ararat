@@ -1251,6 +1251,7 @@ web_modal::WebContentsModalDialogHost* AraratWindowHostCore::modal_dialog_host_f
 
 AraratWindowHostCore::~AraratWindowHostCore() {
   AraratHosts().erase(this);
+  ShowPendingPopups();
   CHECK(windows_.empty());
   if (g_pending_window_host == this) {
     AraratSetPendingWindowHost(nullptr);
@@ -1345,8 +1346,31 @@ void AraratWindowHostCore::FullscreenStateChanged() {
   manager = window() ? ExclusiveAccessManager::From(window()->browser()) : nullptr;
   SetPageFullscreen(manager && manager->fullscreen_controller()->IsWindowFullscreenForTabOrPending());
   if (weak) SynchronizeFullscreenForCheck();
-  if (weak && generation == fullscreen_transition_generation_)
+  if (weak && generation == fullscreen_transition_generation_) {
     fullscreen_transitioning_ = false;
+    ShowPendingPopups();
+  }
+}
+
+bool AraratWindowHostCore::DeferPopupShow() {
+  if (!popup_ || widget()->IsVisible() || !window()) return false;
+  auto* page = window()->browser()->GetTabStripModel()->GetActiveWebContents();
+  if (!page) return false;
+  auto* opener = page->GetFirstWebContentsInLiveOriginalOpenerChain();
+  auto* source = [AraratActiveHostFor(opener) hostCore];
+  if (!source || !source->IsFullscreenTransitioning() || source->IsFullscreen()) return false;
+  auto& pending = source->pending_popups_;
+  if (pending.empty() || pending.back().get() != this)
+    pending.push_back(weak_factory_.GetWeakPtr());
+  return true;
+}
+
+void AraratWindowHostCore::ShowPendingPopups() {
+  for (auto& popup : std::exchange(pending_popups_, {})) {
+    if (popup && !popup->closed() && !popup->closing() && popup->window() &&
+        !popup->widget()->IsVisible())
+      popup->window()->Show();
+  }
 }
 
 void AraratWindowHostCore::SynchronizeFullscreenForCheck() {
@@ -3134,6 +3158,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 - (NSDictionary<NSString*, id>*)checkFullscreenState {
   auto* command = base::CommandLine::ForCurrentProcess();
   if (!core_->window() || (command->GetSwitchValueASCII("ararat-check") != "fullscreen" &&
+                          command->GetSwitchValueASCII("ararat-screen") != "window-drag" &&
                           command->GetSwitchValueASCII("ararat-screen") != "fullscreen" &&
                           command->GetSwitchValueASCII("ararat-check") != "keyboard" &&
                           command->GetSwitchValueASCII("ararat-screen") != "keyboard")) return @{};

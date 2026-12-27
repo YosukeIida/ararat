@@ -600,7 +600,10 @@ final class PromptFixtureServer {
               const feature = probes.shift()
               if (feature === 'plain') return window.open('/popup-probe?plain', '_blank')
               if (feature) return window.open('/popup-probe?' + feature, '_blank', feature)
-              presenter = window.open('/presenter', '_blank', 'popup,width=640,height=360,left=180,top=120')
+              document.title = 'Opening presenter'
+              presenter = document.fullscreenElement
+                ? window.open('/presenter', 'deck-presenter', 'width=1400,height=820')
+                : window.open('/presenter', '_blank', 'popup,width=640,height=360,left=180,top=120')
             }
             onmessage = event => {
               if (event.origin !== location.origin) return
