@@ -95,6 +95,7 @@ do { emptyHostVariant = try EmptyHostVariant.parse(CommandLine.arguments) }
 catch { fail("Empty host requires --ararat-screen=quit --ararat-empty-host-check and optionally --ararat-empty-host-variant=all-empty") }
 let emptyHostRequested = emptyHostVariant != nil
 let quitBindingArgument = CommandLine.arguments.first { $0.hasPrefix("--ararat-quit-confirm-check=") }
+let emptyProfileQuit = quitBindingArgument == "--ararat-quit-confirm-check=empty-profile"
 if emptyHostRequested || quitBindingArgument != nil || CommandLine.arguments.contains(where: { ["--ararat-screen=pip", "--ararat-screen=translation", "--ararat-check=copy-menu", "--ararat-check=peek", "--ararat-screen=peek", "--ararat-close-empty-new-window-check", "--ararat-check=atc-routing", "--ararat-check=close-successor", "--ararat-check=organize", "--ararat-screen=organize", "--ararat-check=look", "--ararat-screen=look", "--ararat-check=dock", "--ararat-screen=dock", "--ararat-check=downloads", "--ararat-screen=downloads", "--ararat-check=toasts", "--ararat-screen=toasts", "--ararat-check=split-focus", "--ararat-screen=split-focus", "--ararat-check=split-commands", "--ararat-screen=split-commands", "--ararat-check=header", "--ararat-screen=header", "--ararat-check=urlfield", "--ararat-screen=urlfield", "--ararat-check=site-controls", "--ararat-screen=site-controls", "--ararat-check=ext-actions", "--ararat-screen=ext-actions", "--ararat-screen=settings-frame", "--ararat-screen=settings-search", "--ararat-screen=settings-tabs", "--ararat-screen=settings-shortcuts", "--ararat-screen=settings-air-traffic", "--ararat-screen=settings-spaces", "--ararat-screen=space-wheel-motion", "--ararat-screen=settings-appearance", "--ararat-screen=settings-little-window", "--ararat-screen=settings-websites", "--ararat-screen=settings-general", "--ararat-screen=settings-privacy", "--ararat-screen=settings-extensions", "--ararat-screen=settings-about", "--ararat-screen=settings-toolbar", "--ararat-screen=onboarding", "--ararat-check=onboarding", "--ararat-check=window-drag", "--ararat-screen=window-drag", "--ararat-check=create-space", "--ararat-screen=create-space", "--ararat-check=folder-upload", "--ararat-screen=folder-upload", "--ararat-check=auto-archive", "--ararat-check=delete-space-live", "--ararat-screen=mediaplayer", "--ararat-screen=tab-switcher"].contains($0) }) {
   let args = CommandLine.arguments
   let focusedPeek = PeekCheck.isFocused(args)
@@ -119,11 +120,11 @@ if emptyHostRequested || quitBindingArgument != nil || CommandLine.arguments.con
   if let quitBindingArgument {
     guard args.contains("--ararat-screen=quit"), args.contains("--use-mock-keychain"),
           args.filter({ $0.hasPrefix("--ararat-quit-confirm-check") }).count == 1,
-          ScreenQuitBinding(argument: quitBindingArgument) != nil,
+          emptyProfileQuit || ScreenQuitBinding(argument: quitBindingArgument) != nil,
           scratch("--user-data-dir="), scratch("--ararat-db="),
           let db = args.first(where: { $0.hasPrefix("--ararat-db=") }),
           !FileManager.default.fileExists(atPath: String(db.dropFirst("--ararat-db=".count))) else {
-      fail("Quit binding check requires screen-quit, rebound or unbound, scratch profile, new scratch DB and mock keychain")
+      fail("Quit check requires screen-quit, rebound, unbound or empty-profile, scratch profile, new scratch DB and mock keychain")
     }
   }
   let downloads = args.contains(where: { $0.hasSuffix("=downloads") || $0.hasSuffix("=toasts") })
@@ -710,7 +711,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     return ScreenQuitConfirmationCheck(paths: quitBindingCheck.paths)
   }
   var checksQuitConfirmation: Bool {
-    quitMode == "screen-quit" && (CommandLine.arguments.contains("--ararat-quit-confirm-check") || quitBindingCheck != nil)
+    quitMode == "screen-quit" && (CommandLine.arguments.contains("--ararat-quit-confirm-check") || quitBindingCheck != nil || emptyProfileQuit)
   }
   var quitConfirmationChecks: [Bool] = []
   var screenQuitCancelled = false
@@ -1789,6 +1790,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
       FileHandle.standardError.write(Data("ararat-trace: \(name) seed db=\(path) shown=\(seeded?.shownSpaceId ?? "nil") rows=\(rows)\n".utf8))
     }
     try adapter.session.queue.sync {
+      if session == nil && emptyProfileQuit {
+        try adapter.session.store?.registerRegularProfiles(directories: ["Profile 1"])
+        _ = try adapter.session.store?.createSpaceInProfile(windowId: windowID, name: "Work", spaceId: "work", directory: "Profile 1")
+      }
       if session == nil && browserCheckMode == "screen-look" {
         _ = try adapter.session.store?.createSpaceInProfile(windowId: windowID, name: "Other Space", spaceId: "look-other", directory: "Default")
       }
@@ -11315,6 +11320,10 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     }
     CheckWindowWait.beginTick()
     let host = self.host
+    if emptyProfileQuit, quitPhase != 0 {
+      emptyProfileQuitTick()
+      return
+    }
     if mode == "quit-cancel", let host {
       if quitPhase == 0, let row = snapshot.spaces.first(where: { $0.id == "default" })?.today.first,
          let url = row.url {
@@ -11828,6 +11837,10 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
           conditions["dialog_seen"] = dialogSeen == 2
         }
       }
+    case "screen-quit" where emptyProfileQuit:
+      conditions = ["both_windows_after_cancel": screenQuitCancelled && quitPhase == 4,
+                    "quit_confirmations": quitConfirmationChecks == [true, true],
+                    "closing_after_retry": events.contains(true)]
     case "screen-quit":
       // Why the raw shape and not the collapsed one: a collapse would also accept two attempts before
       // the Stay or a cancel notified twice. closingTransitions stays in the result as a diagnostic.

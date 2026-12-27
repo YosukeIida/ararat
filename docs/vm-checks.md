@@ -1639,6 +1639,16 @@ the first attempt. The check does not count renderer deliveries or send key-up
 events. Physical input, Cmd+Q after a failed or cancelled
 Sparkle install, logout and restart still need manual checks.
 
+### Quit from an empty Space in another profile
+
+Run the command above with `flag=--ararat-quit-confirm-check=empty-profile`.
+The check opens two windows with tabs in Default, then switches the front
+window to Work in Profile 1. It waits for that profile's Browser to exist
+with no active tab. Sending ⌘Q earlier would miss the empty Browser's command
+handling. Cancel must leave both windows open with Work still in front.
+The next ⌘Q must show confirmation again and accepting it must quit Ararat.
+Require exit 0, `ok=true` and `quit_confirmation_panels=[true,true]`.
+
 ## Update states in Settings → About
 
 Run `screen-settings-about+png` in the VM exit suite on macOS 27 and 26.4

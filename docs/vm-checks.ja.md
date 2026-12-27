@@ -858,6 +858,15 @@ Chromiumはメニューを点滅させるため，Quit項目のactionを一時�
 レンダラーでの受信回数は計測せず，keyUpは送らない．物理キーの操作，Sparkleのインストール失敗・取消後の⌘Q，
 ログアウトと再起動は手動で確認する．
 
+### 別プロファイルの空のSpaceから終了する
+
+上の手順で`flag=--ararat-quit-confirm-check=empty-profile`を指定する．
+検査は2つの窓でDefaultのタブを開き，前面の窓をProfile 1のWorkに切り替える．
+タブがないBrowserのコマンド処理を検査するため，Profile 1のBrowserが作成されてから⌘Qを送る．
+終了確認でCancelを選ぶと，両方の窓が残り，前面の窓には引き続きWorkが表示される．
+再度⌘Qを送ると確認が表示され，承認するとAraratが終了する．
+終了コード0，`ok=true`，`quit_confirmation_panels=[true,true]`を確認する．
+
 ## 設定のAboutに表示する更新状態
 
 macOS 27と26.4のVMで，更新機能を接続していない開発ビルドを使う．
