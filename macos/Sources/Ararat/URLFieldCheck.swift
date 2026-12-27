@@ -14,7 +14,7 @@ import AraratUI
 @MainActor
 final class URLFieldCheckState {
     static let names = ["fixture", "seed", "host", "ip_host_untruncated", "file", "data", "about_blank", "new_tab", "new_tab_page", "customize_chrome",
-                        "internal", "failed", "long_host", "long_host_narrow", "copy_states",
+                        "new_tab_page_finished", "internal", "failed", "long_host", "long_host_narrow", "copy_states",
                         "copy_focus", "placeholder_buttons"]
     static let screens = ["capture_host", "capture_placeholder", "capture_internal", "capture_long_host",
                           "capture_long_host_narrow"]
@@ -189,6 +189,8 @@ extension Runtime {
                 host.checkNewTabPageReady { check.newTabReady = $0 }
                 wait("new tab page content"); return
             }
+            if page.isLoading && phaseTicks() < 50 { wait("new tab page load"); return }
+            check.mark("new_tab_page_finished", !page.isLoading)
             check.mark("new_tab_page", !page.crashed && page.networkError == 0)
             navigate("chrome://customize-chrome-side-panel.top-chrome/", next: 62)
         case 62:

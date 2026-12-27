@@ -107,3 +107,4 @@ ararat/little-window-focus.patch
 ararat/toast-anchor.patch
 ararat/tab-dialog.patch
 ararat/browserview-gaps.patch
+ararat/complete-blocked-google-bar.patch

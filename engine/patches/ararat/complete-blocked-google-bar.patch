@@ -1,0 +1,10 @@
+--- a/chrome/browser/new_tab_page/one_google_bar/one_google_bar_loader_impl.cc
++++ b/chrome/browser/new_tab_page/one_google_bar/one_google_bar_loader_impl.cc
+@@ -293,3 +293,6 @@
+ void OneGoogleBarLoaderImpl::Load(OneGoogleCallback callback) {
+-  if ((true)) return;
++  if ((true)) {
++    std::move(callback).Run(Status::TRANSIENT_ERROR, std::nullopt);
++    return;
++  }
+   callbacks_.push_back(std::move(callback));
