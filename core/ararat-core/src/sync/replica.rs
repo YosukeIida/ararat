@@ -327,7 +327,7 @@ fn schema(db: &Connection) -> Result<()> {
  CREATE TABLE IF NOT EXISTS sync_pace(slot INTEGER PRIMARY KEY, retry INTEGER NOT NULL, times BLOB NOT NULL,reservation BLOB,ack_retry INTEGER NOT NULL DEFAULT 0, schedule BLOB, stale INTEGER NOT NULL DEFAULT 0, daily TEXT);")?;
     Ok(())
 }
-fn pending_keys(tx: &Connection, image: &Image, incoming: &[(i64, Intent)]) -> Result<BTreeSet<Key>> {
+fn pending_keys(tx: &Connection, image: &Image, incoming: &[(i64, Intent)]) -> Result<(BTreeSet<Key>, BTreeSet<Key>)> {
     let mut pending: BTreeSet<_> = image
         .queue
         .iter()
@@ -336,8 +336,9 @@ fn pending_keys(tx: &Connection, image: &Image, incoming: &[(i64, Intent)]) -> R
         .flat_map(|i| &i.ops)
         .map(|op| op.key.clone())
         .collect();
-    pending.extend(super::store::local_keys(tx)?);
-    Ok(pending)
+    let private = super::store::local_keys(tx)?;
+    pending.extend(private.iter().cloned());
+    Ok((pending, private))
 }
 
 fn item_body(key: &Key, raw: Option<&[u8]>) -> Result<Option<records::ItemBody>> {
@@ -393,8 +394,9 @@ impl Image {
         Ok(moved)
     }
 
-    fn repair_pending(&self, view: &mut Workspace, incoming: &[(i64, Intent)]) -> Result<Vec<crate::model::Op>> {
-        let mut reattach = BTreeSet::new();
+    fn repair_pending(
+        &self, view: &mut Workspace, incoming: &[(i64, Intent)], mut reattach: BTreeSet<Key>,
+    ) -> Result<Vec<crate::model::Op>> {
         let mut deleting = BTreeSet::new();
         let mut moves = BTreeMap::new();
         let mut order = 0;
@@ -463,6 +465,27 @@ fn reflected_ops(image: &Image, local: &Workspace, pending: &BTreeSet<Key>, refr
         }
     }
     Ok(ops)
+}
+
+fn keep_private_widths(local: &Workspace, workspace: &mut Workspace, private: &BTreeSet<Key>, ops: &mut [crate::model::Op]) {
+    use crate::model::{ItemKind, Op, Record};
+    for op in ops {
+        let Op::Put(Record::Item(item)) = op else { continue };
+        let ItemKind::Split { width_factors, .. } = &mut item.kind else { continue };
+        let Some(old) = local.split_factors(&item.id) else { continue };
+        let kept: BTreeMap<_, _> = old.into_iter().filter(|(id, _)| private.contains(&Key::v1("item", id))).collect();
+        if kept.is_empty() { continue; }
+        let Some(mut panes) = workspace.split_factors(&item.id) else { continue };
+        let remaining = 1.0 - kept.values().sum::<f64>();
+        let shared: f64 = panes.iter().filter(|(id, _)| !kept.contains_key(id)).map(|(_, width)| width).sum();
+        if remaining <= 0.0 && shared > 0.0 { continue; }
+        for (id, width) in &mut panes {
+            *width = kept.get(id).copied().unwrap_or_else(|| (*width / shared * remaining).max(f64::MIN_POSITIVE));
+        }
+        width_factors.retain(|(id, _)| !panes.iter().any(|(pane, _)| pane == id));
+        width_factors.extend(panes);
+        workspace.apply(op);
+    }
 }
 
 fn save_profile_removals(tx: &Transaction<'_>, before: &Workspace, after: &Workspace) -> Result<()> {
@@ -556,7 +579,7 @@ fn activate_locked(
         )?;
         if !matches!(refresh, journal::Refresh::None) {
             let incoming = captured(&tx, image.imported)?;
-            let mut pending = pending_keys(&tx, image, &incoming)?;
+            let (mut pending, private) = pending_keys(&tx, image, &incoming)?;
             let mut collected = BTreeSet::new();
             for (id, windows) in image.removed_pages.iter().flatten() {
                 if windows.is_empty() { collected.insert(id.clone()); }
@@ -577,17 +600,20 @@ fn activate_locked(
             let relay_now = retention::relay_millis(pins);
             let mut ops = reflected_ops(image, &local, &pending, refresh)?;
             image.state.skip_future_activity(&mut ops, relay_now)?;
-            crate::storage::write_ops(&tx, &ops, false)?;
             let mut workspace = local.clone();
             for op in &ops {
                 workspace.apply(op);
             }
+            if !private.is_empty() {
+                keep_private_widths(&local, &mut workspace, &private, &mut ops);
+            }
+            crate::storage::write_ops(&tx, &ops, false)?;
             save_profile_removals(&tx, &local, &workspace)?;
             let mut repairs = image.move_new_panes(&local, &mut workspace, &incoming)?;
             if !repairs.is_empty() {
                 super::store::write(&tx, &repairs, Some(pins))?;
             }
-            repairs.extend(image.repair_pending(&mut workspace, &incoming)?);
+            repairs.extend(image.repair_pending(&mut workspace, &incoming, private)?);
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis() as u64;
             let protected = workspace.protect_repaired_today(&repairs, relay_now);

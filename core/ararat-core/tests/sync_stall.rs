@@ -160,14 +160,86 @@ fn a_private_pane_between_shared_panes_preserves_their_order_and_relative_widths
     let private = private_tab(mac);
     mac.edit(|w| w.make_split(&private, &first, SplitSide::Right).unwrap().0);
     mac.edit(|w| w.set_split_factors(&split, vec![
-        (first.clone(), 1.0), (private.clone(), 2.0), (second.clone(), 3.0),
+        (first.clone(), 1.0), (private.clone(), 4.0), (second.clone(), 3.0),
     ]).unwrap());
     world.settle().unwrap();
     let other = &world.macs[1];
     assert!(!other.workspace.items.contains_key(&private));
     let raw = &other.shared()[&Key::v1("item", &split)];
     assert!(!std::str::from_utf8(raw).unwrap().contains(&private));
-    assert_eq!(other.workspace.split_factors(&split).unwrap(), [(first, 0.25), (second, 0.75)]);
+    assert_eq!(other.workspace.split_factors(&split).unwrap(), [(first.clone(), 0.25), (second.clone(), 0.75)]);
+    world.macs[1].edit(|w| w.set_split_factors(&split, vec![
+        (first.clone(), 0.75), (second.clone(), 0.25),
+    ]).unwrap());
+    world.settle().unwrap();
+    let widths = world.macs[0].workspace.split_factors(&split).unwrap();
+    assert_eq!(widths.len(), 3);
+    for ((id, width), (pane, expected)) in widths.iter().zip([(first, 0.375), (private, 0.5), (second, 0.125)]) {
+        assert_eq!(id, &pane);
+        assert!((width - expected).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn a_private_tab_stays_in_today_when_the_other_mac_deletes_its_folder() {
+    let mut world = World::new(2);
+    let mac = &mut world.macs[0];
+    mac.edit(|w| w.create_folder("folder", "Folder", "home:pinned", 0, &[]).unwrap());
+    let private = private_tab(mac);
+    mac.edit(|w| w.move_item(&private, "folder", 0, false).unwrap());
+    world.settle().unwrap();
+    world.macs[1].edit(|w| w.delete_folder("folder").unwrap());
+    world.settle().unwrap();
+    let local = &world.macs[0].workspace;
+    assert!(!local.is_archived(&private) && local.is_in_today(&private));
+}
+
+#[test]
+fn a_private_pane_stays_in_today_when_the_other_mac_dissolves_the_split() {
+    let (mut world, shared) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let second = mac.open_tab("https://second.test/");
+    mac.edit(|w| w.make_split(&second, &shared, SplitSide::Right).unwrap().0);
+    let private = private_tab(mac);
+    mac.edit(|w| w.make_split(&private, &shared, SplitSide::Right).unwrap().0);
+    world.settle().unwrap();
+    world.macs[1].edit(|w| w.separate_pane(&second).unwrap());
+    world.settle().unwrap();
+    let local = &world.macs[0].workspace;
+    assert!(!local.is_archived(&private) && local.is_in_today(&private));
+}
+
+#[test]
+fn a_private_pane_stays_in_today_when_the_other_mac_deletes_the_only_shared_pane() {
+    let (mut world, shared) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let private = private_tab(mac);
+    mac.edit(|w| w.make_split(&private, &shared, SplitSide::Right).unwrap().0);
+    world.settle().unwrap();
+    let other = &mut world.macs[1];
+    other.edit(|w| w.archive_item(&shared).unwrap());
+    other.edit(|w| w.delete_archive_item(&shared).unwrap());
+    world.settle().unwrap();
+    let local = &world.macs[0].workspace;
+    assert!(!local.items.contains_key(&shared));
+    assert!(!local.is_archived(&private) && local.is_in_today(&private));
+}
+
+#[test]
+fn archiving_the_whole_split_on_another_mac_includes_its_private_pane() {
+    let (mut world, shared) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let second = mac.open_tab("https://second.test/");
+    mac.edit(|w| w.make_split(&second, &shared, SplitSide::Right).unwrap().0);
+    let private = private_tab(mac);
+    mac.edit(|w| w.make_split(&private, &shared, SplitSide::Right).unwrap().0);
+    let split = mac.workspace.outermost_split(&shared).unwrap();
+    world.settle().unwrap();
+    world.macs[1].edit(|w| w.archive_item(&split).unwrap());
+    world.settle().unwrap();
+    let local = &world.macs[0].workspace;
+    assert!(local.is_archived(&private));
+    assert_eq!(local.items[&private].membership.parent.as_ref(), Some(&split));
 }
 
 #[test]

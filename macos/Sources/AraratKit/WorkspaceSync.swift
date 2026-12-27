@@ -1227,7 +1227,8 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
-    private func pairingFailed(_ error: Error, candidate: String? = nil, now: ContinuousClock.Instant = .now) {
+    private func pairingFailed(_ error: Error, candidate: String? = nil, now start: ContinuousClock.Instant = .now) {
+        let now = max(start, .now)
         let reason = message(error)
         if reason == "Local edits changed during sync. Try again." {
             nextSync = now

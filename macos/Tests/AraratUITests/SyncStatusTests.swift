@@ -5734,6 +5734,25 @@ func interruptedRejoinWaitsBetweenRetirementChecks(_ missing: Bool) async throws
     }
 }
 
+@Test func aSlowRetirementCheckWaitsAfterTheFailureBeforeRetrying() async throws {
+    let (path, platform, store, slot) = try await statusParts()
+    try slot.save(joiningCredentials(slot, store: store, path: path), as: .rejoin)
+    var checks = 0
+    platform.relay = { request in
+        guard request.url.contains("/v1/retired/") else { throw CoreError.Store(message: "offline") }
+        checks += 1
+        if checks == 1 { Thread.sleep(forTimeInterval: 10) }
+        return SyncHttpResponse(retryAfter: nil, status: 404, body: Data())
+    }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    sync.tick()
+    let failed = ContinuousClock.now
+    sync.tick(now: failed + .seconds(5))
+    #expect(checks == 1)
+    sync.tick(now: failed + .seconds(10))
+    #expect(checks == 2)
+}
+
 @Test @MainActor func aRelaunchedMacCanCancelAnInterruptedRejoin() async throws {
     let (path, platform, store, slot) = try statusParts()
     let old = try slot.read(.group)
