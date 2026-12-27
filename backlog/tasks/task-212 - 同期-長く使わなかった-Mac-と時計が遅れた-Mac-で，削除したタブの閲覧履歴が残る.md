@@ -1,10 +1,10 @@
 ---
 id: TASK-212
 title: '同期: 長く使わなかった Mac と時計が遅れた Mac で，削除したタブの閲覧履歴が残る'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T00:32:26Z'
-updated_date: '2026-12-27T06:35:55Z'
+updated_date: '2026-12-27T08:45:48Z'
 labels: []
 dependencies:
   - TASK-181
@@ -37,4 +37,6 @@ TASK-181 の後も，次の 2 つでは，別の Mac で完全に削除したタ
 2026-12-26: 回収後の写しを置換した時も，別の Mac で消したタブの「戻る」「進む」の履歴を消す記録が作られない（reports/copy-replace-review-2-final.txt の (b)．試験は data/task133/review2-staged.rs）
 
 2026-12-27: 181 の #3 を含める．案: 置き換えの前後の検証済みの状態から削除を証明できる時だけ，履歴も消す．一律には消さない．139 の統合の後に出す．根拠: reports/board-triage-final.txt
+
+2026-12-27: Codex（history-purge）に出した．181 の #3 を含む
 <!-- SECTION:NOTES:END -->
