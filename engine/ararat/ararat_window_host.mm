@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <os/log.h>
 #include <utility>
 #include <cstdio>
 #include <set>
@@ -1065,8 +1066,13 @@ static void AraratInstallPeekRouting();
 static void AraratWaitForDownloads(std::vector<base::WeakPtr<Profile>> profiles);
 static NSString* g_opening_quit_command;
 static NSString* g_attempted_quit_command;
+static const GURL* g_requested_tab_url;
 
 void AraratInstallWindowFactory() {
+  content::g_ararat_use_blank_tab = [](const GURL& url) {
+    return search::IsWebUINewTabPageOrigin(url) &&
+           (!g_requested_tab_url || *g_requested_tab_url != url);
+  };
   AraratInstallPeekRouting();
   g_ararat_wait_for_downloads = &AraratWaitForDownloads;
   g_ararat_quit_url = [](base::OnceClosure quit) {
@@ -3511,6 +3517,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   else return;
   if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") == "menu")
     std::fprintf(stderr, "ararat-trace: menu navigate begin\n");
+  base::AutoReset<const GURL*> request(&g_requested_tab_url, &params.url);
   Navigate(&params);
   if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") == "menu")
     std::fprintf(stderr, "ararat-trace: menu navigate end\n");
@@ -4823,6 +4830,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     auto* contents = strip->GetWebContentsAt(i);
     ARTab* tab = tabs_[[NSValue valueWithPointer:contents]];
     if ([tab.liveId isEqualToString:target[@"live"]] && [tab.itemId isEqualToString:target[@"item"]]) {
+      base::AutoReset<const GURL*> request(&g_requested_tab_url, &parsed_url);
       content::NavigationController::LoadURLParams params(parsed_url);
       params.transition_type = ui::PAGE_TRANSITION_TYPED;
       return contents->GetController().LoadURLWithParamsForResult(params).has_value();
@@ -5005,6 +5013,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
           history.selected, std::string(), std::nullopt, !background, false, base::TimeTicks::Now(),
           base::Time::Now(), nullptr, sessions::SerializedUserAgentOverride(), {}, true, std::nullopt);
     } else {
+      base::AutoReset<const GURL*> request(&g_requested_tab_url, &parsed_url);
       contents = chrome::AddAndReturnTabAt(target, parsed_url, -1, !background);
     }
   }
@@ -5150,6 +5159,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     if (identity->history && [identity->item_id isEqualToString:itemId]) return;
     identity->item_id = [itemId copy];
     identity->history = itemId ? ararat::tab_history::TabHistory::Get().Bind(tab.contents, base::SysNSStringToUTF8(itemId), 0) : nullptr;
+    if (!core_->popup() && browser_ && browser_->GetTabStripModel()->GetActiveWebContents() == tab.contents)
+      [self syncTabs];
   }
 }
 
@@ -5184,7 +5195,17 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (index != TabStripModel::kNoTab) strip->ActivateTabAt(index);
 }
 
+- (void)recordNewTabPage:(ARTab*)tab {
+  auto* contents = tab.contents;
+  if (!contents || !search::IsWebUINewTabPageOrigin(contents->GetLastCommittedURL())) return;
+  static os_log_t log = os_log_create("net.iodine2.ararat", "lifecycle");
+  os_log(log, "new_tab_page chrome=%{public}d row=%{public}d active=%{public}d split=%{public}d popup=%{public}d private=%{public}d",
+         [tab.liveId hasPrefix:@"chrome-"], tab.itemId != nil, contents == [self presentedActiveContents],
+         split_frames_.count != 0, core_->popup(), core_->private_window());
+}
+
 - (void)noteNavigationForTab:(ARTab*)tab {
+  [self recordNewTabPage:tab];
   if (auto* contents = tab.contents) {
     if (auto* identity = static_cast<TabIdentity*>(contents->GetUserData(kTabIdentityKey))) identity->navigation_pending = true;
   }
@@ -5372,9 +5393,11 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 - (content::WebContents*)presentedActiveContents {
   content::WebContents* active = browser_ ? browser_->GetTabStripModel()->GetActiveWebContents() : nullptr;
   if (!core_->popup() && (workspace_page_hidden_ || workspace_remote_)) return nullptr;
-  if (active && split_frames_.count) {
+  if (active && !core_->popup()) {
     auto* identity = static_cast<TabIdentity*>(active->GetUserData(kTabIdentityKey));
-    if (!identity || !identity->item_id || !split_frames_[identity->item_id]) return nullptr;
+    if (!identity) return opening_item_ && !split_frames_.count ? active : nullptr;
+    if (!identity->item_id) return nullptr;
+    if (split_frames_.count && !split_frames_[identity->item_id]) return nullptr;
   }
   return active;
 }
@@ -5757,7 +5780,10 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
       if (view.superview == card) [view removeFromSuperview];
       contents->WasHidden();
     }
-    if (presenting && newly_presented) [tabs_[key] reserveSwitcherThumbnail];
+    if (presenting && newly_presented) {
+      [self recordNewTabPage:tabs_[key]];
+      [tabs_[key] reserveSwitcherThumbnail];
+    }
     if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-screen") == "dialogs") {
       auto* permission = permissions::PermissionRequestManager::FromWebContents(contents);
       if ([identity->item_id isEqualToString:@"close-split-b"] || (permission && permission->IsRequestInProgress())) {
@@ -5815,12 +5841,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   NSView* card = page_position_view_.superview;
   NSView* root = core_->GetNativeWindow().GetNativeNSWindow().contentView;
   if (!card || !root || card.window != root.window) return;
-  content::WebContents* active = browser_ ? browser_->GetTabStripModel()->GetActiveWebContents() : nullptr;
-  if (!core_->popup() && (workspace_page_hidden_ || workspace_remote_)) active = nullptr;
-  if (active && split_frames_.count) {
-    auto* identity = static_cast<TabIdentity*>(active->GetUserData(kTabIdentityKey));
-    if (!identity || !identity->item_id || !split_frames_[identity->item_id]) active = nullptr;
-  }
+  content::WebContents* active = [self presentedActiveContents];
   DevToolsContentsResizingStrategy strategy;
   content::WebContents* devtools = active ? DevToolsWindow::GetInTabWebContents(active, &strategy) : nullptr;
   NSRect pane = card.bounds;

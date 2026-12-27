@@ -2023,6 +2023,37 @@ func splitCommandsCreatesAndSelectsItsKeyTabOnceWithoutAnEngineSnapshot() async 
 }
 
 @Test @MainActor
+func standaloneNewTabWaitsForExplicitSelectionAfterRelaunch() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let session = WorkspaceSession()
+    let engine = try EngineAdapter(path: directory.appendingPathComponent("db").path, windowID: "restore", card: NSView(), session: session)
+    let (fake, host) = matrixFake()
+    let url = "chrome://newtab/"
+    let saved = try session.queue.sync { try #require(session.store?.createTab(windowId: "restore", url: url)) }
+    let item = try #require(saved.selectedId)
+    let rows = saved.spaces.flatMap(\.today)
+    #expect(rows.contains { $0.id == item && $0.url == url })
+    #expect(session.queue.sync { session.store?.restorationCandidate(windowId: "restore")?.id } == item)
+    var completed = false
+    session.restoringWindows = ["restore"]
+    session.finishCrashRecovery = { completed = true }
+    engine.attach(host)
+    engine.restoreSelection()
+    try await matrixWait { completed || !fake.opened.isEmpty }
+    #expect(completed && fake.opened.isEmpty)
+    engine.select(id: item, url: url)
+    try await matrixWait { fake.opened.count == 1 }
+    let tab = try #require(fake.entries.first)
+    tab.url = url
+    #expect(fake.active == item)
+    #expect(engine.pageMatchesSelection(item, rows: rows))
+    #expect(!engine.pageMatchesSelection("other", rows: rows))
+    engine.shutdown()
+}
+
+@Test @MainActor
 func splitRestorationFinishesAfterAllMembersHaveOpened() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

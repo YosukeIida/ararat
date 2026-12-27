@@ -2438,7 +2438,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if let id = oldSnapshot.selectedId,
        let row = oldSnapshot.spaces.flatMap({ $0.today + $0.pinned + $0.favorites }).first(where: { $0.id == id }),
        let url = row.url {
-      self.adapter?.select(id: id, url: url)
+      self.adapter?.select(id: id, url: url, automatic: true)
       if quitMode == "close" { FileHandle.standardError.write(Data("ararat-trace: reopen-select\n".utf8)) }
     }
     return false
@@ -2526,7 +2526,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let rows = space.map { $0.today + $0.pinned + $0.favorites } ?? []
     let visible = snapshot.selectedId.map { id in
       let owner = splitOwner(id, rows: rows)
-      return rows.contains { $0.id == owner } && adapter?.pageMatchesSyncSelection(id, rows: rows) != false
+      return rows.contains { $0.id == owner } && adapter?.pageMatchesSelection(id, rows: rows) != false
     } ?? false
     host?.setWorkspacePageHidden(!visible)
     peek.refreshPreferences()
@@ -2634,7 +2634,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
           itemRecord["id"] as? String == item, itemRecord["lifecycle"] as? String == "Open",
           let membership = itemRecord["membership"] as? [String: Any], membership["parent"] as? String == "today-default",
           let kind = itemRecord["kind"] as? [String: Any], let tab = kind["Tab"] as? [String: Any],
-          let url = tab["url"] as? String, url.isEmpty || url.hasPrefix("chrome://newtab/"),
+          let url = tab["url"] as? String, url.isEmpty || url == "about:blank",
           let windowBody = opened[windowKey]?.data(using: .utf8),
           let windowRecord = (try? JSONSerialization.jsonObject(with: windowBody)) as? [String: Any],
           windowRecord["id"] as? String == window, windowRecord["shown_space"] as? String == "default",
@@ -2701,7 +2701,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if let id = item ?? next.selectedId,
        let space = next.spaces.first(where: { $0.id == next.shownSpaceId }),
        let row = (space.today + space.pinned + space.favorites).first(where: { $0.id == id }),
-       let url = row.url { adapter?.select(id: id, url: url) }
+       let url = row.url { adapter?.select(id: id, url: url, automatic: item == nil) }
   }
 
   func restoreWorkspaceItem(_ id: String) {
@@ -9532,7 +9532,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
               let privateProfile = privateBrowsers[0]["profile_pointer"] as? String, !privateProfile.isEmpty, privateProfile != rootProfile,
               let tabs = childHost.tabs() as? [any ARTabAPI], tabs.count == 1,
               let item = tabs[0].itemId, !item.isEmpty, tabs[0].liveId != incognitoPrivateLive,
-              tabs[0].url.hasPrefix("chrome://newtab/"), childHost.activeItemId() == item,
+              tabs[0].url == "about:blank", childHost.activeItemId() == item,
               let adapter,
               adapter.session.queue.sync(execute: { adapter.session.store?.liveTab(item: item) }) == tabs[0].liveId,
               let before = quitBefore, let rows = captureCheckRows(),
