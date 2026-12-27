@@ -32,6 +32,7 @@ using Exception = media::CdmPromise::Exception;
 constexpr size_t kMaxSessions = 64;
 
 struct SessionRequest {
+  uint32_t key_request;
   std::string key_system;
   std::string type;
   base::span<const uint8_t> data;
@@ -60,7 +61,9 @@ std::optional<std::string> ReadString(base::SpanReader<const uint8_t>& reader) {
 std::optional<SessionRequest> Unpack(base::span<const uint8_t> bytes) {
   base::SpanReader<const uint8_t> reader(bytes);
   base::span<const uint8_t> magic;
-  if (!reader.ReadInto(4u, magic) || base::as_string_view(magic) != "cpsk") {
+  uint32_t key_request = 0;
+  if (!reader.ReadInto(4u, magic) || base::as_string_view(magic) != "cpsk" ||
+      !reader.ReadU32BigEndian(key_request)) {
     return std::nullopt;
   }
   std::optional<std::string> key_system = ReadString(reader);
@@ -70,7 +73,7 @@ std::optional<SessionRequest> Unpack(base::span<const uint8_t> bytes) {
         base::StartsWith(*key_system, base::StrCat({kFairPlayKeySystem, "."})))) {
     return std::nullopt;
   }
-  return SessionRequest(std::move(*key_system), std::move(*type),
+  return SessionRequest(key_request, std::move(*key_system), std::move(*type),
                         reader.remaining_span());
 }
 
@@ -173,7 +176,7 @@ void ProtectedMediaCdm::CreateSessionAndGenerateRequest(
     std::move(callback).Run(Failure(Exception::QUOTA_EXCEEDED_ERROR), "");
     return;
   }
-  if (!document_->TakeKeyRequest(request->data)) {
+  if (!document_->TakeKeyRequest(request->key_request, request->data)) {
     std::move(callback).Run(Failure(Exception::INVALID_STATE_ERROR), "");
     return;
   }

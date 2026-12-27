@@ -1,7 +1,8 @@
 // Copyright 2026 The Compass Authors. BSD-3-Clause; see third_party/compass/LICENSE.
 // Derived from Compass 647cb87e, media/webkit/public/mojom/webkit_player.mojom.
 // Changes: a player loads one playlist, for its whole life; the host answers whether
-// its document is protected; errors carry no text; no video, MediaSource or tracks.
+// its document is protected; a key request starts with its number, 32 bits big-endian;
+// errors carry no text; no video, MediaSource or tracks.
 
 module ararat.mojom;
 
@@ -26,7 +27,7 @@ interface ProtectedMediaPlayerClient {
   OnState(ProtectedMediaState state);
   OnEnded();
   OnError();
-  OnKeyRequest(array<uint8> init_data);
+  OnKeyRequest(array<uint8> numbered_init_data);
 };
 
 interface ProtectedMediaHost {

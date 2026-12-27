@@ -138,8 +138,11 @@ void FakeProtectedMediaPages::Answer(const base::DictValue& message) {
     Send(base::DictValue().Set("op", "state").Set("time", 0.0).Set("rate", 0.0)
              .Set("enough", true).Set("duration", 30.0));
     Send(base::DictValue().Set("op", "needkey").Set(
-        "data", base::Base64Encode(base::StrCat(
-                    {"skd://key-", base::NumberToString(generation_)}))));
+        "data",
+        base::Base64Encode(
+            key.empty() ? base::StrCat({"skd://key-",
+                                        base::NumberToString(generation_)})
+                        : key)));
   } else if (op == "seek") {
     Send(base::DictValue()
              .Set("op", "state")

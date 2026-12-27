@@ -12,10 +12,13 @@
 #include "ararat/core/ararat_protected_media_player.h"
 #include "ararat/core/ararat_protected_media_sites.h"
 #include "base/base64.h"
+#include "base/containers/extend.h"
+#include "base/containers/to_vector.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/no_destructor.h"
+#include "base/numerics/byte_conversions.h"
 #include "base/strings/string_number_conversions.h"
 #include "content/public/browser/back_forward_cache.h"
 #include "content/public/browser/render_frame_host.h"
@@ -148,19 +151,14 @@ void ProtectedMediaDocument::FailRequests(const base::UnguessableToken* owner) {
 }
 
 bool ProtectedMediaDocument::TakeKeyRequest(
+    uint32_t number,
     base::span<const uint8_t> session_data) {
-  auto best = key_requests_.end();
-  for (auto it = key_requests_.begin(); it != key_requests_.end(); ++it) {
-    if (it->size() <= session_data.size() &&
-        std::ranges::equal(*it, session_data.first(it->size())) &&
-        (best == key_requests_.end() || it->size() > best->size())) {
-      best = it;
-    }
-  }
-  if (best == key_requests_.end()) {
+  auto it = key_requests_.find(number);
+  if (it == key_requests_.end() || it->second.size() > session_data.size() ||
+      !std::ranges::equal(it->second, session_data.first(it->second.size()))) {
     return false;
   }
-  key_requests_.erase(best);
+  key_requests_.erase(it);
   return true;
 }
 
@@ -297,8 +295,12 @@ void ProtectedMediaDocument::OnPageMessage(std::string_view json) {
     if (player_ && bytes && !bytes->empty() &&
         bytes->size() <= media::limits::kMaxInitDataLength &&
         key_requests_.size() < kMaxKeyRequests) {
-      key_requests_.push_back(*bytes);
-      player_->OnKeyRequest(*bytes);
+      const uint32_t number = ++last_key_request_;
+      std::vector<uint8_t> numbered =
+          base::ToVector(base::U32ToBigEndian(number));
+      base::Extend(numbered, *bytes);
+      key_requests_.emplace(number, std::move(*bytes));
+      player_->OnKeyRequest(numbered);
     }
   } else if (const std::string* session = message->FindString("session")) {
     for (auto& [id, cdm] : cdms_) {

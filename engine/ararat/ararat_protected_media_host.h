@@ -51,7 +51,7 @@ class ProtectedMediaDocument
                size_t payload,
                const base::UnguessableToken& owner,
                ReplyCallback callback);
-  bool TakeKeyRequest(base::span<const uint8_t> session_data);
+  bool TakeKeyRequest(uint32_t number, base::span<const uint8_t> session_data);
   std::string NextSessionId();
   void PlayerGone();
   void RemoveCdm(const base::UnguessableToken& id);
@@ -102,7 +102,8 @@ class ProtectedMediaDocument
 
   int generation_ = 0;
   std::unique_ptr<ProtectedMediaPlayer> player_;
-  std::vector<std::vector<uint8_t>> key_requests_;
+  uint32_t last_key_request_ = 0;
+  std::map<uint32_t, std::vector<uint8_t>> key_requests_;
   std::map<base::UnguessableToken, std::unique_ptr<ProtectedMediaCdm>> cdms_;
   int next_session_ = 0;
 

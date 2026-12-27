@@ -256,7 +256,7 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | `ararat_protected_media_sites.{h,cc}` | 対象の文書の判定，SafariのUser-Agent，許可するメディアのホスト | `media/webkit/common/webkit_player_features.{h,cc}` | 120行 |
 | `ararat_protected_media_playlist.{h,cc}` | プレイリストの検査と再構成（4.1節） | 新規 | 220行 |
 | `ararat_protected_media_user_agent.{h,cc}` | WebContentsごとの観察者と，転送を止めるthrottle．navigationごとにUser-Agentの上書きを付け外しし，上書きを付けてcommitした文書に，文書の状態を作成する | `media/webkit/browser/present_as_user_agent.{h,cc}` | 110行 |
-| `ararat_protected_media_host.{h,cc}` | frameごとのMojoの窓口と，文書ごとの状態（再生ページ，プレイヤー，読み込みの世代，CDMの表）．文書，設定，プロファイルを検査する | `media/webkit/browser/webkit_player_factory_impl.{h,cc}` | 300行 |
+| `ararat_protected_media_host.{h,cc}` | frameごとのMojoの窓口と，文書ごとの状態（再生ページ，プレイヤー，読み込みの世代，CDMの表）．文書，設定，プロファイルを検査し，鍵の要求に番号を付ける | `media/webkit/browser/webkit_player_factory_impl.{h,cc}` | 300行 |
 | `ararat_protected_media_player.{h,cc}` | プレイヤー1つ．読み込み，速度，シーク，音量，タブの消音，音が出ている状態，区間の取得 | `media/webkit/browser/webkit_player_impl.{h,cc}` | 340行 |
 | `ararat_protected_media_cdm.{h,cc}` | `media.mojom.ContentDecryptionModule`の実装．sessionの所属と世代，大きさと数の上限 | `media/webkit/browser/webkit_cdm.{h,cc}` | 400行 |
 | `ararat_protected_media_page.{h,mm}` | 再生ページのinterface（ヘッダー．段階1で作成した）と，その本物．非表示の窓，WKWebView，メッセージの往復，scheme handler，content rule list，WebKitのprocessの終了の検出 | `media/webkit/browser/webkit_player_page.{h,mm}` | 380行 |
@@ -369,7 +369,7 @@ browserが，文書ごとに次の物を持つ．CompassはCDMが再生ページ
 | プレイヤー | rendererのURL用のdemuxerの作成 | Mojoの切断，別のプレイヤーへの交替，再生ページの破棄 | 文書の状態 |
 | 読み込みの世代 | プレイヤーの作成（`CreatePlayer`）ごとに1増える | 次の`CreatePlayer`，再生ページの破棄 | 文書の状態 |
 | CDM | BlinkのMediaKeysの作成 | Mojoの切断（MediaKeysが回収された時），文書の破棄 | 文書の状態 |
-| 鍵の要求 | 現在の`<video>`の`webkitneedkey` | sessionに結び付けた時，世代の交替，再生ページの破棄 | 文書の状態．世代ごとに，初期化データを覚える |
+| 鍵の要求 | 現在の`<video>`の`webkitneedkey` | sessionに結び付けた時，世代の交替，再生ページの破棄 | 文書の状態．browserが，文書の中で重ならない番号を付け，番号ごとに初期化データを覚える |
 | session | `CreateSessionAndGenerateRequest` | ページの`close`，世代の交替，再生ページの破棄，CDMの破棄 | CDM．作成の時の世代と，結び付けた鍵の要求を記録する |
 
 決まりは次の8つである．
@@ -381,9 +381,11 @@ browserが，文書ごとに次の物を持つ．CompassはCDMが再生ページ
 5. sessionは，作成の時の世代に属する．世代が替わると，browserはそのsessionを閉じ，`OnSessionClosed`を1回送る．browserが持っていないsession，閉じたsessionへの`update`と`remove`は，再生ページに送らずに失敗で返す．`close`は成功で返す．
 6. CDMは再生ページを持たない．要求のたびに，文書の現在の再生ページを使う．再生ページの再作成は，次の読み込みだけで行う．sessionの作成には現在の世代の鍵の要求が必要で（決まり8），再生ページが無い時は要求も無いためである．再作成の後の最初のsessionの作成で，新しい再生ページにそのCDMのWebKitの鍵を作成する．
 7. Chromiumの要素には，FairPlayのMediaKeysを関連付けない．Safariの層の`webkitSetMediaKeys`は，`webkitKeys`の値を替えるだけで，Blinkの`setMediaKeys`を呼ばない．再生ページは，sessionの作成の時に，そのCDMの鍵を現在の`<video>`に付ける．Araratの`media::Renderer`は，`SetCdm`にはどのCDMでも失敗を返す．
-8. sessionの作成は，そのデータが，現在の世代の，まだ結び付けていない鍵の要求の初期化データで始まる時だけ，再生ページに送る．送る時に，その要求をsessionに結び付ける．当てはまる要求が無い作成は，再生ページに送らず，`<video>`の鍵も替えずに，失敗で返す．
+8. sessionの作成は，答える鍵の要求の番号を持つ．番号は，Safariの層が，ページが`createSession`を呼んだ時に，内部のMediaKeysを待つ前に決める．browserは，その番号の要求が現在の世代にまだ結び付かずに残っていて，データがその要求の初期化データで始まる時だけ，再生ページに送る．送る時に，その要求をsessionに結び付ける．当てはまらない作成は，再生ページに送らず，`<video>`の鍵も替えずに，失敗で返す．
 
-決まり8の理由は次のとおりである．Safariの層の`createSession`は，内部のMediaKeysの作成を待ってからbrowserに届く（`safari_page.js:283-309`）．その間に曲が替わると，前の曲の要求が新しい世代に届き，作成の時の世代を記録するだけでは，新しい`<video>`の鍵が前の曲のCDMの物に替わる．WebKitは，旧式のsessionを，その`<video>`が待っている鍵の要求に，データの先頭の鍵のURIで1回だけ結び付ける（WebKitの公開ソースの`CDMSessionAVFoundationObjC::generateKeyRequest`と`takeRequestForKeyURI`．mainを2026-12-27に読んだ．2.1節の確認2の結果と合う）．browserは，同じ照合を，鍵を替える前に行う．Safariで通る`createSession`のデータは，鍵の要求の初期化データで始まるので，この照合はSafariで通る要求を拒否しない見込みである．Spotifyのデータの形は，段階3の前半で記録する（2.2節）．
+決まり8の理由は次のとおりである．Safariの層の`createSession`は，内部のMediaKeysの作成を待ってからbrowserに届く（`safari_page.js:283-309`）．その間に曲が替わると，前の曲の要求が新しい世代に届き，作成の時の世代を記録するだけでは，新しい`<video>`の鍵が前の曲のCDMの物に替わる．初期化データの照合だけでも足りない．同じ曲を読み込み直した時は，前後の初期化データが同じなので，遅れて届いた前の曲のsessionが，新しい曲の要求を使ってしまう．WebKitは，旧式のsessionを，その`<video>`が待っている鍵の要求に，データの先頭の鍵のURIで1回だけ結び付ける（WebKitの公開ソースの`CDMSessionAVFoundationObjC::generateKeyRequest`と`takeRequestForKeyURI`．mainを2026-12-27に読んだ．2.1節の確認2の結果と合う）．browserは，同じ照合を，鍵を替える前に行う．Safariで通る`createSession`のデータは，鍵の要求の初期化データで始まるので，この照合はSafariで通る要求を拒否しない見込みである．Spotifyのデータの形は，段階3の前半で記録する（2.2節）．
+
+番号は次のように運ぶ．browserは，初期化データの前に32ビットの番号（ビッグエンディアン）を付けて，rendererに渡す．Safariの層は，`encrypted`のイベントから番号を外して覚え，ページには元の初期化データだけを見せる．`createSession`のデータの先頭と一致する要求のうち，最も長い物，同じ長さなら最後に届いた物を選び，番号を包みの中に入れる．一致する物が無い時の番号は0で，browserが拒否する．覚える要求は，browserの上限と同じ64件までである．再生ページに渡す`create`のデータには番号を入れない．番号は，rendererを信用するための物ではない．browserは，番号とデータの両方を，自分の記録と照合する．
 
 決まり7の理由は次のとおりである．URLの再生では，Chromiumの側の関連付けは復号に使われない（`webkit_renderer.cc:79-103`，`webkit_player.html:222-226`）．一方で，Blinkは，既にMediaKeysがある要素に別の物を設定する時と外す時に，最初に現在の物を外そうとし（`third_party/blink/renderer/modules/encryptedmedia/html_media_element_encrypted_media.cc` 159:203-229），`WebMediaPlayerImpl`はそれを拒否する（`web_media_player_impl.cc` 159:1674-1688）．Compassはこの拒否をpatchで外している．Araratは関連付けそのものを行わないので，拒否は起きず，patchも不要になる．本物のSafariでも，旧式の`webkitSetMediaKeys`は標準の`mediaKeys`を変えない．ページから見える違いは，標準の`video.mediaKeys`が空のままになる事である．再確認は，鍵を外した後と交換した後も前の鍵のsessionが使える事を，Safariとの違いとして挙げた．同じWebKitのソースでは，鍵の応答はsessionが結び付いた読み込みの要求に届き（`update`），sessionの解放は何もしない（`releaseKeys`）．要素から鍵を外す操作が，届いた鍵を取り消す処理は見つからなかったので，下の表の該当の2行は変えない．実際の鍵では確かめていない．
 
@@ -394,7 +396,7 @@ browserが，文書ごとに次の物を持つ．CompassはCDMが再生ページ
 | 同じ要素に新しい`src`（曲送り） | 新しいプレイヤーが再生する側になり，世代が1増える．前のプレイヤーの切断が後から届いても，何も変わらない | 新しい`<video>`を作成する．前の`<video>`，鍵，sessionを破棄する | 前の曲のsessionが閉じる．新しい曲の`webkitneedkey`が届く |
 | 再生中に，別の要素が読み込む | 同じ．前のプレイヤーにエラーを1回返す | 同じ | 前の要素が`error`になり，音は新しい要素の物に替わる |
 | 前の曲の鍵の応答が，曲送りの後に届く | sessionは閉じているので，失敗で返す | 届かない | 前の曲のsessionに`webkitkeyerror`が出る．新しい曲には影響しない |
-| 前の曲の`createSession`が，曲送りの後に届く（内部のMediaKeysの作成を待つ間に`src`が替わった） | 現在の世代に当てはまる鍵の要求が無いので，失敗で返す | 届かない．`<video>`の鍵は替わらない | 前の曲のsessionに`webkitkeyerror`が出る．新しい曲には影響しない |
+| 前の曲の`createSession`が，曲送りの後に届く（内部のMediaKeysの作成を待つ間に`src`が替わった） | 番号の要求が現在の世代に無いので，失敗で返す．前後の初期化データが同じ時も同じである | 届かない．`<video>`の鍵は替わらない | 前の曲のsessionに`webkitkeyerror`が出る．新しい曲には影響しない |
 | 前の曲の`seeked`，`ended`，`state`，`error`が遅れて届く | 世代が違うので捨てる | 変化なし | 影響しない |
 | `webkitSetMediaKeys(null)` | 届かない | 変化なし．鍵はsessionが閉じる時に破棄される | `webkitKeys`が`null`になる |
 | 鍵Aを付けた要素に鍵Bを付ける | 届かない | Bで最初のsessionを作成する時に，現在の`<video>`の鍵をBに替える | `webkitKeys`がBになる |
@@ -532,6 +534,7 @@ Compassには，WebKitが自分で止まった時の処理が無い．メディ�
 | 再生ページがsessionのidを付ける | browserが付ける | 再生ページが返すidの長さと重なりを検査せずに済み，返事の前に届いた通知も，どのsessionの物か分かる |
 | 再生ページのエラーの文字列を固定の番号に変え，操作の名前や番号を記録する | 番号も渡さず，記録も出さない | rendererの動作は番号で変わらない．記録は，段階2で必要になった項目だけを加える |
 | 検査を`--ararat-check`に加える | エンジンのunit testとbrowser test | 8.1節 |
+| 鍵の要求を，初期化データの照合だけでsessionに結び付ける | browserが付けた番号と，初期化データの両方で結び付ける | 同じ曲の読み込み直しでは，前後の初期化データが同じである（3.6節） |
 
 ### 3.11 再生ページとの約束
 
@@ -744,12 +747,12 @@ Compassは，Safariのページで，Blinkの`AudioVideoTracks`をprocess全体�
 | 159-163 | 初期化データの種類の記録（`needKeyTypes`，`keyOf`） | 削る．387行の参照も一緒に削る | 定義だけを削ると，`forwardNeedKey`が387行で例外になり，`webkitneedkey`が1度も届かない．種類は`skd`だけなので，記録が不要である |
 | 165-187 | `createSession`のデータをAppleのサンプルの形式で解析する処理 | 削る．269行の参照も一緒に削る | `skd`の要求では使わない．MSEのサイト用である |
 | 189-234 | `WebKitMediaKeyError`，`WebKitMediaKeySession` | 必要 | 鍵の要求と応答の中継 |
-| 236-257 | `skd`の要求を包む | 必要 | 再生ページが開く形式（`webkit_player.html:80-97`） |
+| 236-257 | `skd`の要求を包む | 必要．鍵の要求の番号を加える | browserが開く形式（元は`webkit_player.html:80-97`）．番号は3.6節の決まり8 |
 | 258-262 | 最後の`encrypted`の種類（ページ全体で1つの変数） | 削る | 下の2行の書き直しで不要になる |
-| 264-318 | sessionの作成 | 書き直す | 265-271行を，常に`skd`として包む形にする．証明書を設定する分岐（285-287行）を削る |
+| 264-318 | sessionの作成 | 書き直す | 265-271行を，常に`skd`として包む形にする．答える鍵の要求の番号を，内部のMediaKeysを待つ前に決める．証明書を設定する分岐（285-287行）を削る |
 | 320-349 | `WebKitMediaKeys` | 必要 | ページが直接呼ぶ |
 | 351-373 | `webkitKeys`，`webkitSetMediaKeys` | 書き直す | 369-371行の，Blinkの`setMediaKeys`の呼び出しを削る（3.6節の決まり7） |
-| 374-390 | `encrypted`を`webkitneedkey`に変える | 書き直す | 387-388行を削り，種類が`skd`のイベントだけを変える．Chromium自身が出したイベントだけを変える条件は残す |
+| 374-390 | `encrypted`を`webkitneedkey`に変える | 書き直す | 387-388行を削り，種類が`skd`のイベントだけを変える．初期化データから番号を外して覚える．Chromium自身が出したイベントだけを変える条件は残す |
 | 391-411 | 文書の外の要素にもlistenerを付ける | 必要 | Spotifyのために加えた部分である（commit 5e4182ce） |
 | 413-416 | 3つのクラスを`window`に公開する | 必要 | ページが存在を確認する |
 
@@ -814,7 +817,7 @@ Araratの描画（C1，タブのviewをページのカードに置く方式．`d
 | 対象の判定 | `open.spotify.com`のトップレベルの文書だけ．browserが判定する（5.1節） | 1 |
 | 接続先 | WebKitは通信しない．browserが取得するのは，許可するホストのhttpsのURLだけで，要求は4.1節の6の値に固定する．手元のアドレスとプロキシ経由の接続には，HTTPの要求を送らない | 2 |
 | 区間の受け渡し | 範囲はbrowserが決め，応答の範囲と長さを検査する．取り消されたtaskには何も返さない（4.1節の4と5） | 2 |
-| 鍵の要求の対応 | 現在の世代の鍵の要求に当てはまらないsessionを作成しない（3.6節の決まり8） | 1 |
+| 鍵の要求の対応 | 現在の世代の鍵の要求に，番号と初期化データの両方で当てはまらないsessionを作成しない（3.6節の決まり8） | 1 |
 | User-Agent | 一覧の外のホストに，SafariのUser-Agentを送らない．POSTのままの転送は止める（5.1節） | 1 |
 | ディスクに残さない | WebKitは非永続のdata storeだけを使い，アプリを終了すると消える．区間は，ChromiumのHTTPキャッシュに入れない．段階3は，専用のユーザーデータのディレクトリで行う | 2，3 |
 | 記録 | 内容を記録に出さない（4.4節） | 1 |

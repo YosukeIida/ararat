@@ -11,6 +11,7 @@
 #include "ararat/core/ararat_protected_media_host.h"
 #include "ararat/core/ararat_protected_media_sites.h"
 #include "ararat/core/ararat_protected_media_user_agent.h"
+#include "base/base64.h"
 #include "base/files/file_util.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
@@ -239,6 +240,14 @@ class ProtectedMediaBrowserTestBase : public InProcessBrowserTest {
                          base::NumberToString(code), "&", to});
   }
 
+  void AskForKey(std::string_view request) {
+    ASSERT_TRUE(content::ExecJs(
+        tab(), "void (window.asked = next(element, 'webkitneedkey'))"));
+    pages_.Send(base::DictValue().Set("op", "needkey").Set(
+        "data", base::Base64Encode(request)));
+    EXPECT_EQ(Run("return text((await asked).initData)"), std::string(request));
+  }
+
   void SubmitPost(std::string_view url) {
     EXPECT_TRUE(content::ExecJs(tab(), content::JsReplace(R"(
       const form = document.createElement('form');
@@ -331,6 +340,9 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaPlaybackTest, KeyRequestsArriveOnce) {
                                (e) => requests.push(text(e.initData)));
       element.onwebkitneedkey = (e) => requests.push('on ' + text(e.initData));
       element.addEventListener('encrypted', (e) => {
+        if (e.isTrusted) requests.push('raw ' + text(e.initData));
+      });
+      element.addEventListener('encrypted', (e) => {
         if (e.isTrusted) {
           element.dispatchEvent(new MediaEncryptedEvent('encrypted', {
             initDataType: 'skd', initData: new Uint8Array([1]).buffer}));
@@ -341,7 +353,8 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaPlaybackTest, KeyRequestsArriveOnce) {
       seen.push(requests.join());
     }
     return seen.join(' | ');
-  )"), "skd://key-1,on skd://key-1 | skd://key-2,on skd://key-2");
+  )"), "skd://key-1,on skd://key-1,raw skd://key-1 | "
+       "skd://key-2,on skd://key-2,raw skd://key-2");
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaPlaybackTest, KeysGoThereAndBack) {
@@ -429,6 +442,52 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest,
     return [request, ...late.seen, ...current.seen].join();
   )"), "skd://key-3,error,message:spc-2");
   EXPECT_EQ(pages_.Count("create"), before + 1);
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest,
+                       ASessionMadeWhileTheSameTrackRestartsIsRefused) {
+  pages_.key = "skd://same";
+  const int before = pages_.Count("create");
+  EXPECT_EQ(Run(R"(
+    let release;
+    const gate = new Promise((resolve) => release = resolve);
+    const create = MediaKeySystemAccess.prototype.createMediaKeys;
+    MediaKeySystemAccess.prototype.createMediaKeys = async function() {
+      await gate;
+      return create.call(this);
+    };
+    const slow = new WebKitMediaKeys('com.apple.fps.1_0');
+    const old = await load(element);
+    const late = start(slow, old + ' old');
+    const request = await load(element);
+    release();
+    await Promise.race([next(late, 'webkitkeyerror'),
+                        next(late, 'webkitkeymessage')]);
+    const current = start(slow, request + ' new');
+    await Promise.race([next(current, 'webkitkeyerror'),
+                        next(current, 'webkitkeymessage')]);
+    return [old === request, ...late.seen, ...current.seen].join();
+  )"), "true,error,message:spc-2");
+  EXPECT_EQ(pages_.Count("create"), before + 1);
+  EXPECT_EQ(*pages_.Last("create").FindString("data"),
+            base::Base64Encode("skd://same new"));
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest,
+                       ASessionTakesTheKeyRequestItsDataNames) {
+  AskForKey("skd://a");
+  AskForKey("skd://a/longer");
+  EXPECT_EQ(Run(R"(
+    const seen = [];
+    for (const data of ['skd://a/longer', 'skd://a and more', 'skd://a',
+                        'skd://unknown']) {
+      const session = start(keys, data);
+      await Promise.race([next(session, 'webkitkeyerror'),
+                          next(session, 'webkitkeymessage')]);
+      seen.push(...session.seen);
+    }
+    return seen.join();
+  )"), "message:spc-2,message:spc-3,error,error");
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, KeysAreRemovedAndExchanged) {

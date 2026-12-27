@@ -1,7 +1,8 @@
 // Copyright 2026 The Compass Authors. BSD-3-Clause; see third_party/compass/LICENSE.
 // Derived from Compass 647cb87e, media/webkit/renderer/safari_page.js.
-// Changes: only "skd" key requests, packed as they come, and AAC audio; the element's
-// standard MediaKeys are left alone; no server certificate and no stored-value cleanup.
+// Changes: only "skd" key requests, and AAC audio; a session names the browser's number
+// of the key request it answers; the element's standard MediaKeys are left alone; no
+// server certificate and no stored-value cleanup.
 R"JS((() => {
   'use strict';
   const defineProperty = Object.defineProperty;
@@ -143,14 +144,30 @@ R"JS((() => {
     eventHandlerProperty(WebKitMediaKeySession.prototype, type);
   }
 
-  function packSkdRequest(keySystem, type, bytes) {
+  const MAX_KEY_REQUESTS = 64;
+  const keyRequests = [];
+  function takeKeyRequest(bytes) {
+    let best = -1;
+    keyRequests.forEach(({initData}, i) => {
+      if (initData.every((byte, at) => byte === bytes[at]) &&
+          (best < 0 || initData.length >= keyRequests[best].initData.length)) {
+        best = i;
+      }
+    });
+    return best < 0 ? 0 : keyRequests.splice(best, 1)[0].number;
+  }
+
+  function packSkdRequest(number, keySystem, type, bytes) {
     const encoder = new TextEncoder();
-    const parts = [encoder.encode('cpsk')];
+    const uint32 = (value) => {
+      const out = new Uint8Array(4);
+      new DataView(out.buffer).setUint32(0, value);
+      return out;
+    };
+    const parts = [encoder.encode('cpsk'), uint32(number)];
     for (const text of [keySystem, type || 'video/mp4']) {
       const encoded = encoder.encode(text);
-      const length = new Uint8Array(4);
-      new DataView(length.buffer).setUint32(0, encoded.byteLength);
-      parts.push(length, encoded);
+      parts.push(uint32(encoded.byteLength), encoded);
     }
     parts.push(bytes);
     const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
@@ -172,6 +189,7 @@ R"JS((() => {
       target.dispatchEvent(event('webkitkeyerror', {}));
     };
     internals.set(target, self);
+    const keyRequest = takeKeyRequest(bytes);
 
     self.ready = (async () => {
       const mediaKeys = await internals.get(keys).mediaKeys;
@@ -197,7 +215,7 @@ R"JS((() => {
         }
       });
       await session.generateRequest(
-          'skd', packSkdRequest(keys.keySystem, type, bytes));
+          'skd', packSkdRequest(keyRequest, keys.keySystem, type, bytes));
       self.sessionId = session.sessionId;
       return session;
     })();
@@ -265,7 +283,11 @@ R"JS((() => {
       return;
     }
     forwarded.add(e);
-    const initData = new Uint8Array(e.initData);
+    const number = new DataView(e.initData).getUint32(0);
+    const initData = new Uint8Array(e.initData.slice(4));
+    defineProperty(e, 'initData', {value: initData.buffer});
+    keyRequests.push({number, initData: initData.slice()});
+    if (keyRequests.length > MAX_KEY_REQUESTS) keyRequests.shift();
     e.target.dispatchEvent(event('webkitneedkey', {initData}));
   }
   addListener.call(window, 'encrypted', forwardNeedKey, true);

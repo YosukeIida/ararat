@@ -43,8 +43,10 @@ std::vector<uint8_t> Bytes(std::string_view text) {
 }
 
 std::vector<uint8_t> SessionData(std::string_view request,
+                                 uint32_t number = 1,
                                  std::string_view key_system = "com.apple.fps.1_0") {
   std::vector<uint8_t> out = Bytes("cpsk");
+  base::Extend(out, base::U32ToBigEndian(number));
   for (std::string_view text : {key_system, std::string_view("video/mp4")}) {
     base::Extend(out, base::U32ToBigEndian(text.size()));
     base::Extend(out, Bytes(text));
@@ -61,12 +63,15 @@ class Player : public mojom::ProtectedMediaPlayerClient {
   void OnEnded() override { ++ended; }
   void OnError() override { ++errors; }
   void OnKeyRequest(const std::vector<uint8_t>& init_data) override {
-    key_requests.emplace_back(init_data.begin(), init_data.end());
+    const auto [number, request] = base::span(init_data).split_at<4>();
+    numbers.push_back(base::U32FromBigEndian(number));
+    key_requests.emplace_back(request.begin(), request.end());
   }
 
   mojo::Remote<mojom::ProtectedMediaPlayer> remote;
   mojo::Receiver<mojom::ProtectedMediaPlayerClient> client{this};
   std::vector<mojom::ProtectedMediaStatePtr> states;
+  std::vector<uint32_t> numbers;
   std::vector<std::string> key_requests;
   int ended = 0;
   int errors = 0;
@@ -232,7 +237,7 @@ TEST_F(ProtectedMediaBrowserTest, ANewLoadEndsThePreviousOnesSessions) {
   first.reset();
   Settle();
   EXPECT_EQ(pages_.Count("rate"), 0);
-  EXPECT_TRUE(cdm->Create(SessionData("skd://key-2")).first->success);
+  EXPECT_TRUE(cdm->Create(SessionData("skd://key-2", 2)).first->success);
 }
 
 TEST_F(ProtectedMediaBrowserTest, ALateSessionOfThePreviousLoadIsNotSent) {
@@ -246,8 +251,23 @@ TEST_F(ProtectedMediaBrowserTest, ALateSessionOfThePreviousLoadIsNotSent) {
   EXPECT_EQ(late->exception, Exception::INVALID_STATE_ERROR);
   EXPECT_EQ(pages_.Count("create"), 0);
 
-  EXPECT_TRUE(new_keys->Create(SessionData("skd://key-2")).first->success);
+  EXPECT_TRUE(new_keys->Create(SessionData("skd://key-2", 2)).first->success);
   EXPECT_EQ(pages_.Count("create"), 1);
+}
+
+TEST_F(ProtectedMediaBrowserTest, TheSameTrackAgainIsAnotherKeyRequest) {
+  pages_.key = "skd://same";
+  auto cdm = CreateCdm();
+  auto first = Load();
+  auto second = Load();
+  EXPECT_EQ(first->key_requests, second->key_requests);
+  ASSERT_EQ(first->numbers, std::vector<uint32_t>{1});
+  ASSERT_EQ(second->numbers, std::vector<uint32_t>{2});
+
+  EXPECT_EQ(cdm->Create(SessionData("skd://same", 1)).first->exception,
+            Exception::INVALID_STATE_ERROR);
+  EXPECT_EQ(pages_.Count("create"), 0);
+  EXPECT_TRUE(cdm->Create(SessionData("skd://same", 2)).first->success);
 }
 
 TEST_F(ProtectedMediaBrowserTest, AKeyRequestStartsOneSession) {
@@ -258,12 +278,22 @@ TEST_F(ProtectedMediaBrowserTest, AKeyRequestStartsOneSession) {
   EXPECT_EQ(pages_.Count("create"), 1);
 }
 
-TEST_F(ProtectedMediaBrowserTest, TheLongestMatchingKeyRequestIsTaken) {
+TEST_F(ProtectedMediaBrowserTest, ASessionStartsWithTheKeyRequestItNames) {
   auto cdm = CreateCdm();
   auto player = Load();
   AskForKey("skd://key-1/longer");
-  EXPECT_TRUE(cdm->Create(SessionData("skd://key-1/longer")).first->success);
-  EXPECT_TRUE(cdm->Create(SessionData("skd://key-1")).first->success);
+  for (const auto& [request, number] :
+       std::vector<std::pair<std::string, uint32_t>>{
+           {"skd://key-1/longer", 0},
+           {"skd://key-1/longer", 3},
+           {"skd://key-1", 2},
+           {"skd://another/longer", 2}}) {
+    EXPECT_FALSE(cdm->Create(SessionData(request, number)).first->success)
+        << request << " " << number;
+  }
+  EXPECT_EQ(pages_.Count("create"), 0);
+  EXPECT_TRUE(cdm->Create(SessionData("skd://key-1/longer", 2)).first->success);
+  EXPECT_TRUE(cdm->Create(SessionData("skd://key-1", 1)).first->success);
 }
 
 TEST_F(ProtectedMediaBrowserTest, SessionsKeepTheKeysTheyWereMadeWith) {
@@ -273,7 +303,7 @@ TEST_F(ProtectedMediaBrowserTest, SessionsKeepTheKeysTheyWereMadeWith) {
   AskForKey("skd://second");
   EXPECT_TRUE(a->Create(SessionData("skd://key-1")).first->success);
   const std::string first = *pages_.Last("create").FindString("cdm");
-  EXPECT_TRUE(b->Create(SessionData("skd://second")).first->success);
+  EXPECT_TRUE(b->Create(SessionData("skd://second", 2)).first->success);
   EXPECT_NE(*pages_.Last("create").FindString("cdm"), first);
 }
 
@@ -297,13 +327,44 @@ TEST_F(ProtectedMediaBrowserTest, ALostCdmClosesItsSessionsAndFailsItsRequests) 
   auto other = CreateCdm();
   auto player = Load();
   AskForKey("skd://second");
-  cdm->Create(SessionData("skd://key-1"));
-  const std::string session = other->Create(SessionData("skd://second")).second;
+  const std::string lost = cdm->Create(SessionData("skd://key-1")).second;
+  const std::string session =
+      other->Create(SessionData("skd://second", 2)).second;
+  for (const char* request : {"skd://a", "skd://b", "skd://c"}) {
+    AskForKey(request);
+  }
+
+  pages_.silent = {"create", "update"};
+  int answers = 0;
+  other->remote->UpdateSession(
+      session, Bytes("ckc"),
+      base::BindLambdaForTesting(
+          [&](CdmPromiseResultPtr result) { ++answers; }));
+  for (const auto& data :
+       {SessionData("skd://a", 3), SessionData("skd://b", 4)}) {
+    cdm->remote->CreateSessionAndGenerateRequest(
+        media::CdmSessionType::kTemporary, media::EmeInitDataType::SKD, data,
+        base::DoNothing());
+  }
+  for (int i = 0; i < 61; ++i) {
+    cdm->remote->UpdateSession(lost, Bytes("ckc"), base::DoNothing());
+  }
+  Settle();
+  EXPECT_EQ(other->Create(SessionData("skd://c", 5)).first->exception,
+            Exception::QUOTA_EXCEEDED_ERROR);
+
   cdm.reset();
   Settle();
   EXPECT_EQ(pages_.Count("drop"), 1);
+  EXPECT_EQ(pages_.Count("close"), 2);
   EXPECT_TRUE(other->closed.empty());
-  EXPECT_TRUE(other->Update(session, Bytes("ckc"))->success);
+  EXPECT_EQ(answers, 0);
+
+  pages_.silent = {"update"};
+  EXPECT_TRUE(other->Create(SessionData("skd://c", 5)).first->success);
+  task_environment()->FastForwardBy(base::Seconds(20));
+  EXPECT_EQ(pages_.Count("close"), 2);
+  EXPECT_EQ(answers, 1);
 }
 
 TEST_F(ProtectedMediaBrowserTest, TheEndOfWebKitFailsEverythingOnceAndReloads) {
@@ -340,7 +401,8 @@ TEST_F(ProtectedMediaBrowserTest, TheEndOfWebKitFailsEverythingOnceAndReloads) {
   auto again = Load();
   EXPECT_EQ(pages_.created(), 2);
   ASSERT_EQ(again->key_requests.size(), 1u);
-  EXPECT_TRUE(cdm->Create(SessionData(again->key_requests[0])).first->success);
+  EXPECT_TRUE(cdm->Create(SessionData(again->key_requests[0], again->numbers[0]))
+                  .first->success);
 }
 
 TEST_F(ProtectedMediaBrowserTest, ACrashedRendererTakesThePageAtOnce) {
@@ -424,12 +486,14 @@ TEST_F(ProtectedMediaBrowserTest, SessionDataOutsideTheRulesIsRefused) {
   const auto kSkd = media::EmeInitDataType::SKD;
   EXPECT_EQ(exception(SessionData(request), media::EmeInitDataType::CENC),
             Exception::NOT_SUPPORTED_ERROR);
-  EXPECT_EQ(exception(SessionData(request, "com.widevine.alpha"), kSkd),
+  EXPECT_EQ(exception(SessionData(request, 1, "com.widevine.alpha"), kSkd),
             Exception::TYPE_ERROR);
-  EXPECT_EQ(exception(SessionData(request, "com.apple.fps.\xff"), kSkd),
+  EXPECT_EQ(exception(SessionData(request, 1, "com.apple.fps.\xff"), kSkd),
             Exception::TYPE_ERROR);
   EXPECT_EQ(exception(Bytes(request), kSkd), Exception::TYPE_ERROR);
-  EXPECT_EQ(exception(Bytes("cpsk\xff\xff\xff\xff"), kSkd),
+  EXPECT_EQ(exception(Bytes("cpsk\xff\xff\xff"), kSkd),
+            Exception::TYPE_ERROR);
+  EXPECT_EQ(exception(Bytes("cpsk\xff\xff\xff\xff\xff\xff\xff\xff"), kSkd),
             Exception::TYPE_ERROR);
   EXPECT_EQ(exception(SessionData(request + std::string(64 * 1024, 'a')), kSkd),
             Exception::TYPE_ERROR);
@@ -484,14 +548,14 @@ TEST_F(ProtectedMediaBrowserTest, ACdmHas64OpenSessions) {
   std::string session;
   for (int i = 0; i < 64; ++i) {
     AskForKey("skd://more");
-    session = cdm->Create(SessionData("skd://more")).second;
+    session = cdm->Create(SessionData("skd://more", i + 2)).second;
     ASSERT_FALSE(session.empty());
   }
   AskForKey("skd://more");
-  EXPECT_EQ(cdm->Create(SessionData("skd://more")).first->exception,
+  EXPECT_EQ(cdm->Create(SessionData("skd://more", 66)).first->exception,
             Exception::QUOTA_EXCEEDED_ERROR);
   EXPECT_EQ(pages_.Count("create"), 64);
-  EXPECT_TRUE(other->Create(SessionData("skd://more")).first->success);
+  EXPECT_TRUE(other->Create(SessionData("skd://more", 66)).first->success);
   cdm->Close(session);
   EXPECT_TRUE(cdm->Create(SessionData("skd://key-1")).first->success);
 }

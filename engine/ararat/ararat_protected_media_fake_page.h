@@ -33,6 +33,7 @@ class FakeProtectedMediaPages {
   bool alive() const { return page_; }
 
   bool ready_at_once = true;
+  std::string key;
   std::set<std::string, std::less<>> silent;
 
  private:
