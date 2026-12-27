@@ -111,7 +111,8 @@ bool MatchesIdentity(const base::DictValue* record, const std::string& identity)
   return saved && !identity.empty() && *saved == identity;
 }
 
-std::shared_ptr<std::atomic_bool> TrackRemoval(const base::FilePath& path, const std::string& expected) {
+std::shared_ptr<std::atomic_bool> TrackRemoval(const base::FilePath& path, const std::string& expected,
+                                               bool crash_after_removal = false) {
   auto verify = base::BindRepeating([](const base::FilePath& target,
                                       const std::string& saved, int fd) {
     std::string identity;
@@ -122,6 +123,10 @@ std::shared_ptr<std::atomic_bool> TrackRemoval(const base::FilePath& path, const
   TrackAraratProfileRemoval(path, base::BindRepeating(^{
     active->store(true);
     bool removed = remove.Run();
+    if (removed && crash_after_removal) {
+      std::fprintf(stderr, "ararat-trace: profiledelete checkpoint=removed\n");
+      kill(getpid(), SIGKILL);
+    }
     active->store(false);
     return removed;
   }));
@@ -633,7 +638,8 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
     if (!begin_()) { [self finish:@"The profile deletion could not begin." result:ARProfileDeletionResultFailed]; return; }
     if (!committed_) ScheduleStartupCompletionForDeletion();
     committed_ = YES;
-    if (same_directory && !IsAraratProfileRemoval(target_)) removing_ = TrackRemoval(target_, identity);
+    if (same_directory && !IsAraratProfileRemoval(target_))
+      removing_ = TrackRemoval(target_, identity, [checkpoint_for_check_ isEqual:@"removed"] && name == "Default");
     closing_ = YES;
     [forbidden addObject:checking];
     AraratInvalidateProfilePasswords(target_);
@@ -668,7 +674,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
   helper_started_ = YES;
   profiles::SetLastUsedProfile(fallback_.BaseName());
   // The helper loads the target once to clear profile-keyed data outside its directory.
-  base::AutoReset<base::FilePath*> permit(&helper_path, &target_);
+  base::AutoReset<base::FilePath*> permit(&helper_path, same_directory ? &target_ : nullptr);
   manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
       target_, base::DoNothing(), ProfileMetrics::DELETE_PROFILE_SETTINGS);
   deadline_ = base::TimeTicks::Now() + base::Seconds(30);

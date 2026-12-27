@@ -5,7 +5,7 @@ import Foundation
 struct ProfileDeleteFixture {
     enum Scenario: String, CaseIterable {
         case live, verify
-        case intent, drained, unregistered, finished
+        case intent, drained, unregistered, removed, finished
     }
 
     static let mode = "profiledelete"
@@ -78,11 +78,19 @@ struct ProfileDeleteFixture {
         }
         let source = try sourceScenario()
         let store = try WorkspaceStore.open(path: database.path)
-        let pending = [.intent, .drained, .unregistered].contains(source)
+        let pending = [.intent, .drained, .unregistered, .removed].contains(source)
         guard store.blockedProfileDirectories().contains(Self.target),
               pending ? store.pendingProfileDeletion() == PendingProfileDeletion(directory: Self.target, fallback: Self.survivor)
                       : store.pendingProfileDeletion() == nil
         else { throw Failure("the workspace was not left at the expected deletion checkpoint") }
+        if source == .removed {
+            let data = try Data(contentsOf: profile.appendingPathComponent("Local State"))
+            let state = try JSONSerialization.jsonObject(with: data) as? NSDictionary
+            guard !FileManager.default.fileExists(atPath: profile.appendingPathComponent(Self.target).path),
+                  state?.value(forKeyPath: "profile.info_cache.Default") is NSDictionary,
+                  state?.value(forKeyPath: "ararat.profile_deletions.Default.marked") as? Bool == false
+            else { throw Failure("expected Default to be absent but still registered and unmarked") }
+        }
         return source
     }
 
