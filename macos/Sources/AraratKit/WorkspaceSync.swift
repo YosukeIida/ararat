@@ -214,6 +214,7 @@ public struct WorkspaceSyncStatus: Sendable {
     public var setupAvailable = false
     public var membershipAvailable = false
     package static let invitationUnavailable = "This invitation is no longer valid. Click Cancel Pairing, then create a new invitation on your other Mac."
+    fileprivate static let groupRetired = "The operator retired the old sync group. Your edits stay on this Mac. Choose Pair with another Mac to join the new group, or Start a New Sync Group… if you’re setting it up here."
 
     package var pairingWaitMessage: String? {
         guard !setupAvailable else { return nil }
@@ -509,7 +510,7 @@ public struct WorkspaceSyncStatus: Sendable {
     }
 
     private var rosterDeparture: Bool {
-        error == "Signed roster no longer admits this device" || error == "Writer replaced"
+        error == "Signed roster no longer admits this device" || error == "Writer replaced" || error == Self.groupRetired
     }
 
     public var authorizationRefused: Bool {
@@ -1108,6 +1109,17 @@ public final class WorkspaceSync: @unchecked Sendable {
         return try status.error != WorkspaceSyncStatus.keysMissing && retiredAfterReplacement((try? savedGroup)?.replacement)
     }
 
+    private func resumeRetirement() throws -> Bool {
+        do {
+            if try store.replicaRetired() { return true }
+        } catch CoreError.Store("Recovery already installed") {}
+        guard store.replicaActive(), let data = try slot.read(.group) else { return false }
+        if slot.hasSaved(.rejoin), (try? store.replicaInstalled(bytes: savedGroup.credentials)) == true { return false }
+        let saved = try JSONDecoder().decode(SavedGroup.self, from: data)
+        try store.verifyGroupRetirement(credentials: saved.credentials, platform: platform)
+        return true
+    }
+
     private func invalid(_ message: String) -> CoreError { .Store(message: message) }
 
     private func mappedRecoveryError(_ error: Error) -> Error {
@@ -1291,6 +1303,9 @@ public final class WorkspaceSync: @unchecked Sendable {
             status.canCancelRecovery = false
             emit(.status(status))
             let previous = try !cancel && keysMissing() ? store.missingKeyWriter() : nil
+            if let record = try? slot.recoveryRecord(), record.previous == (try? slot.read(.group)) {
+                _ = try? resumeRetirement()
+            }
             let earlier = cancel ? nil : earlierEntry()
             let step: SyncReplicaRecoveryStep
             if cancel { step = try store.cancelReplicaRecovery(platform: platform) }
@@ -1543,7 +1558,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
         if slot.hasSaved(.rejoin) {
             do {
-                if try store.replicaRetired() {
+                if try resumeRetirement() {
                     if let step = pendingJoin {
                         guard now >= joinRetry else { return }
                         try advanceJoin(step, now: now)
@@ -1551,6 +1566,8 @@ public final class WorkspaceSync: @unchecked Sendable {
                         status.resumingPairing = true
                         status.setupAvailable = true
                         status.active = false
+                        status.error = nil
+                        status.retryAt = nil
                         emit(.status(status))
                     }
                     return
@@ -1566,6 +1583,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 do {
                     if try finishNewGroup() { return }
                     checkNewGroup = false
+                    if status.canRejoin || status.restoredWriter != nil { emit(.status(status)) }
                 } catch {
                     if status.damage == nil {
                         var failure = status
@@ -1776,6 +1794,11 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private func replicaFailure(_ error: Error) -> Error? {
         if findDamage(after: error) { return nil }
+        if ["Relay generation changed", "Relay returned HTTP 403"].contains(message(error)),
+           (try? acceptRetirement(savedGroup.credentials)) != nil {
+            status.error = WorkspaceSyncStatus.groupRetired
+            return nil
+        }
         if (try? store.replicaRetired()) == true {
             markRetired()
         } else if message(error) == "Restored sync writer" {
@@ -1950,7 +1973,8 @@ public final class WorkspaceSync: @unchecked Sendable {
     private func stagedCreator() throws -> SavedGroup? {
         guard let data = try slot.read(.recoveryCandidate),
               let saved = try? JSONDecoder().decode(SavedGroup.self, from: data),
-              saved.creator, saved.replica == true else { return nil }
+              saved.creator, saved.replica == true,
+              (try? syncCredentialDevice(bytes: saved.credentials)) != nil else { return nil }
         return saved
     }
 
@@ -1989,7 +2013,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         do {
             guard try store.finishNewGroup(credentials: saved.credentials) else { return false }
         } catch {
-            _ = findDamage(after: error)
+            if (try? store.replicaDamage(credentials: saved.credentials)) != nil { _ = findDamage(after: error) }
             throw error
         }
         try slot.installAdmission(saved)
@@ -2358,6 +2382,13 @@ public final class WorkspaceSync: @unchecked Sendable {
         status.replacementDevice = nil
     }
 
+    private func acceptRetirement(_ credentials: Data) throws {
+        try store.verifyGroupRetirement(credentials: credentials, platform: platform)
+        markRetired()
+        status.rotation = .idle
+        status.rotationLimit = nil
+    }
+
     private func fenceWriter(_ old: SyncRestoredWriter, successor: Data?) {
         status.resumingPairing = false
         status.setupAvailable = false
@@ -2378,7 +2409,7 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private static let log = Logger(subsystem: "net.iodine2.ararat", category: "sync")
 
-    private func replacementFailure(_ error: Error) -> Error {
+    private func replacementFailure(_ error: Error, credentials: Data) -> Error {
         guard let failure = error as? CoreError, let reason = failure.storeMessage else { return error }
         let button = status.replacing ? "Resume Replacement" : "Review Replacement…"
         if case .Sync(_, .replacementHistoryNotCovered) = failure {
@@ -2402,11 +2433,10 @@ public final class WorkspaceSync: @unchecked Sendable {
         let message: String
         switch reason {
         case "Relay generation changed", "Relay returned HTTP 403":
-            guard (try? store.retiredPhraseCopy(credentials: savedGroup.credentials, platform: platform)) == true else {
+            guard (try? acceptRetirement(credentials)) != nil else {
                 return invalid("Ararat couldn’t verify that the old group was retired. Check the deployment and retirement notice with your operator, then click \(button).")
             }
-            status.phraseCopy = true
-            message = "The operator retired the old sync group. Your edits stay on this Mac. Choose Start a New Sync Group… to continue."
+            message = WorkspaceSyncStatus.groupRetired
         case "Invalid prior content key":
             status.phraseCopy = true
             message = "This copy of your data was made before the recovery phrase changed, so this Mac can’t resume sync with it. " + kept
@@ -2474,7 +2504,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         } catch {
             if findDamage(after: error) { throw ReplacementRequired() }
             if (try? retiredAfterReplacement(saved.replacement)) == true { markRetired() }
-            let error = replacementFailure(error)
+            let error = replacementFailure(error, credentials: saved.credentials)
             status.recordFailure(error)
             throw error
         }
@@ -2549,7 +2579,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 status.replacementReason = Replacement.tooOld
                 reviewAgain = true
             }
-            let error = saved.replacement == nil ? error : replacementFailure(error)
+            let error = saved.replacement == nil ? error : replacementFailure(error, credentials: saved.credentials)
             status.recordFailure(error)
             status.reviewReplacementAgain = reviewAgain
             throw error
@@ -2798,6 +2828,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             case .admitted: rejoining = slot.hasSaved(.rejoin)
             case .pending: rejoining = true
             }
+            if rejoining && slot.activated { _ = try resumeRetirement() }
             if try !rejoining || !canRejoinGroup() {
                 try slot.remove(.pairing)
                 status = WorkspaceSyncStatus()
@@ -2968,7 +2999,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             try finishCancellation(cancellation)
             return
         }
-        if try slot.hasSaved(.rejoin) || (slot.activated && !store.replicaRetired()) {
+        if try slot.hasSaved(.rejoin) || (slot.activated && !resumeRetirement()) {
             try slot.remove(.pairing)
             status.resumingPairing = try slot.hasSaved(.rejoin) || platform.pinRead() == nil
             status.setupAvailable = status.resumingPairing

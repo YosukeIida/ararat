@@ -989,14 +989,11 @@ pub(super) fn previous_writer(
 
 #[uniffi::export]
 impl WorkspaceStore {
-    pub fn retired_phrase_copy(&self, credentials: Vec<u8>, platform: Arc<dyn SyncPlatform>) -> Result<bool, CoreError> {
+    pub fn verify_group_retirement(&self, credentials: Vec<u8>, platform: Arc<dyn SyncPlatform>) -> Result<(), CoreError> {
         let keys = Credentials::read(credentials)?;
-        if !self.store.is_phrase_copy(keys.device_keys().candidate()?.id, keys.epoch)?
-            || self.store.saved_group_id()? != keys.group { return Ok(false); }
         let transport = ReplicaTransport(Platform(platform));
         let client = Client::new(&transport, &keys.origin, keys.group, keys.generation, Zeroizing::new(keys.signing))?;
-        client.verify_retirement(&keys.operator)?;
-        Ok(true)
+        Ok(self.store.verify_group_retirement(&client, &keys.operator)?)
     }
 
     pub fn prepare_new_group(

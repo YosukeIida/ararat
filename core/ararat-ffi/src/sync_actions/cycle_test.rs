@@ -11385,13 +11385,79 @@ fn new_group_correcting_the_origin_keeps_the_approved_genesis() {
 
 #[test]
 fn new_group_after_a_relaunch_requires_the_old_groups_signed_retirement() {
+    check_retirement(2, true);
+}
+
+#[test]
+fn a_restored_copy_can_start_a_new_group_after_retirement_without_a_phrase_change() {
+    check_retirement(1, true);
+}
+
+#[test]
+fn an_existing_member_can_rejoin_after_signed_retirement() {
+    check_retirement(1, false);
+}
+
+#[test]
+#[ignore]
+fn new_group_pairs_an_existing_member_with_unsent_edits() {
+    use ararat_core::sync::membership::{OperatorAction, OperatorStatement};
+    let (a, first, dir, old) = creator();
+    let path = |name: &str| dir.join(name).display().to_string();
+    let (b, other) = second(&dir, "b");
+    let peer = admit(&a, &first, &old, &b, &other, path("before-b"));
+    install(&peer, &other).unwrap();
+    let old_keys = peer.1.credential_bytes().unwrap();
+    let notice = OperatorStatement {
+        kind: OperatorAction::Retire, origin: loopback().into(),
+        generation: GENERATION, group: old.epoch.group(), roster: None,
+    };
+    let verify = |store: &WorkspaceStore, mac: &Arc<Mac>, credentials| {
+        let body = array([notice.value(), bytes(notice.sign(&OPERATOR))]);
+        *mac.reply.lock().unwrap() = Some(Box::new(move |_| (200, body.clone())));
+        store.verify_group_retirement(credentials, mac.clone()).unwrap();
+        mac.reply.lock().unwrap().take();
+        assert!(store.replica_retired().unwrap());
+    };
+    let keys = old.credential_bytes().unwrap();
+    verify(&a, &first, keys.clone());
+    let mut deployment = old.deployment();
+    deployment.generation = vec![44; 16];
+    NEW_GENERATION.store(true, SeqCst);
+    advance(61_000);
+    let g = a.prepare_new_group(deployment.clone(), Some(keys.clone()), path("before-a"), None, None).unwrap();
+    let request = &g.genesis.request;
+    let proof = encode(&array([request.value(), bytes(request.sign(&OPERATOR))]));
+    let mut next = g.approve_new_group(deployment.clone(), proof.clone()).unwrap().credentials;
+    g.start_new_group(a.clone(), Some(keys), deployment, proof, first.clone()).unwrap();
+    assert!(!a.replica_retired().unwrap());
+    settle_copy(&a, &first, &mut next);
+    let new = restore_replica_group(next.clone(), first.clone()).unwrap();
+    b.create_tab("w".into(), "https://unsent.test/".into()).unwrap();
+    let prior = other.pins.lock().unwrap().clone();
+    verify(&b, &other, old_keys);
+    let joined = admit(&a, &first, &new, &b, &other, path("rejoin"));
+    assert!(*other.pins.lock().unwrap() == prior);
+    assert!(std::path::Path::new(&joined.2).exists());
+    install(&joined, &other).unwrap();
+    assert!(!b.replica_retired().unwrap());
+    settle_copy(&b, &other, &mut joined.1.credential_bytes().unwrap());
+    settle_copy(&a, &first, &mut next);
+    split_test::same_contents(&a, &b);
+    assert!(a.store.replica_local().unwrap().items.values().any(|item| matches!(
+        &item.kind, ararat_core::model::ItemKind::Tab { url, .. } if url == "https://unsent.test/"
+    )));
+    NEW_GENERATION.store(false, SeqCst);
+}
+
+fn check_retirement(epoch: u64, restored: bool) {
     use ararat_core::sync::membership::{OperatorAction, OperatorStatement};
     let dir = test_folder::create();
     let mac = Arc::new(Mac::default());
     let store = WorkspaceStore::open_replica_fixture(dir.join("copy").display().to_string(), mac.clone()).unwrap();
-    mac.pins.lock().unwrap().take();
+    if restored { mac.pins.lock().unwrap().take(); }
     let mut keys: serde_json::Value = serde_json::from_slice(&fixture_credentials()).unwrap();
-    keys["epoch"] = 2.into();
+    keys["epoch"] = epoch.into();
     let keys = serde_json::to_vec(&keys).unwrap();
     let mut notice = OperatorStatement {
         kind: OperatorAction::Retire, origin: "https://relay.test".into(),
@@ -11403,12 +11469,37 @@ fn new_group_after_a_relaunch_requires_the_old_groups_signed_retirement() {
             assert!(q.url.contains("/v1/retired/"));
             (200, body.clone())
         }));
-        store.retired_phrase_copy(keys.clone(), mac.clone()).unwrap_or(false)
+        store.verify_group_retirement(keys.clone(), mac.clone()).is_ok()
     };
+    *mac.before.lock().unwrap() = Some(Box::new(|_, _| true));
+    assert!(store.verify_group_retirement(keys.clone(), mac.clone()).is_err());
+    mac.before.lock().unwrap().take();
+    *mac.reply.lock().unwrap() = Some(Box::new(|_| (404, Value::Null)));
+    assert!(store.verify_group_retirement(keys.clone(), mac.clone()).is_err());
     assert!(!check(&notice, [46; 32]));
-    assert!(check(&notice, [45; 32]));
+    notice.group = [41; 16];
+    assert!(!check(&notice, [45; 32]));
+    notice.group = [42; 16];
+    notice.origin = "https://other.test".into();
+    assert!(!check(&notice, [45; 32]));
+    notice.origin = "https://relay.test".into();
     notice.generation = [44; 16];
     assert!(!check(&notice, [45; 32]));
+    let deployment = SyncDeployment {
+        origin: notice.origin.clone(), generation: vec![44; 16], operator: public_key(&[45; 32]).to_vec(),
+    };
+    let prepare = || store.prepare_new_group(deployment.clone(), Some(keys.clone()), dir.join("new").display().to_string(), None, None);
+    assert!(!store.replica_retired().unwrap_or(false));
+    if epoch == 1 { assert!(prepare().is_err()); }
+    notice.generation = GENERATION;
+    assert!(check(&notice, [45; 32]));
+    assert!(store.replica_retired().unwrap());
+    prepare().unwrap();
+    notice.generation = [44; 16];
+    assert!(!check(&notice, [45; 32]));
+    drop(store);
+    let reopened = open(&dir.join("copy"), mac.clone());
+    assert!(!reopened.replica_retired().unwrap_or(false));
 }
 
 #[test]

@@ -208,11 +208,11 @@ impl<'a> Creator<'a> {
             let (old, anchor) = installed_image(&copy)?;
             old.check_rejoin(self.group, replica.image.revision()?, replica.image.pin.hash(), replica.image.pin.stored.local)?;
             if previous.is_some() || self.pairing.is_some() { return Err(changed()); }
-            independent = Some(restart_pin(db, pins, generation, credential)?);
+            independent = Some(restart_pin(db, pins, generation, credential, store.retirement())?);
             replica.anchor = Some(anchor);
             true
         } else if installed(db)? {
-            let old = retired(db, pins)?.ok_or_else(changed)?;
+            let old = retired(db, pins, store.retirement())?.ok_or_else(changed)?;
             if self.pairing.is_none() && !recovering { return Err(changed()); }
             old.check_rejoin(self.group, replica.image.revision()?, replica.image.pin.hash(), replica.image.pin.stored.local)?;
             replica.anchor = Some(db.query_row("SELECT anchor FROM sync_replica WHERE slot=0", [], |r| r.get(0))?);
@@ -280,7 +280,7 @@ impl<'a> Creator<'a> {
                 if restart.is_some() {
                     tx.execute_batch("DELETE FROM sync_rotation; DELETE FROM sync_profile_removals;")?;
                 } else {
-                    retired(tx, pins)?;
+                    retired(tx, pins, store.retirement())?;
                 }
                 if independent != Some(pins.read()?) { return Err(changed()); }
                 tx.execute("DELETE FROM sync_retirement", [])?;
@@ -302,6 +302,7 @@ impl<'a> Creator<'a> {
 
 fn restart_pin(
     db: &Connection, pins: &dyn PinStorage, generation: Group, credential: Option<(Device, u64)>,
+    retirement: Option<Retirement>,
 ) -> Result<Option<Vec<u8>>> {
     let (image, anchor) = installed_image(db)?;
     let manifest = image.pin.manifest()?;
@@ -314,7 +315,7 @@ fn restart_pin(
         None => saved.is_none(),
         Some((device, epoch)) => {
             image.phrase_copy(db, pins, &anchor, device, epoch)?
-                || retired_for(db, pins, Some(device))?.is_some()
+                || retired_for(db, pins, Some(device), retirement)?.is_some()
         }
     };
     if !eligible { return Err(invalid("This Mac cannot start a new sync group.")); }
@@ -346,8 +347,15 @@ fn save_retirement(db: &Connection, local: Device, roster: &Roster, entries: &[V
     Ok(())
 }
 
-pub(super) fn retired(db: &Connection, pins: &dyn PinStorage) -> Result<Option<Image>> {
-    Ok(retired_for(db, pins, None)?.map(|(image, _)| image))
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Retirement {
+    generation: Group,
+    group: Group,
+    device: Device,
+}
+
+pub(super) fn retired(db: &Connection, pins: &dyn PinStorage, retirement: Option<Retirement>) -> Result<Option<Image>> {
+    Ok(retired_for(db, pins, None, retirement)?.map(|(image, _)| image))
 }
 
 fn installed_image(db: &Connection) -> Result<(Image, Vec<u8>)> {
@@ -359,13 +367,19 @@ fn installed_image(db: &Connection) -> Result<(Image, Vec<u8>)> {
     Ok((image, anchor))
 }
 
-fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device>) -> Result<Option<(Image, Option<Device>)>> {
+fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device>, retirement: Option<Retirement>) -> Result<Option<(Image, Option<Device>)>> {
     if !installed(db)? {
         if pins.read()?.is_some() { return Err(invalid("Missing replica for independent pin")); }
         return Ok(None);
     }
     let (mut image, anchor) = installed_image(db)?;
     let saved = pins.read()?;
+    if let Some(notice) = retirement && notice == image.retirement_scope()?
+        && credential.is_none_or(|device| device == notice.device)
+    {
+        image.removed = true;
+        return Ok(Some((image, None)));
+    }
     if saved.as_ref() == Some(&anchor) && (image.removed || image.replaced_by.is_some()) {
         return Ok(Some((image, None)));
     }
@@ -412,6 +426,12 @@ fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device
 }
 
 impl Image {
+    pub(super) fn retirement_scope(&self) -> Result<Retirement> {
+        let manifest = self.pin.manifest()?;
+        let scope = tuple::<6>(&manifest.scope)?;
+        Ok(Retirement { generation: fixed(&scope[1])?, group: fixed(&scope[2])?, device: self.pin.stored.local })
+    }
+
     fn phrase_copy(&self, db: &Connection, pins: &dyn PinStorage, anchor: &[u8], device: Device, epoch: u64) -> Result<bool> {
         Ok(device == self.pin.stored.local
             && (self.handoff.is_some() || epoch > natural(&tuple::<6>(&self.pin.manifest()?.scope)?[3])?)
@@ -445,6 +465,22 @@ impl Image {
 }
 
 impl Store {
+    pub(super) fn retirement(&self) -> Option<Retirement> {
+        *self.replica.retirement.lock().unwrap()
+    }
+
+    pub fn verify_group_retirement(&self, client: &Client<'_>, operator: &Device) -> Result<()> {
+        client.verify_retirement(operator)?;
+        self.with_replica_connection(|db, _| {
+            let scope = installed_image(db)?.0.retirement_scope()?;
+            if !client.matches_state(scope.group, scope.generation) || scope.device != digest(&crypto::public_key(&client.signing)) {
+                return Err(invalid("The sync credentials do not match the installed group."));
+            }
+            *self.replica.retirement.lock().unwrap() = Some(scope);
+            Ok(())
+        })
+    }
+
     pub fn is_phrase_copy(&self, device: Device, epoch: u64) -> Result<bool> {
         self.with_replica_connection(|db, pins| {
             let (image, anchor) = installed_image(db)?;
@@ -456,7 +492,7 @@ impl Store {
         if self.replica_damage(credential.map(|(device, _)| device))?.is_some() {
             return Err(invalid("Repair sync on this Mac first."));
         }
-        self.with_replica_connection(|db, pins| restart_pin(db, pins, generation, credential).map(|_| ()))
+        self.with_replica_connection(|db, pins| restart_pin(db, pins, generation, credential, self.retirement()).map(|_| ()))
     }
 
     pub fn saved_epoch(&self) -> Result<u64> {
@@ -488,7 +524,7 @@ impl Store {
             if same && entries.is_empty() { return Err(invalid("Missing signed roster")); }
             let proof = pack(&(roster.genesis_key, if same { entries } else { &[] }))?;
             tx.execute("INSERT OR REPLACE INTO sync_retirement VALUES(1,?1,?2)", params![local, proof])?;
-            retired(&tx, pins)?;
+            retired(&tx, pins, None)?;
             tx.commit()?;
             Ok(())
         })
@@ -511,7 +547,7 @@ impl Store {
             writer.check_pinned_roster(roster)?;
             let tx = db.unchecked_transaction()?;
             save_retirement(&tx, local, roster, entries)?;
-            retired_for(&tx, pins, Some(removed))?.ok_or_else(crate::storage::StoreError::join_changed)?;
+            retired_for(&tx, pins, Some(removed), None)?.ok_or_else(crate::storage::StoreError::join_changed)?;
             tx.commit()?;
             Ok(true)
         })
@@ -546,11 +582,11 @@ impl Store {
     }
 
     pub fn active_replacement(&self) -> Result<Option<Device>> {
-        self.with_replica_connection(|db, pins| Ok(retired_for(db, pins, None)?.and_then(|(_, active)| active)))
+        self.with_replica_connection(|db, pins| Ok(retired_for(db, pins, None, self.retirement())?.and_then(|(_, active)| active)))
     }
 
     pub fn replica_removed(&self) -> Result<bool> {
-        self.with_replica_connection(|db, pins| Ok(retired(db, pins)?.is_some_and(|image| image.removed)))
+        self.with_replica_connection(|db, pins| Ok(retired(db, pins, self.retirement())?.is_some_and(|image| image.removed)))
     }
 
     pub fn replica_retired(&self) -> Result<bool> {
@@ -560,7 +596,7 @@ impl Store {
                 if r.retired() { return Ok(true); }
                 if !db.query_row("SELECT EXISTS(SELECT 1 FROM sync_retirement WHERE device=?1)", [r.image.pin.stored.local], |r| r.get::<_,bool>(0))? { return Ok(false); }
             }
-            Ok(retired(db, pins)?.is_some())
+            Ok(retired(db, pins, self.retirement())?.is_some())
         })
     }
 
@@ -571,11 +607,12 @@ impl Store {
     pub fn cancel_replica_pairing(&self, device: Device) -> Result<()> {
         let _connection = self.replica_db.try_lock().map_err(|_| invalid("A sync operation is already in progress"))?;
         let pins = self.pins.clone().ok_or_else(|| invalid("Independent sync pins are required"))?;
+        let retirement = self.retirement();
         let retired = self.replica_active() && _connection.as_ref()
-            .is_some_and(|db| retired(db, pins.as_ref()).is_ok_and(|old| old.is_some()));
+            .is_some_and(|db| retired(db, pins.as_ref(), retirement).is_ok_and(|old| old.is_some()));
         if retired {
             return self.sync_transaction(move |tx| {
-                let prior = self::retired(tx, pins.as_ref())?.ok_or_else(|| invalid("Missing retired writer"))?;
+                let prior = self::retired(tx, pins.as_ref(), retirement)?.ok_or_else(|| invalid("Missing retired writer"))?;
                 if prior.pin.stored.local == device { return Err(invalid("Cannot cancel installed device")); }
                 tx.execute("DELETE FROM sync_pair_anchor WHERE device=?1", [device])?;
                 Ok(())

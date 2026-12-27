@@ -354,7 +354,7 @@ impl<'a> Creator<'a> {
         let (target, anchor) = store.sync_paired_pin(local)?;
         if store.replica_active() {
             store.with_replica_connection(|db, pins| {
-                let prior = creator::retired(db, pins)?.ok_or_else(|| invalid("Missing retired writer"))?;
+                let prior = creator::retired(db, pins, store.retirement())?.ok_or_else(|| invalid("Missing retired writer"))?;
                 if pins.read()?.is_none() { prior.check_previous_group(epoch.roster())?; }
                 prior.check_rejoin(target.group, anchor.revision, anchor.manifest, local)
             })?;

@@ -417,6 +417,8 @@ impl Replica<'_> {
 
     pub fn retired(&self) -> bool {
         self.image.removed || self.replaced_by().is_some()
+            || self.runtime.and_then(|r| *r.retirement.lock().unwrap())
+                .is_some_and(|scope| self.image.retirement_scope() == Ok(scope))
     }
 
     pub fn confirm_removal(&mut self, roster: &Roster) -> Result<bool> {

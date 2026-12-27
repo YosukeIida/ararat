@@ -1325,7 +1325,7 @@ fn rejoin_checks_the_previous_group_and_device() -> Result<()> {
     let writer = Replica::open(&db, &pins)?;
     let old = &writer.image;
     assert!(!writer.retired());
-    assert!(creator::retired(&db, &pins).is_err());
+    assert!(creator::retired(&db, &pins, None).is_err());
     let scope = old.pin.manifest()?;
     let group = fixed::<16>(&tuple::<6>(&scope.scope)?[2])?;
     assert!(old.check_rejoin(group, scope.revision - 1, old.pin.hash(), [8;32]).is_err());

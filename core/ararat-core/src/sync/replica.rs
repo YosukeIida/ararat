@@ -253,6 +253,7 @@ type WithWorkspace = dyn Fn(WorkspaceInstall<'_>) -> Result<()> + Send + Sync;
 #[derive(Default)]
 pub(crate) struct ReplicaRuntime {
     pub(crate) verified: std::sync::Arc<VerifiedMap>,
+    retirement: std::sync::Mutex<Option<creator::Retirement>>,
     install: Option<Box<WithWorkspace>>,
 }
 
