@@ -1,10 +1,10 @@
 ---
 id: TASK-287
 title: この Mac だけに残る物が画面で分かり，共有に戻せるようにする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T14:30:38Z'
-updated_date: '2026-12-27T23:38:38Z'
+updated_date: '2026-12-27T23:57:53Z'
 labels: []
 dependencies:
   - TASK-289
@@ -34,4 +34,6 @@ TASK-048 のレビューで見つかった．この Mac だけのフォルダに
 2026-12-28: 保留: TASK-289 と同じ除外の記録を書き換えるので，289 の後
 
 2026-12-28: TASK-289 のレビューから足す範囲: 非共有に倒した後，1 つずつでなくまとめて共有に戻す操作．新しいグループの作り直しの時に，この Mac だけの物を確認する画面
+
+2026-12-28: Codex（local-only-screen，medium）に出した．保存の形を変える必要がある時は，止まって報告させる
 <!-- SECTION:NOTES:END -->
