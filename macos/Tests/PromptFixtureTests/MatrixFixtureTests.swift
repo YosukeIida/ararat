@@ -65,6 +65,7 @@ private final class MatrixFakeHost: NSObject {
     var activated: [String] = []
     var closed: [String] = []
     var opened: [String] = []
+    var lastOpenedURL: String?
     var backgroundOpened: [String] = []
     var refuseBackground = false
     var splitFrames: [String: NSValue] = [:]
@@ -137,6 +138,7 @@ private final class MatrixFakeHost: NSObject {
     func open(_ url: String, command: String, item: String, profile: String, external: Bool, untrusted: Bool, historyStamp: UInt64) -> Bool {
         openAttempts += 1
         if refuseOpen { return false }
+        lastOpenedURL = url
         if deferOpen {
             pendingOpens[command] = item
             opened.append(command)
@@ -2023,7 +2025,7 @@ func splitCommandsCreatesAndSelectsItsKeyTabOnceWithoutAnEngineSnapshot() async 
 }
 
 @Test @MainActor
-func standaloneNewTabWaitsForExplicitSelectionAfterRelaunch() async throws {
+func standaloneNewTabReopensWhenSelectedAtRelaunch() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -2041,15 +2043,13 @@ func standaloneNewTabWaitsForExplicitSelectionAfterRelaunch() async throws {
     session.finishCrashRecovery = { completed = true }
     engine.attach(host)
     engine.restoreSelection()
-    try await matrixWait { completed || !fake.opened.isEmpty }
-    #expect(completed && fake.opened.isEmpty)
-    engine.select(id: item, url: url)
     try await matrixWait { fake.opened.count == 1 }
-    let tab = try #require(fake.entries.first)
-    tab.url = url
+    engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: "restore", epoch: 1, rev: 0, command: fake.opened[0]))
+    try await matrixWait { completed }
     #expect(fake.active == item)
-    #expect(engine.pageMatchesSelection(item, rows: rows))
-    #expect(!engine.pageMatchesSelection("other", rows: rows))
+    #expect(fake.lastOpenedURL == url)
+    fake.active = "link"
+    #expect(engine.pageMatchesSyncSelection(item, rows: rows))
     engine.shutdown()
 }
 

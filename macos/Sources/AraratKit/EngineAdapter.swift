@@ -682,11 +682,6 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         MainActor.assumeIsolated { onFindPageRect?(rect) }
     }
 
-    private static func isNewTabPage(_ url: String) -> Bool {
-        guard let address = URL(string: url), address.scheme?.lowercased() == "chrome" else { return false }
-        return ["newtab", "new-tab-page", "new-tab-page-third-party"].contains(address.host?.lowercased() ?? "")
-    }
-
     public func restoreSelection() {
         precondition(Thread.isMainThread)
         let generation = selectionGeneration
@@ -737,16 +732,11 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         }
     }
 
-    public func select(id: String, url: String, restoring: RestorationCandidate? = nil, wholeSplit: Bool = true, reclaiming: Bool = false, automatic: Bool = false, source: String = #fileID, line: UInt = #line) {
+    public func select(id: String, url: String, restoring: RestorationCandidate? = nil, wholeSplit: Bool = true, reclaiming: Bool = false, source: String = #fileID, line: UInt = #line) {
         precondition(Thread.isMainThread)
         if tracingEmptyHost { tracePrivate("select-origin item=\(id) source=\(source):\(line)") }
         tracePrivate("select item=\(id) whole=\(wholeSplit) generation=\(selectionGeneration) displayed=\(displayedSelection ?? "nil") active=\(host?.activeItemId() ?? "nil") lone=\(loneSplitPane ?? "nil")")
         guard !selectionClosed, let host, WindowCloseState(host) == .open else { tracePrivate("select refused item=\(id) closed or missing host"); return }
-        if (automatic || restoring != nil || reclaiming), Self.isNewTabPage(url),
-           queue.sync(execute: { store?.liveTab(item: id) == nil && store?.splitLayout(itemId: id) == nil }) {
-            if restoring != nil { finishCrashRecovery() }
-            return
-        }
         // U25d S4/SF1: the split this window is drawing right now, read before anything clears it.
         // A member of *that* split is never taken alone here: the window already lays the split out.
         let drawing = displayedSplit?.id
@@ -763,7 +753,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
             } else {
                 deferredSelection = { [weak self] in
                     guard let self, self.queue.sync(execute: { self.store?.shownSpace(windowId: self.windowID) == space }) else { return }
-                    self.select(id: id, url: url, wholeSplit: wholeSplit, reclaiming: reclaiming, automatic: automatic, source: source, line: line)
+                    self.select(id: id, url: url, wholeSplit: wholeSplit, reclaiming: reclaiming, source: source, line: line)
                 }
             }
             return
@@ -1303,7 +1293,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                   return (space.today + space.pinned + space.favorites).first(where: { $0.id == id })?.url
               }) else { return }
         tracePrivate("close-successor open item=\(id)")
-        select(id: id, url: url, reclaiming: afterSync, automatic: true)
+        select(id: id, url: url, reclaiming: afterSync)
     }
 
     public func pageTranslationItem(forWindowHost host: any ARWindowHostAPI) -> NSMenuItem? {
@@ -1386,7 +1376,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         if let id = snapshot.selectedId,
            let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
            let row = (space.today + space.pinned + space.favorites).first(where: { $0.id == id }),
-           let url = row.url { select(id: id, url: url, automatic: true) }
+           let url = row.url { select(id: id, url: url) }
     }
 
     public func windowHostWillBeginClosing(_ host: any ARWindowHostAPI) {
@@ -1449,7 +1439,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         }
         if let id = selectedId,
            let row = (space.today + space.pinned + space.favorites).first(where: { $0.id == id }),
-           let url = row.url { select(id: id, url: url, automatic: true) }
+           let url = row.url { select(id: id, url: url) }
     }
 
     static func snapshotAfterCloseCancellation(store: WorkspaceStore, windowID: String, forcedProfile: String) throws -> WorkspaceSnapshot {
@@ -2007,13 +1997,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     }
 
     @MainActor
-    package func pageMatchesSelection(_ id: String, rows: [Row]) -> Bool {
-        if syncSelection != id { syncSelection = nil }
-        guard let active = host?.activeItemId() else { return syncSelection == nil }
-        if active == id || splitOwner(active, rows: rows) == splitOwner(id, rows: rows) { return true }
-        guard syncSelection == nil, !Self.isNewTabPage(rows.first { $0.id == id }?.url ?? "") else { return false }
-        let page = (host?.tabs() as? [any ARTabAPI])?.first { $0.itemId == active }
-        return !Self.isNewTabPage(page?.url ?? "")
+    package func pageMatchesSyncSelection(_ id: String, rows: [Row]) -> Bool {
+        guard syncSelection == id else { syncSelection = nil; return true }
+        guard let active = host?.activeItemId() else { return false }
+        return splitOwner(active, rows: rows) == splitOwner(id, rows: rows)
     }
 
     @MainActor

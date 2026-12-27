@@ -1,6 +1,6 @@
 # TASK-294　Chromium の新しいタブのページが表示される経路
 
-0.0.14 では，Add Split View と利用者がアドレスや保存済みの行を指定したときに，Chromium の新しいタブのページを開く．Chromium が既定値としてこのページを指定したときは，同じタブに `about:blank` を読み込む．保存済みの単独行は削除せず，利用者が選ぶまで自動で開かない．Split の復元ではペインを維持する．
+0.0.14 では，Chromium が暗黙に指定した新しいタブのページだけを同じタブの `about:blank` に置き換える．拡張機能が新しいタブのページを置き換えていれば，そのページを開く．アドレス入力，Add Split View，保存済みの行，拡張機能の `tabs.create` と `tabs.update` で明示した URL は維持する．起動，復元，Space の切り替えでも，選択済みの単独行を開く．
 
 ## 報告と一致する条件
 
@@ -8,7 +8,7 @@
 
 - `macos/Sources/AraratUI/URLFieldContent.swift:32–47,74` は，タブなし，URL 未確定，`about:blank`，`chrome://newtab/` のいずれでも URL 欄を空にする．
 - 修正前は，タブが増えると H:5310 の `syncTabs` が H:5314 の通知に先行した．H:5740 で Chromium 由来のタブに行 ID がなくても，Split の外では表示できた．H:5942 の通知では非表示の窓や別の窓にある選択を除く．
-- `core/ararat-core/src/live.rs:934–944,984–1003,1059,1076–1098` は，未登録のタブに Today 末尾の行を作り，条件を満たしたアクティブなタブを選ぶ．行が表示範囲外の可能性もある．A:1617 で行 ID が戻る．12 月 9 日の単独行はこの処理と整合するが，手入力や Split 解除後の行とも区別できず，報告と同一の事象かは分からない．
+- `core/ararat-core/src/live.rs:934–944,984–1003,1059,1076–1098` は，未登録のタブに Today 末尾の行を作り，条件を満たしたアクティブなタブを選ぶ．行が表示範囲外の可能性もある．A:1607 で行 ID が戻る．12 月 9 日の単独行はこの処理と整合するが，手入力や Split 解除後の行とも区別できず，報告と同一の事象かは分からない．
 
 ## 経路別の判定
 
@@ -20,8 +20,8 @@
 | 起動済みプロセス，`--app` | 初回は同じ終了が `ui/startup/startup_browser_creator.cc:1436` に先行する．再起動要求は B:148,716–720 と同 cc:1603,1627 で位置引数があればアプリが処理する．位置引数がなければ Chromium 側に進み得る．同 cc:410–440 は HTTP(S)，file など許可された URL だけをアプリ窓に渡し，失敗時は通常起動へ進み得る． |
 | 通常窓，プライベート窓 | H:851,899,4967 の窓の生成自体はタブを作らない．`ui/browser_commands.cc:950–991` の `OpenEmptyWindow` は空なら追加する．`ui/browser_tabstrip.cc:34–52,69` が空の URL を通常は `chrome://newtab/` に変えるため到達する．ウェブアプリには独自の既定値がある． |
 | Chromium のセッション復元 | H:465–479 が起動設定を固定し，`engine/patches/ararat/browser-window-factory.patch:26–29` が窓を復元対象から外す．`ui/browser.cc:289–292,338`，`sessions/session_service.cc:122,419,610` で通常の復元を抑制する．窓を作る前の `ui/browser_commands.cc:957–963` で復元条件を満たす場合，`sessions/session_restore.cc:598` に既定値がある． |
-| Ararat の復元，Dock | `core/ararat-ffi/src/lib.rs:1152–1168`，A:690–707，H:5012 は選択行とその履歴を復元する．`app_controller_mac.mm:1947` → B:699 → M:2419–2441 は既存窓を前面に出すか以前の選択を開く．既に保存された単独行なら再表示し得た． |
-| プロファイル切り替え，スペース移動，窓の再選択 | H:4388,6480–6512 のプロファイルと窓の作成は既定タブを追加しない．A:1371–1389,1452,2202，M:2700–2704 は以前の選択があれば再表示し得た． |
+| Ararat の復元，Dock | `core/ararat-ffi/src/lib.rs:1152–1168`，A:690–707，H:5010 は選択行とその履歴を復元する．`app_controller_mac.mm:1947` → B:699 → M:2419–2441 は既存窓を前面に出すか以前の選択を開く．保存済みの選択行も再表示する． |
+| プロファイル切り替え，スペース移動，窓の再選択 | H:4388,6480–6512 のプロファイルと窓の作成は既定タブを追加しない．A:1371–1389,1452,2202，M:2700–2704 は以前の選択があれば再表示する． |
 | 最後のタブを閉じる | `ui/browser.cc:630–642`，`engine/ararat/ararat_browser_window.cc:310,639`，H:5317 は窓の終了処理に進む．A:1290 は後続の行を開く．`ui/tabs/tab_strip_model.cc:1394`，`ui/browser_tab_strip_model_delegate.cc:532`，`ui/tabs/saved_tab_groups/saved_tab_group_on_close_helper.cc:79` にはグループ操作で代わりのタブを作る経路がある． |
 | 拡張機能の無効化など | `extensions/extension_browser_window_helper.cc:138–144` は最後の拡張機能タブに既定ページを直接読み込むため到達する． |
 | `tabs.create` | `extensions/api/tabs/tabs_api.cc:894,1156` が URL 省略時に既定ページを指定する．`extensions/open_tab_helper.cc:188,199,254` で既定は前面となり到達する． |
@@ -35,14 +35,16 @@
 
 ## 修正と再発時の確認
 
-空の URL だけを検査すると，拡張機能が既定値を補った後の呼び出しと既存タブの直接遷移を見落とす．B:690，H:1072 と Chromium 直下の `content/browser/renderer_host/navigation_controller_impl.cc:454–469,738,4729` で，明示した URL と一致しない新しいタブのページの読み込み先と表示用 URL をともに `about:blank` にする．判定には `search/search.cc:309` を使う．`tabs.create` の戻り値の ID，前面指定，位置などを保ち，拡張機能が後から同じタブを更新できるようにする．既定ページを置き換える拡張機能もこの経路では起動しない．
+拡張機能の `tabs.create` は，URL を省略しても読み込み前に既定値を補う．`tabs_api.cc` では `original_url_` の有無で区別し，指定された場合だけ検証済みの URL を記録する．`tabs.update` は URL を読み込むときに同じ記録を行う．通常窓，Little Window，履歴を伴う `AddRestoredTab` と履歴なしの復元にも，読み込み中だけ `base::AutoReset` で指定 URL を保持する．
 
-A:745 は未ロードの単独行を自動で開かない．H:5393,5647,5844 は通常窓とプライベート窓の行が未登録の間は表示せず，H:5162 で行と対応した時点で表示を更新する．M:2529 と A:2010 は選択が異なる場合にページを隠し，同じ Split のペインは許可する．
+`content/browser/renderer_host/navigation_controller_impl.cc` の `RewriteUrlForNavigation` で，`RewriteURLIfNecessary` の前に判定すると，拡張機能のページも空白になる．書き換え後の読み込み先が `search::IsWebUINewTabPageOrigin` に該当し，かつ `original_url` が指定 URL と一致しない場合に，読み込み先と表示用 URL をともに `about:blank` にする．タブの ID，前面指定，位置は維持する．拡張機能が `chrome://newtab/` を検索してタブを再利用する場合や，その URL を検出して転送する場合には，空白のタブは一致しない．
 
-再発時は時刻，直前の操作，フォーカスのある窓の種類，拡張機能の API 呼び出しの有無を，既存の統合ログ `net.iodine2.ararat` の `lifecycle` に照合する．H:5198,5208,5784 が遷移の確定時と表示時に `new_tab_page` を記録する．`chrome` は Chromium が生成したタブの識別子か，`row` は行 ID の有無，`active` は表示対象のアクティブタブか，`split`，`popup`，`private` は窓の状態を示す．いずれも真偽値で，URL，履歴，識別子は記録しない．この記録だけでは API の呼び出し元やサイドバーのスクロール位置は特定できない．
+窓を閉じる途中で行 ID の通知が破棄されたり，通知が届く前にタブが別の窓に移ったりすると，行があってもタブに ID がない．この状態で行 ID を表示条件にすると普通のページまで隠れるため，`presentedActiveContents` は Split のペイン判定でだけ ID を要求する．`pageMatchesSyncSelection` は同期による選択だけを照合する．core は同じタブが ID なしで再通知されたら，既存の ID を `adopted` で再送し，対応する窓を更新する．
+
+再発時は時刻，直前の操作，フォーカスのある窓の種類，拡張機能の API 呼び出しの有無を，既存の統合ログ `net.iodine2.ararat` の `lifecycle` に照合する．H:5193,5203,5777 が遷移の確定時と表示時に `new_tab_page` を記録する．`chrome` は Chromium が生成したタブの識別子か，`row` は行 ID の有無，`active` は表示対象のアクティブタブか，`split`，`popup`，`private` は窓の状態を示す．いずれも真偽値で，URL，履歴，識別子は記録しない．この記録だけでは API の呼び出し元やサイドバーのスクロール位置は特定できない．
 
 ## 検証
 
-`engine/ararat/tests/check_new_tab_probe.py` で URL 書き換えと表示判定を抽出し，窓を出さずに検査した．修正前は 11 件中 5 件で失敗し，修正後は 11 件とも通過した．既定ページ，直接指定された内部ページ，別の行を開いている間の既定ページ，タブ登録前，行の対応前の 5 条件を再現した．Stable の実機操作は再現していない．
+`engine/ararat/tests/check_new_tab_probe.py` で URL 書き換えと表示判定を抽出した．拡張機能による置き換えは修正前に失敗し，修正後は 9 件とも通過した．登録前や行 ID の受信前にタブを隠す検査は削除した．`standaloneNewTabReopensWhenSelectedAtRelaunch` は単独行が起動時に開き，復元が完了することを検査する．拡張機能の `#prepare-hidden` は URL 省略時の空白と明示時の新しいタブのページを確認する．Stable の実機操作は再現していない．
 
-変更した 2 翻訳単位の構文検査，パッチ適用検査，拡張機能の JavaScript 構文検査，ナビゲーションとタブ切り替えの抽出検査，U16 の集計検査は通過した．Open 完了と PiP の既存の抽出検査は修正前からスタブが不足している．Swift のテストビルドは `sandbox-exec: sandbox_apply: Operation not permitted` で停止した．エンジンのビルド，Swift の復元・選択試験，拡張機能と窓の操作を含む VM 試験，全件は親セッションで確認する．
+閉じる操作の取り消しと窓の移動で行 ID が届かない状態を core への再通知で再現した．修正前は 2 件とも `adopted` が空で失敗した．修正後は 2 件を含めて `ararat-core` の 1,364 件が通過し，65 件は ignored だった．Chromium 159 のコピーへのパッチ適用，変更した 3 翻訳単位と JavaScript の構文検査は通過した．Swift は `build-core.sh` の終了処理が今回禁止された `rm -rf` を使うため実行していない．エンジンのビルド，Swift の復元・選択試験，拡張機能と窓の操作を含む VM 試験は未確認．

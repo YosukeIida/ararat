@@ -45,7 +45,12 @@ window.addEventListener('hashchange', async () => {
       const url = chrome.runtime.getURL('probe.html');
       const updated = await chrome.tabs.update(added.id, {url});
       if (updated.id !== added.id || (await expectPage(added, url)).active) throw new Error('background tab changed');
+      const newTab = 'chrome://newtab/';
+      await expectPage(await chrome.tabs.update(added.id, {url: newTab}), newTab);
       await chrome.tabs.remove(added.id);
+      const explicit = await chrome.tabs.create({windowId: other.id, active: false, url: newTab});
+      await expectPage(explicit, newTab);
+      await chrome.tabs.remove(explicit.id);
       otherId = other.id;
       await chrome.windows.update(otherId, {focused: true});
       focusBefore = (await chrome.windows.getLastFocused()).id;

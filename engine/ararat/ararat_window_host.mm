@@ -1066,13 +1066,9 @@ static void AraratInstallPeekRouting();
 static void AraratWaitForDownloads(std::vector<base::WeakPtr<Profile>> profiles);
 static NSString* g_opening_quit_command;
 static NSString* g_attempted_quit_command;
-static const GURL* g_requested_tab_url;
 
 void AraratInstallWindowFactory() {
-  content::g_ararat_use_blank_tab = [](const GURL& url) {
-    return search::IsWebUINewTabPageOrigin(url) &&
-           (!g_requested_tab_url || *g_requested_tab_url != url);
-  };
+  content::g_ararat_use_blank_tab = &search::IsWebUINewTabPageOrigin;
   AraratInstallPeekRouting();
   g_ararat_wait_for_downloads = &AraratWaitForDownloads;
   g_ararat_quit_url = [](base::OnceClosure quit) {
@@ -3517,7 +3513,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   else return;
   if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") == "menu")
     std::fprintf(stderr, "ararat-trace: menu navigate begin\n");
-  base::AutoReset<const GURL*> request(&g_requested_tab_url, &params.url);
+  base::AutoReset<const GURL*> request(&content::g_ararat_requested_tab_url, &params.url);
   Navigate(&params);
   if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") == "menu")
     std::fprintf(stderr, "ararat-trace: menu navigate end\n");
@@ -4811,6 +4807,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (!parsed_url.is_valid() || !contents) return NO;
   ARTab* tab = tabs_[[NSValue valueWithPointer:contents]];
   if (!tab || tab.itemId) return NO;
+  base::AutoReset<const GURL*> request(&content::g_ararat_requested_tab_url, &parsed_url);
   content::NavigationController::LoadURLParams params(parsed_url);
   params.transition_type = ui::PAGE_TRANSITION_TYPED;
   return contents->GetController().LoadURLWithParamsForResult(params).has_value();
@@ -4830,7 +4827,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     auto* contents = strip->GetWebContentsAt(i);
     ARTab* tab = tabs_[[NSValue valueWithPointer:contents]];
     if ([tab.liveId isEqualToString:target[@"live"]] && [tab.itemId isEqualToString:target[@"item"]]) {
-      base::AutoReset<const GURL*> request(&g_requested_tab_url, &parsed_url);
+      base::AutoReset<const GURL*> request(&content::g_ararat_requested_tab_url, &parsed_url);
       content::NavigationController::LoadURLParams params(parsed_url);
       params.transition_type = ui::PAGE_TRANSITION_TYPED;
       return contents->GetController().LoadURLWithParamsForResult(params).has_value();
@@ -5003,6 +5000,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     Navigate(&params);
     contents = params.navigated_or_inserted_contents;
   } else {
+    base::AutoReset<const GURL*> request(&content::g_ararat_requested_tab_url, &parsed_url);
     auto found = history_results_.find(command_key);
     if (found != history_results_.end() &&
         !ararat::tab_history::TabHistory::Get().Allows(profile_name_value, history_epochs_[command_key]))
@@ -5013,7 +5011,6 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
           history.selected, std::string(), std::nullopt, !background, false, base::TimeTicks::Now(),
           base::Time::Now(), nullptr, sessions::SerializedUserAgentOverride(), {}, true, std::nullopt);
     } else {
-      base::AutoReset<const GURL*> request(&g_requested_tab_url, &parsed_url);
       contents = chrome::AddAndReturnTabAt(target, parsed_url, -1, !background);
     }
   }
@@ -5159,8 +5156,6 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     if (identity->history && [identity->item_id isEqualToString:itemId]) return;
     identity->item_id = [itemId copy];
     identity->history = itemId ? ararat::tab_history::TabHistory::Get().Bind(tab.contents, base::SysNSStringToUTF8(itemId), 0) : nullptr;
-    if (!core_->popup() && browser_ && browser_->GetTabStripModel()->GetActiveWebContents() == tab.contents)
-      [self syncTabs];
   }
 }
 
@@ -5393,11 +5388,9 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 - (content::WebContents*)presentedActiveContents {
   content::WebContents* active = browser_ ? browser_->GetTabStripModel()->GetActiveWebContents() : nullptr;
   if (!core_->popup() && (workspace_page_hidden_ || workspace_remote_)) return nullptr;
-  if (active && !core_->popup()) {
+  if (active && split_frames_.count) {
     auto* identity = static_cast<TabIdentity*>(active->GetUserData(kTabIdentityKey));
-    if (!identity) return opening_item_ && !split_frames_.count ? active : nullptr;
-    if (!identity->item_id) return nullptr;
-    if (split_frames_.count && !split_frames_[identity->item_id]) return nullptr;
+    if (!identity || !identity->item_id || !split_frames_[identity->item_id]) return nullptr;
   }
   return active;
 }

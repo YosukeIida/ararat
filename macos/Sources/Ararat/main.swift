@@ -2438,7 +2438,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if let id = oldSnapshot.selectedId,
        let row = oldSnapshot.spaces.flatMap({ $0.today + $0.pinned + $0.favorites }).first(where: { $0.id == id }),
        let url = row.url {
-      self.adapter?.select(id: id, url: url, automatic: true)
+      self.adapter?.select(id: id, url: url)
       if quitMode == "close" { FileHandle.standardError.write(Data("ararat-trace: reopen-select\n".utf8)) }
     }
     return false
@@ -2526,7 +2526,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let rows = space.map { $0.today + $0.pinned + $0.favorites } ?? []
     let visible = snapshot.selectedId.map { id in
       let owner = splitOwner(id, rows: rows)
-      return rows.contains { $0.id == owner } && adapter?.pageMatchesSelection(id, rows: rows) != false
+      return rows.contains { $0.id == owner } && adapter?.pageMatchesSyncSelection(id, rows: rows) != false
     } ?? false
     host?.setWorkspacePageHidden(!visible)
     peek.refreshPreferences()
@@ -2701,7 +2701,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if let id = item ?? next.selectedId,
        let space = next.spaces.first(where: { $0.id == next.shownSpaceId }),
        let row = (space.today + space.pinned + space.favorites).first(where: { $0.id == id }),
-       let url = row.url { adapter?.select(id: id, url: url, automatic: item == nil) }
+       let url = row.url { adapter?.select(id: id, url: url) }
   }
 
   func restoreWorkspaceItem(_ id: String) {

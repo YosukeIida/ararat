@@ -18,6 +18,7 @@
 namespace content { class WebContents; }
 namespace content { class NavigationThrottleRegistry; }
 class GURL;
+namespace content { extern const GURL* g_ararat_requested_tab_url; }
 namespace content { extern bool (*g_ararat_use_blank_tab)(const GURL&); }
 extern base::OnceClosure (*g_ararat_quit_url)(base::OnceClosure);
 namespace content { struct OpenURLParams; }
