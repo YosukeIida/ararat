@@ -171,6 +171,23 @@ fn a_private_pane_between_shared_panes_preserves_their_order_and_relative_widths
 }
 
 #[test]
+fn moving_a_private_pane_inside_a_shared_split_sends_nothing() {
+    let (mut world, first) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let second = mac.open_tab("https://second.test/");
+    mac.edit(|w| w.make_split(&second, &first, SplitSide::Right).unwrap().0);
+    let private = private_tab(mac);
+    mac.edit(|w| w.make_split(&private, &first, SplitSide::Right).unwrap().0);
+    world.settle().unwrap();
+    let mac = &mut world.macs[0];
+    mac.edit(|w| w.make_split(&private, &first, SplitSide::Left).unwrap().0);
+    mac.edit(|w| w.rename_tab(&private, "Private").unwrap());
+    mac.edit(|w| w.make_split(&private, &second, SplitSide::Right).unwrap().0);
+    let pending = mac.store().replica_pending().unwrap();
+    assert_eq!((pending.edits, pending.items), (0, 0));
+}
+
+#[test]
 fn a_tab_moved_into_a_space_deleted_on_the_other_mac_still_arrives() {
     let mut world = World::with_shared_spaces(&["trip"]);
     world.macs[0].edit(|workspace| workspace.delete_space("trip").unwrap());
