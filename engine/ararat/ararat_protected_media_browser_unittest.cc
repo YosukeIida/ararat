@@ -698,9 +698,35 @@ TEST_F(ProtectedMediaBrowserTest, ADocumentWaitsFor64Requests) {
 }
 
 TEST_F(ProtectedMediaBrowserTest, ADocumentWaitsForEightMegabytes) {
+  pages_.silent = {"fetch"};
   auto player = Load();
-  EXPECT_TRUE(document()->HasRoomFor(8 * 1024 * 1024));
-  EXPECT_FALSE(document()->HasRoomFor(8 * 1024 * 1024 + 1));
+  std::vector<bool> answers;
+  auto request = [&](size_t payload) {
+    document()->Request(base::DictValue().Set("op", "fetch"), payload,
+                        base::UnguessableToken::Create(),
+                        base::BindLambdaForTesting(
+                            [&](bool done) { answers.push_back(done); }));
+  };
+  request(8 * 1024 * 1024 - 1);
+  request(2);
+  EXPECT_EQ(answers, std::vector<bool>{false});
+  EXPECT_EQ(pages_.Count("fetch"), 1);
+  const int first = pages_.Last("fetch").FindInt("seq").value();
+  request(1);
+  EXPECT_EQ(pages_.Count("fetch"), 2);
+  request(1);
+  EXPECT_EQ(answers, (std::vector<bool>{false, false}));
+
+  pages_.Send(
+      base::DictValue().Set("op", "reply").Set("seq", first).Set("ok", true));
+  Settle();
+  EXPECT_EQ(answers, (std::vector<bool>{false, false, true}));
+  request(8 * 1024 * 1024 - 1);
+  EXPECT_EQ(pages_.Count("fetch"), 3);
+  EXPECT_EQ(answers.size(), 3u);
+  pages_.Crash();
+  Settle();
+  EXPECT_EQ(answers, (std::vector<bool>{false, false, true, false, false}));
 }
 
 TEST_F(ProtectedMediaBrowserTest, ATimedOutSessionIsClosedInThePage) {

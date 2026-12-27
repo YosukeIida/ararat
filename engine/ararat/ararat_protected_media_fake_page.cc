@@ -67,11 +67,13 @@ FakeProtectedMediaPages::~FakeProtectedMediaPages() {
 void FakeProtectedMediaPages::Install() {
   SetProtectedMediaPageFactory(base::BindRepeating(
       [](FakeProtectedMediaPages* pages, content::BrowserContext*,
-         ProtectedMediaPage::Client* client)
-          -> std::unique_ptr<ProtectedMediaPage> {
-        return std::make_unique<Page>(*pages, client);
-      },
+         ProtectedMediaPage::Client* client) { return pages->Create(client); },
       base::Unretained(this)));
+}
+
+std::unique_ptr<ProtectedMediaPage> FakeProtectedMediaPages::Create(
+    ProtectedMediaPage::Client* client) {
+  return std::make_unique<Page>(*this, client);
 }
 
 void FakeProtectedMediaPages::Uninstall() {

@@ -396,16 +396,47 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaPlaybackTest, KeysGoThereAndBack) {
     const request = await load(element);
     window.keys = new WebKitMediaKeys('com.apple.fps.1_0');
     element.webkitSetMediaKeys(keys);
-    window.first = start(keys, request + ' certificate');
+    window.first = start(keys, request + '\x00\x01\xfe\xff certificate');
     await next(first, 'webkitkeymessage');
-    first.update(bytes('ckc'));
+    first.update(bytes('ckc \x00\x01\xfe\xff'));
     await next(first, 'webkitkeyadded');
     await element.play();
-    return [...first.seen, first.keySystem, first.sessionId !== '',
-            element.webkitKeys === keys, element.mediaKeys].join();
-  )"), "message:spc-1,added,com.apple.fps.1_0,true,true,");
+    return [...first.seen, first.keySystem, element.webkitKeys === keys,
+            element.mediaKeys].join();
+  )"), "message:spc-1,added,com.apple.fps.1_0,true,");
   EXPECT_EQ(pages_.Count("create"), 1);
   EXPECT_EQ(pages_.Count("update"), 1);
+  constexpr std::string_view kBytes("\x00\x01\xfe\xff", 4);
+  const std::string first = Run("return first.sessionId").ExtractString();
+  EXPECT_EQ(*pages_.Last("create").FindString("session"), first);
+  EXPECT_EQ(*pages_.Last("create").FindString("keySystem"),
+            "com.apple.fps.1_0");
+  EXPECT_EQ(*pages_.Last("create").FindString("data"),
+            base::Base64Encode(
+                base::StrCat({"skd://key-1", kBytes, " certificate"})));
+  EXPECT_EQ(*pages_.Last("update").FindString("session"), first);
+  EXPECT_EQ(*pages_.Last("update").FindString("data"),
+            base::Base64Encode(base::StrCat({"ckc ", kBytes})));
+
+  AskForKey("skd://second");
+  EXPECT_EQ(Run(R"(
+    window.second = start(keys, 'skd://second');
+    await next(second, 'webkitkeymessage');
+    second.update(bytes('second ckc'));
+    await next(second, 'webkitkeyadded');
+    return [...first.seen, ...second.seen].join();
+  )"), "message:spc-1,added,message:spc-2,added");
+  const std::string second = Run("return second.sessionId").ExtractString();
+  EXPECT_NE(first, second);
+  EXPECT_EQ(*pages_.Last("update").FindString("session"), second);
+  EXPECT_EQ(*pages_.Last("update").FindString("data"),
+            base::Base64Encode("second ckc"));
+  EXPECT_EQ(Run(R"(
+    first.update(bytes('renewed'));
+    await next(first, 'webkitkeyadded');
+    return [...first.seen, ...second.seen].join();
+  )"), "message:spc-1,added,added,message:spc-2,added");
+  EXPECT_EQ(*pages_.Last("update").FindString("session"), first);
   EXPECT_EQ(pages_.Last("rate").FindDouble("rate"), 1);
   EXPECT_TRUE(base::test::RunUntil([&] { return tab()->IsCurrentlyAudible(); }));
 }
@@ -522,6 +553,28 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest,
   )"), "message:spc-2,message:spc-3,error,error");
 }
 
+IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, KeysAreExchangedInOneLoad) {
+  const base::DictValue first = pages_.Last("create").Clone();
+  AskForKey("skd://second");
+  EXPECT_EQ(Run(R"(
+    window.otherKeys = new WebKitMediaKeys('com.apple.fps.1_0');
+    element.webkitSetMediaKeys(otherKeys);
+    const exchanged = element.webkitKeys === otherKeys;
+    const second = start(otherKeys, 'skd://second');
+    await next(second, 'webkitkeymessage');
+    first.update(bytes('ckc'));
+    await next(first, 'webkitkeyadded');
+    second.update(bytes('ckc'));
+    await next(second, 'webkitkeyadded');
+    return [exchanged, ...first.seen, ...second.seen, element.error].join();
+  )"), "true,message:spc-1,added,message:spc-2,added,");
+  EXPECT_NE(*pages_.Last("create").FindString("cdm"), *first.FindString("cdm"));
+  EXPECT_EQ(pages_.Last("create").FindInt("generation"),
+            first.FindInt("generation"));
+  EXPECT_EQ(pages_.Count("load"), 1);
+  EXPECT_EQ(pages_.Count("close"), 0);
+}
+
 IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, KeysAreRemovedAndExchanged) {
   const std::string first_keys = *pages_.Last("create").FindString("cdm");
   EXPECT_EQ(Run(R"(
@@ -567,6 +620,43 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, OnePageForTheDocument) {
   EXPECT_EQ(pages_.created(), 1);
   Open(kElsewhere);
   EXPECT_TRUE(base::test::RunUntil([&] { return !pages_.alive(); }));
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, TwoProfilesPlayApart) {
+  ProfileManager* manager = g_browser_process->profile_manager();
+  Profile& profile = profiles::testing::CreateProfileSync(
+      manager, manager->GenerateNextProfileDirectoryPath());
+  FakeProtectedMediaPages others;
+  SetProtectedMediaPageFactory(base::BindLambdaForTesting(
+      [&](content::BrowserContext* context, ProtectedMediaPage::Client* client) {
+        return (context == &profile ? others : pages_).Create(client);
+      }));
+  BrowserWindowInterface* window = CreateBrowser(&profile);
+  Open(kPlayer, window);
+  EXPECT_EQ(content::EvalJs(tab(window), R"((async () => {
+    window.element = video(false);
+    window.keys = new WebKitMediaKeys('com.apple.fps.1_0');
+    window.first = start(keys, await load(element));
+    await next(first, 'webkitkeymessage');
+    await element.play();
+    return [navigator.userAgent, ...first.seen].join('|');
+  })())"), base::StrCat({kSafariUserAgent, "|message:spc-1"}));
+  EXPECT_EQ(pages_.created(), 1);
+  EXPECT_EQ(others.created(), 1);
+  EXPECT_EQ(pages_.Count("create"), 1);
+  EXPECT_EQ(others.Count("create"), 1);
+
+  others.Crash();
+  EXPECT_TRUE(base::test::RunUntil([&] { return !others.alive(); }));
+  EXPECT_TRUE(pages_.alive());
+  EXPECT_EQ(Run(R"(
+    first.update(bytes('ckc'));
+    await next(first, 'webkitkeyadded');
+    await element.play();
+    return [...first.seen, element.error].join();
+  )"), "message:spc-1,added,");
+  EXPECT_EQ(others.Count("update"), 0);
+  CloseBrowserSynchronously(window);
 }
 
 using ProtectedMediaRedirectTest = ProtectedMediaBrowserTestBase;
@@ -890,6 +980,14 @@ class ProtectedMediaElsewhereTest : public ProtectedMediaBrowserTestBase {
                Look(content::ChildFrameAt(tab(), 0),
                     "https://elsewhere.example/frame"));
 
+    EXPECT_EQ(Run(R"(
+      if (!window.WebKitMediaKeys) return 'nothing to use';
+      const element = video(false);
+      const session = start(new WebKitMediaKeys('com.apple.fps.1_0'),
+                            await load(element));
+      await next(session, 'webkitkeymessage');
+      return session.seen.join();
+    )"), enabled_ ? "message:spc-1" : "nothing to use");
     const content::GlobalRenderFrameHostId player =
         tab()->GetPrimaryMainFrame()->GetGlobalId();
     EXPECT_TRUE(

@@ -199,6 +199,7 @@ test("protected_media_browser_tests") {
     "//chrome:resources",
     "//chrome:strings",
     "//chrome/browser",
+    "//chrome/browser/profiles:profile",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/common:constants",

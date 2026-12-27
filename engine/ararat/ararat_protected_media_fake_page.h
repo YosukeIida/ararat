@@ -1,6 +1,7 @@
 #ifndef ARARAT_ARARAT_PROTECTED_MEDIA_FAKE_PAGE_H_
 #define ARARAT_ARARAT_PROTECTED_MEDIA_FAKE_PAGE_H_
 
+#include <memory>
 #include <set>
 #include <string>
 #include <string_view>
@@ -20,6 +21,7 @@ class FakeProtectedMediaPages {
 
   void Install();
   void Uninstall();
+  std::unique_ptr<ProtectedMediaPage> Create(ProtectedMediaPage::Client* client);
 
   void MakeReady();
   void Send(base::DictValue message);

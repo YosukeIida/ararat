@@ -1,6 +1,6 @@
 # 保護されたメディアをAraratのタブの中で再生する設計
 
-2026-12-27時点の設計である．同じ日に反証と再確認を受け，指摘を原本のコードと手元の確認で検証して改訂した．段階0と段階1は実装済みで，実装で変えた所は3.10節にまとめ，該当する節も直した．
+2026-12-27時点の設計である．同じ日に反証と再確認を受け，指摘を原本のコードと手元の確認で検証して改訂した．段階0と段階1は実装済みで，実装で変えた所は3.10節にまとめ，該当する節も直した．段階1のレビュー（2026-12-28）の指摘を直し，直さなかった物を7節の「段階1の後に残した事」に書いた．
 
 - 読み手は，方式と残る危険を判断するownerと，エンジンとSwiftの両方を実装するworkerである．Chromiumのmedia pipelineとEMEの用語は説明しない．
 - ownerは末尾の「ownerが決める事」を決める．workerは7節の順に実装し，各段階の合格条件と止める条件で進退を判断する．
@@ -267,7 +267,7 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | `ararat_protected_media_audio_renderer.{h,cc}` | `media::Renderer`．時刻の外挿（上限あり），シーク，buffering state | `media/webkit/renderer/webkit_renderer.{h,cc}` | 300行 |
 | `ararat_safari_page.inc` | Safariの層．5.2節の表のとおり．既存の`ararat_translation_script.inc`と同じく，C++の文字列として読み込む | `media/webkit/renderer/safari_page.js` | 420行 |
 
-段階1で作成した物（mojom，`_sites`，`_user_agent`，`_host`，`_player`，`_cdm`，`_page.h`，`_renderer`，`_demuxer`，`_audio_renderer`，`ararat_safari_page.inc`）は，数えると2,622行，試験は1,795行である．目標の合計は約4,000行である．試験は別に約700行を見込む（demuxer，対象の判定，プレイリストの検査，世代とsessionの状態，上限）．改訂の前の目標の約3,500行から増えた分は，プレイリストの再構成，区間の取得，data storeの所有の記録である．
+段階1で作成した物（mojom，`_sites`，`_user_agent`，`_host`，`_player`，`_cdm`，`_page.h`，`_renderer`，`_demuxer`，`_audio_renderer`，`ararat_safari_page.inc`）は，数えると2,732行，試験は2,434行である．ほかに，起動の引数の機能の指定を1つにまとめる`ararat_enabled_features.{h,cc}`を加えた（7節の「既定で無効」）．目標の合計は約4,000行である．試験は別に約700行を見込む（demuxer，対象の判定，プレイリストの検査，世代とsessionの状態，上限）．改訂の前の目標の約3,500行から増えた分は，プレイリストの再構成，区間の取得，data storeの所有の記録である．
 
 ### 3.3 Compassから写す物，書き直す物，捨てる物
 
@@ -668,7 +668,7 @@ Compassは，`--v=1`の時，browserと再生ページの間のメッセージ�
 
 Araratは，次の4つをまとめて制限する．再生ページとのメッセージ，再生ページの例外，エラーの文字列，区間の取得の結果である．記録するのは，操作の名前，結果の番号，バイト数，世代の番号だけにする．再生ページのエラーの文字列は，browserで捨て，rendererには失敗した事だけを渡す．段階1の実装は，何も記録しない．URL，初期化データ，鍵の要求，鍵の応答，プレイリストの内容は，どの詳細度の記録にも出さない．
 
-Chromiumは，読み込みの時に，元のURLの先頭の約1,000バイトをMediaLogに入れる（`web_media_player_impl.cc` 159:944，`media/base/media_log_events.cc` 159:13-19）．`data:`のプレイリストでは，先頭の区間のURLが入る場合がある．これは，全部のサイトのメディアのURLに対するChromiumの今の動作であり，この設計が加える物ではない．メモリの中の記録（`chrome://media-internals`とDevToolsのMediaの画面）で，ディスクへの保存は確認していない．patchを増やさないために，変更しない．段階2の検査で，検査用の識別の文字列がAraratの記録に出ない事を確認する時，MediaLogは対象から外し，この理由を検査に書く．
+Chromiumは，読み込みの時に，元のURLの先頭の約1,000バイトをMediaLogに入れる（`web_media_player_impl.cc` 159:944，`media/base/media_log_events.cc` 159:13-19）．`data:`のプレイリストでは，先頭の区間のURLが入る場合がある．これは，全部のサイトのメディアのURLに対するChromiumの今の動作であり，この設計が加える物ではない．メモリの中の記録（`chrome://media-internals`とDevToolsのMediaの画面）で，ディスクへの保存は確認していない．patchを増やさないために，変更しない．段階2の検査で，検査用の識別の文字列がAraratの記録に出ない事を確認する時，MediaLogは対象から外し，この理由を検査に書く．DCHECKが有効なbuildは，同じURLを`DVLOG`にも渡す（`web_media_player_impl.cc` 159:749）．配布するbuildはDCHECKが無効なので出ない．段階2の検査は，DCHECKが無効なbuildで行う．
 
 鍵と，復号した内容は，Araratのprocessを通らない．鍵の応答と，暗号化されたままの区間は，browser processのメモリを通過するが，保存しない．
 
@@ -840,12 +840,29 @@ Araratの描画（C1，タブのviewをページのカードに置く方式．`d
 偽の再生ページと，手元のサーバーの検査用のホストで，次を確認する．判定は，各項目の動作で行う．`WebKitMediaKeys`などの名前が存在するだけでは，合格にしない．
 
 - 対象の文書で，`navigator.userAgent`がSafariの値になる．Safariの層の内部の構成で`requestMediaKeySystemAccess`が成功し，`createMediaKeys`でbrowserにCDMができる．
-- 偽の再生ページが出した`skd`の鍵の要求が，文書の中の要素と，文書の外の要素の両方で，`webkitneedkey`として1回ずつ届く．ページが自分で発火した`encrypted`は，`webkitneedkey`にならない．
-- `createSession`から`webkitkeymessage`，`update`から`webkitkeyadded`まで，要求と応答が往復する．
-- 3.6節の出来事の表の各行が，表のとおりになる．同じ要素での，鍵を外す，鍵Aから鍵Bへの交換，`src`を替えた後の新しいsessionの3つを含む．内部のMediaKeysの作成を検査が遅らせ，その間に`src`を替えた時，前の曲のsessionの作成が偽の再生ページに届かず，前のsessionに`webkitkeyerror`が出て，新しい曲のsessionは作成できる．
-- 4.5節の上限を超えた要求が，表の結果で返る．
-- 一覧の外の文書，別サイトのiframe，ほかのプロファイル，一覧の文書から移動した後の同じRenderFrameで，User-Agent，`window`の内容，鍵の方式（Widevineを含む）が，設定が無効の時と同じである．
-- 5.1節の転送の場合（両方向．GET，POSTの302，POSTの307）で，一覧の外のホストに，SafariのUser-Agentの要求が1件も届かない．POSTの307では，転送先に要求が届かない．
+- 偽の再生ページが出した`skd`の鍵の要求が，文書の中の要素と，文書の外の要素の両方で，`webkitneedkey`として1回ずつ届く．ページが自分で発火した`encrypted`は，`webkitneedkey`にならない．ページに見える初期化データに，番号は付かない．
+- `createSession`から`webkitkeymessage`，`update`から`webkitkeyadded`まで，要求と応答が往復する．再生ページに届いた初期化データ（証明書の部分を含む），鍵の応答，sessionのidが，ページが渡したバイト列とsessionに一致する．2つのsessionの応答が入れ替わらない．
+- 3.6節の出来事の表の各行が，表のとおりになる．同じ要素での，鍵を外す，同じ読み込みの中での鍵Aから鍵Bへの直接の交換，`src`を替えた後の新しいsessionの3つを含む．内部のMediaKeysの作成を検査が遅らせ，その間に`src`を替えた時，前の曲のsessionの作成が偽の再生ページに届かず，前のsessionに`webkitkeyerror`が出て，新しい曲のsessionは作成できる．前後の初期化データが違う時と，同じ時の両方で確認する．再生ページの準備の間に曲を送ると，最後の`load`だけが届く．CDMとプレイヤーの切断では，未完了の要求が1回ずつ終わり，待っている要求の枠が空く．
+- 4.5節の上限を超えた要求が，表の結果で返る．合計8 MiBは，段階1の操作では届かない（64件×64 KiB＝4 MiB）ので，枠を取る関数に大きい要求を渡し，予約，拒否，解放を確認する．
+- 一覧の外の文書，別サイトのiframe，プライベートウィンドウ，一覧の文書で`com.apple.fps`を使った後に移動した同じRenderFrameで，User-Agent，`window`の内容，鍵の方式（Widevineを含む）が，設定が無効の時と同じである．Widevineは，合成した対応情報への能力の問い合わせで確認し，実際のCDMでの再生は確認しない．
+- 設定が無効の時と，一覧の外で，`generateRequest('skd', …)`が，Chromiumの知らない種類と同じ文，同じPromiseの順で拒否され，利用の記録（UKMの`Media.EME.Usage`）を残さない．
+- 通常のプロファイルを2つ使うと，再生ページと再生の状態が別になり，片方の再生ページが終了しても，もう片方の再生は続く．
+- 5.1節の転送の場合（両方向．GET，POSTの302，POSTの307）で，一覧の外のホストに，SafariのUser-Agentのnavigationの要求が1件も届かない．判定は，サーバーが受け取った`User-Agent`と`Sec-Fetch-Mode`で行う．一覧の中から外へのPOSTの307では，転送先に要求が届かない．外から中へのPOSTの307では，通常のUser-AgentのPOSTが1回だけ届き，その文書は対象にならない．
+- 対象の文書の`fetch`，画像，dedicated workerの要求は，一覧の外のホストにもSafariのUser-Agentで届く．その文書の中のiframeのnavigationと，別サイトのiframeの中からの`fetch`は，通常のUser-Agentで届く．
+- back/forward cacheから戻った対象の文書は，同じ文書のまま対象であり，サーバーに要求が増えない．対象の文書の`blob:`の文書は，読み込み直されない．読み込み直しを予約した後に利用者が別のページへ移動した時は，その移動が成立する．
+
+### 段階1の後に残した事
+
+レビューで見つかり，段階2の前に直す必要が無いと判断した物である．
+
+| 対象 | 残した事 | 直す時 |
+| --- | --- | --- |
+| 無効の時の費用 | rendererの起動，文書の開始，鍵の方式の登録のたびに，機能が有効かを1回見る．`DemuxerManager`の作成のたびに，空のfactoryを1つ受け取る．どちらもメモリを読むだけで，起動と再生の開始の時間の差は測っていない | 公開の前に，変更前のエンジンと時間を比べる |
+| ライセンスの同梱 | Swiftの検査は，自分で用意したBundleを読む．配布するアプリに`third_party/compass/LICENSE`が実際に入った事は検査していない | 公開の前 |
+| DevTools | DevToolsで端末やUser-Agentを替えると，DevToolsの値がSafariの値より優先される | 直さない．開いた人が選んだ動作である |
+| 事前の描画 | 一覧のURLを，Chromiumが移動の前に描画（prerender）しておいた場合は，通常のUser-Agentで読み込まれた文書が，有効になる時に対象として扱われる見込みである．rendererは対象と答えられていないので，Safariの層は入らず，再生できない．コードを読んだだけで，起きるかは確認していない | 段階3の前に，起きるかを確認する |
+| 番号が見える場合 | 文書の外の要素で，ページが`webkitneedkey`より先に`encrypted`のlistenerを付けると，そのlistenerには，先頭に番号の4バイトが付いた初期化データが見える．Spotifyは`WebKitMediaKeys`だけを使うので，影響は無い見込みである | 段階3で，必要と分かった時 |
+| 起動の引数 | `--enable-features`を1つにまとめる処理は，unit testで確認した．アプリを引数付きで起動した時の，`Sec-GPC`ヘッダーは確認していない | 段階3の前 |
 
 ### 段階2の合格条件
 
