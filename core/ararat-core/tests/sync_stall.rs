@@ -59,6 +59,39 @@ fn private_tabs_survive_a_restart_and_shared_edits_still_arrive_on_both_macs() {
 }
 
 #[test]
+fn removing_a_tab_from_a_private_folder_leaves_it_open_on_the_other_mac() {
+    for clear in [false, true] {
+        let (mut world, shared) = World::with_shared_tab();
+        let mac = &mut world.macs[0];
+        rusqlite::Connection::open(&mac.path).unwrap()
+            .execute("INSERT INTO sync_local_key VALUES ('item', 'private')", []).unwrap();
+        mac.edit(|w| w.create_folder("folder", "Folder", "home:pinned", 0, &[]).unwrap());
+        mac.edit(|w| w.move_item(&shared, "folder", 0, false).unwrap());
+        world.settle().unwrap();
+        let mac = &mut world.macs[0];
+        mac.edit(|w| w.create_folder("private", "Private", "home:pinned", 0, &[]).unwrap());
+        mac.edit(|w| w.move_item(&shared, "private", 0, false).unwrap());
+        mac.edit(|w| w.delete_folder("folder").unwrap());
+        mac.edit(|w| w.archive_item(&shared).unwrap());
+        if clear {
+            let listed = mac.store().replica_clear_preview(mac.workspace.clone(), Some(&Profile::Default));
+            assert!(listed.contains(&shared));
+            mac.workspace = mac.store().confirm_clear(listed).unwrap().unwrap();
+        } else {
+            mac.edit(|w| w.delete_archive_item(&shared).unwrap());
+        }
+        world.settle().unwrap();
+        assert!(!world.macs[0].workspace.items.contains_key(&shared));
+        let other = &world.macs[1].workspace;
+        assert!(!other.items.contains_key("folder") && !other.items.contains_key("private"));
+        assert!(other.items.contains_key(&shared) && !other.is_archived(&shared));
+        world.macs[0].edit(|w| w.rename_space("home", "Changed").unwrap());
+        world.settle().unwrap();
+        assert_eq!(world.macs[1].workspace.spaces[0].title, "Changed");
+    }
+}
+
+#[test]
 fn a_tab_moved_into_a_space_deleted_on_the_other_mac_still_arrives() {
     let mut world = World::with_shared_spaces(&["trip"]);
     world.macs[0].edit(|workspace| workspace.delete_space("trip").unwrap());
