@@ -1,0 +1,92 @@
+Reuses Compass, commit 647cb87e, BSD-3-Clause (third_party/compass/LICENSE):
+patches/media-filters-demuxer_manager.{h,cc}.patch.
+Changes: the factory holds the URL itself, so nothing keeps the data: URL here;
+no audio tracks are passed to the element.
+
+diff --git a/media/filters/demuxer_manager.h b/media/filters/demuxer_manager.h
+--- a/media/filters/demuxer_manager.h
++++ b/media/filters/demuxer_manager.h
+@@ -142,6 +142,12 @@
+   bool IsLiveContent() const;
+   bool IsManifestDemuxerURL() const;
+ 
++  using EmbedderHlsDemuxerFactory =
++      base::RepeatingCallback<std::unique_ptr<Demuxer>(
++          Demuxer::EncryptedMediaInitDataCB)>;
++  static void SetNextEmbedderHlsDemuxerFactory(
++      EmbedderHlsDemuxerFactory factory);
++
+  private:
+   // Demuxer creation and helper methods
+   std::unique_ptr<Demuxer> CreateChunkDemuxer();
+@@ -206,6 +212,7 @@
+   // Holds an optional demuxer that can be passed in at time of creation,
+   // which becomes the default demuxer to use.
+   std::unique_ptr<Demuxer> demuxer_override_;
++  EmbedderHlsDemuxerFactory embedder_hls_demuxer_factory_;
+ 
+ #if BUILDFLAG(ENABLE_HLS_DEMUXER)
+   bool hls_fallback_ = false;
+diff --git a/media/filters/demuxer_manager.cc b/media/filters/demuxer_manager.cc
+--- a/media/filters/demuxer_manager.cc
++++ b/media/filters/demuxer_manager.cc
+@@ -9,6 +9,7 @@
+ #include "base/feature_list.h"
+ #include "base/functional/callback.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/no_destructor.h"
+ #include "base/strings/string_util.h"
+ #include "base/task/bind_post_task.h"
+ #include "base/task/sequenced_task_runner.h"
+@@ -63,6 +64,11 @@
+ }
+ #endif
+ 
++DemuxerManager::EmbedderHlsDemuxerFactory& NextEmbedderHlsDemuxerFactory() {
++  static base::NoDestructor<DemuxerManager::EmbedderHlsDemuxerFactory> factory;
++  return *factory;
++}
++
+ }  // namespace
+ 
+ DemuxerManager::DemuxerManager(
+@@ -75,10 +81,18 @@
+       media_task_runner_(std::move(media_task_runner)),
+       media_log_(log->Clone()),
+       security_origin_(std::move(security_origin)),
+-      demuxer_override_(std::move(demuxer_override)) {
++      demuxer_override_(std::move(demuxer_override)),
++      embedder_hls_demuxer_factory_(
++          std::exchange(NextEmbedderHlsDemuxerFactory(), {})) {
+   DCHECK(client_);
+ }
+ 
++// static
++void DemuxerManager::SetNextEmbedderHlsDemuxerFactory(
++    EmbedderHlsDemuxerFactory factory) {
++  NextEmbedderHlsDemuxerFactory() = std::move(factory);
++}
++
+ DemuxerManager::~DemuxerManager() {
+   if (demuxer_override_) {
+     DemuxerType type = demuxer_override_->GetDemuxerType();
+@@ -249,6 +263,19 @@
+   }
+ 
+ #if BUILDFLAG(ENABLE_HLS_DEMUXER)
++  if ((hls_fallback_ || IsManifestDemuxerURL()) &&
++      embedder_hls_demuxer_factory_) {
++    if (auto demuxer =
++            embedder_hls_demuxer_factory_.Run(base::BindPostTaskToCurrentDefault(
++                base::BindRepeating(&DemuxerManager::OnEncryptedMediaInitData,
++                                    weak_factory_.GetWeakPtr())))) {
++      data_source_info_ = nullptr;
++      SetDemuxer(std::move(demuxer));
++      return std::move(on_demuxer_created)
++          .Run(demuxer_.get(), Pipeline::StartType::kNormal,
++               /*is_streaming=*/false, /*is_static=*/false);
++    }
++  }
+   if (hls_fallback_ || IsManifestDemuxerURL()) {
+     std::unique_ptr<Demuxer> demuxer;
+     std::tie(data_source_info_, demuxer) = CreateHlsDemuxer();

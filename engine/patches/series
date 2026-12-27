@@ -113,3 +113,7 @@ ararat/hide-ntp-customize-button.patch
 ararat/disable-keyless-safe-browsing.patch
 ararat/disable-ambient-sign-in.patch
 ararat/safe-browsing-proto-path.patch
+ararat/protected-media-skd-init-data.patch
+ararat/protected-media-hls-demuxer-hook.patch
+ararat/protected-media-renderer-hooks.patch
+ararat/protected-media-browser-hooks.patch

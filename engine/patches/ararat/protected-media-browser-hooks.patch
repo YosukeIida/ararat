@@ -1,0 +1,41 @@
+diff --git a/chrome/browser/chrome_browser_interface_binders.cc b/chrome/browser/chrome_browser_interface_binders.cc
+--- a/chrome/browser/chrome_browser_interface_binders.cc
++++ b/chrome/browser/chrome_browser_interface_binders.cc
+@@ -453,10 +453,16 @@
+ }
+ 
+ }  // namespace
++
++void (*g_ararat_populate_frame_binders)(
++    mojo::BinderMapWithContext<content::RenderFrameHost*>*) = nullptr;
+ 
+ void PopulateChromeFrameBinders(
+     mojo::BinderMapWithContext<content::RenderFrameHost*>* map,
+     content::RenderFrameHost* render_frame_host) {
++  if (g_ararat_populate_frame_binders) {
++    g_ararat_populate_frame_binders(map);
++  }
+   map->Add<glic::mojom::WebClientHandler>(&glic::BindGlicWebClientHandler);
+   // Defense in depth: privileged capability interfaces are not even registered
+   // for a frame outside a privileged process, so a non-PWC frame cannot
+diff --git a/chrome/browser/universal_web_contents_observers.cc b/chrome/browser/universal_web_contents_observers.cc
+--- a/chrome/browser/universal_web_contents_observers.cc
++++ b/chrome/browser/universal_web_contents_observers.cc
+@@ -13,6 +13,8 @@
+ #include "extensions/browser/extensions_browser_client.h"
+ #endif
+ 
++void (*g_ararat_attach_web_contents_observers)(content::WebContents*) = nullptr;
++
+ void AttachUniversalWebContentsObservers(content::WebContents* web_contents) {
+   // This function is for attaching *universal* WebContentsObservers - ones that
+   // should be attached to *every* WebContents. Such universal observers and/or
+@@ -35,4 +37,8 @@
+           performance_manager::PerformanceManagerRegistry::GetInstance()) {
+     pm_registry->MaybeCreatePageNodeForWebContents(web_contents);
+   }
++
++  if (g_ararat_attach_web_contents_observers) {
++    g_ararat_attach_web_contents_observers(web_contents);
++  }
+ }

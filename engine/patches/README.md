@@ -93,3 +93,10 @@ The runtime placement of the chooser and file-system restore bubbles under
 `ararat/viewless-bubble-anchor.patch` remains to be verified. The
 external-install error dialog still assumes a `BrowserView`; supporting
 external installs requires a guard or patch (ours).
+
+The four `ararat/protected-media-*.patch` files are the Chromium side of protected
+audio playback (`docs/protected-media.ja.md`). They add the `skd` init data type
+and hooks that are unset unless the `AraratProtectedMedia` feature is on. No key
+system of Chromium accepts `skd`, so `generateRequest('skd', …)` is still a
+`NotSupportedError` everywhere; only the message says that the key system, not
+the browser, lacks the type.
