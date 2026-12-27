@@ -5727,9 +5727,11 @@ func interruptedRejoinWaitsBetweenRetirementChecks(_ missing: Bool) async throws
         return SyncHttpResponse(retryAfter: nil, status: missing ? 404 : 200, body: Data([0x80]))
     }
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
-    let start = ContinuousClock.now
-    for second in 0..<12 { sync.tick(now: start + .seconds(second * 5)) }
-    #expect(checks == 1, "\(checks)")
+    let start = ContinuousClock.now + .seconds(600)
+    for (second, expected) in [(0, 1), (5, 1), (10, 2), (15, 2), (20, 2), (25, 3), (45, 3), (55, 4)] {
+        sync.tick(now: start + .seconds(second))
+        #expect(checks == expected, "After \(second) seconds")
+    }
 }
 
 @Test @MainActor func aRelaunchedMacCanCancelAnInterruptedRejoin() async throws {

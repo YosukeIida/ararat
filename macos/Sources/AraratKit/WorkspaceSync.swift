@@ -1227,15 +1227,14 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
-    private func pairingFailed(_ error: Error, candidate: String? = nil) {
+    private func pairingFailed(_ error: Error, candidate: String? = nil, now: ContinuousClock.Instant = .now) {
         let reason = message(error)
         if reason == "Local edits changed during sync. Try again." {
-            nextSync = .now
+            nextSync = now
             pace.retry(at: nextSync)
             emit(.status(status))
             return
         }
-        let now = ContinuousClock.now
         let jitter = Double.random(in: 0...3)
         let deadline: ContinuousClock.Instant
         if case let CoreError.Sync(_, .relayBusy(seconds)) = error {
@@ -1650,7 +1649,9 @@ public final class WorkspaceSync: @unchecked Sendable {
                     nextSync = now + .seconds(60)
                     return
                 }
-                if (try? store.replicaRetired()) == true || !findDamage(after: error) { pairingFailed(error) }
+                if (try? store.replicaRetired()) == true || !findDamage(after: error) {
+                    pairingFailed(error, now: now)
+                }
                 return
             }
         }
@@ -1752,7 +1753,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         if slot.activated, let saved = try? savedGroup, saved.replica == true {
             if let step = pendingJoin {
                 guard now >= joinRetry else { return }
-                do { try advanceJoin(step, now: now) } catch { pairingFailed(error) }
+                do { try advanceJoin(step, now: now) } catch { pairingFailed(error, now: now) }
             } else if !status.setupAvailable {
                 status.resumingPairing = !saved.creator && (try? platform.pinRead() == nil) == true
                 status.setupAvailable = true
@@ -2264,7 +2265,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             nextPair = .now
             emit(.status(status))
         case CoreError.Sync(_, .relayBusy), CoreError.Sync(_, .temporaryNetwork):
-            pairingFailed(error)
+            pairingFailed(error, now: now)
         default:
             group = nil
             throw error
