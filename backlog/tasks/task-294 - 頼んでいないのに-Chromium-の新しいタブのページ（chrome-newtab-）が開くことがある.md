@@ -4,7 +4,7 @@ title: 頼んでいないのに Chromium の新しいタブのページ（chrome
 status: In Progress
 assignee: []
 created_date: '2026-12-27T22:12:25Z'
-updated_date: '2026-12-27T22:29:30Z'
+updated_date: '2026-12-27T22:48:01Z'
 labels: []
 dependencies: []
 priority: medium
@@ -33,4 +33,6 @@ owner の報告（2026-12-28，画面の写しあり）: 新しいタブを開�
 2026-12-28: owner の更新の確認の画面で，今の版は Stable 0.0.12．新しいタブのページが出たのが 0.0.12 にする前か後かは未確認
 
 2026-12-28: Codex（stray-newtab）に出した．0.0.14 向け
+
+2026-12-28: 直しが届いた（c567c6f28）．Chromium が既定で開く新しいタブのページを about:blank にし，サイドバーの行と合わないページを隠す．着く道の表は docs/stray-newtab.ja.md．owner の画面で起きた道は未確定（有力: 拡張機能の URL なしの tabs.create，popup からの ⌘T の転送）．ページを隠す条件を Claude がレビュー中（stray-newtab-review）．残り: Swift，エンジンの build，VM
 <!-- SECTION:NOTES:END -->
