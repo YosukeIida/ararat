@@ -132,6 +132,15 @@ Little Windowの各手順を含め，同じ検査で再び時間切れになっ�
 
 `c2-close-split` のフェーズ60で時間切れになったら，`shown_space_id` が `default` か，
 `selected_item`，`active_item_id`，`expected_default_item_id` が一致するかを確認する．
+`c2-close-selection-registered` と `c2-close-selection-resolved` でも同じ項目を確認する．
+この検査はウィンドウが背面にあっても進む．`selected_item` だけが空なら，最初にDefaultから移った時点の選択を調べる．
+ワークスペースに選択が反映される前に移ると，空の選択が記録され，Defaultに戻ったときも選択が空になる．
+
+`quit-empty-other-profile` のフェーズ3で時間切れになったら，`selection_diagnostics.tabs` に
+`expected_dialog_items` の2件と `close-split-a`，`close-split-b` があるか確認する．検査はこの4枚が開いてから再度終了する．
+過去の結果で `after_stay.tabs` が3なら，`rows_before` と `rows_after` の `close-split-b` を比較する．
+c1，c2ともに，`lifecycle_changed_at` が同じまま `Open` から `Unloaded` に変わっていれば，
+2回目の終了時に分割の2枚目を開く処理が取り消された可能性がある．
 
 検査がキーウィンドウ待ちのタイムアウトを報告したときは，macOSから取得できた別アプリのウィンドウ名と所有者を
 `window_focus_at_failure` に記録する．Araratが前面にいればキーウィンドウの有無を記録する．
