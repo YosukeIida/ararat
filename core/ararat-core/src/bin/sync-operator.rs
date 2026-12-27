@@ -1,7 +1,7 @@
 use std::{
     env,
     fs::{File, OpenOptions},
-    io::{self, BufRead, Read, Write},
+    io::{self, BufRead, IsTerminal, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::PathBuf,
     process::ExitCode,
@@ -10,6 +10,7 @@ use std::{
 use ararat_core::sync::{
     crypto::public_key,
     membership::{OperatorAction, OperatorStatement},
+    setup::{DEFAULT_GENERATION, DEFAULT_ORIGIN},
     transport::base64url,
     wire::{array, bytes, encode},
 };
@@ -23,7 +24,7 @@ use zeroize::Zeroizing;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const USAGE: &str = "usage: sync-operator keygen
-       sync-operator sign-provision ORIGIN GENERATION REQUEST.cbor PROOF.cbor
+       sync-operator approve REQUEST [ORIGIN GENERATION]
        sync-operator sign-retire ORIGIN GENERATION GROUP LAST_ROSTER_HASH_OR_null PROOF.cbor";
 
 fn key_file(create: bool) -> Result<File> {
@@ -96,6 +97,9 @@ fn field<const N: usize>(s: &str) -> Result<[u8; N]> {
 }
 
 fn confirm(statement: &OperatorStatement) -> Result<()> {
+    if statement.kind == OperatorAction::Provision && !io::stdin().is_terminal() {
+        return Err("Approve in an interactive terminal.".into());
+    }
     let (action, label) = match statement.kind {
         OperatorAction::Provision => ("provision", "Genesis SHA-256"),
         OperatorAction::Retire => ("retire", "Last roster SHA-256"),
@@ -105,13 +109,21 @@ fn confirm(statement: &OperatorStatement) -> Result<()> {
     let hash = statement
         .roster
         .map_or_else(|| "null".into(), |h| base64url(&h));
-    let expected = format!("{action} {} {generation} {group} {hash}", statement.origin);
     let mut prompt = io::stderr().lock();
     writeln!(
         prompt,
         "Action {action}\nOrigin {}\nGeneration {generation}\nGroup {group}\n{label} {hash}",
         statement.origin
     )?;
+    if statement.kind == OperatorAction::Provision {
+        writeln!(
+            prompt,
+            "Check the number in Ararat: {}. Approve? [y/N]",
+            statement.approval_number()
+        )?;
+        return approve_reply(io::stdin().lock());
+    }
+    let expected = format!("{action} {} {generation} {group} {hash}", statement.origin);
     writeln!(
         prompt,
         "Check every field. Type this line to approve:\n{expected}"
@@ -125,6 +137,28 @@ fn confirm(statement: &OperatorStatement) -> Result<()> {
         return Err("Operator signature cancelled".into());
     }
     Ok(())
+}
+
+fn approve_reply(input: impl BufRead) -> Result<()> {
+    let mut reply = String::new();
+    input.take(2).read_line(&mut reply)?;
+    if reply != "y\n" {
+        return Err("Operator signature cancelled".into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn copy_proof(proof: &str) -> io::Result<()> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("/usr/bin/pbcopy")
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let written = child.stdin.take().unwrap().write_all(proof.as_bytes());
+    if !child.wait()?.success() {
+        return Err(io::Error::other("pbcopy failed"));
+    }
+    written
 }
 
 fn run() -> Result<()> {
@@ -143,21 +177,16 @@ fn run() -> Result<()> {
             writeln!(io::stdout(), "{}", base64url(&public_key(&seed)))?;
             return Ok(());
         }
-        ["sign-provision", origin, generation, request, output] => {
-            let mut raw = Vec::new();
-            File::open(request)?.take(4097).read_to_end(&mut raw)?;
-            let statement = OperatorStatement::parse(&raw).map_err(|e| e.0)?;
-            if statement.kind != OperatorAction::Provision
-                || statement.origin != *origin
-                || statement.generation != field(generation)?
-                || encode(&statement.value()) != raw
-            {
-                return Err(
-                    "Provisioning request does not match the expected deployment or encoding"
-                        .into(),
-                );
-            }
-            (statement, output)
+        ["approve", request, deployment @ ..] => {
+            let (origin, generation) = match deployment {
+                [] => (DEFAULT_ORIGIN, DEFAULT_GENERATION),
+                [origin, generation] => (*origin, *generation),
+                _ => return Err(USAGE.into()),
+            };
+            let statement =
+                OperatorStatement::provision_request(request, origin, field(generation)?)
+                    .map_err(|e| e.0)?;
+            (statement, None)
         }
         ["sign-retire", origin, generation, group, hash, output] => {
             let statement = OperatorStatement {
@@ -173,7 +202,7 @@ fn run() -> Result<()> {
             };
             (
                 OperatorStatement::parse(&encode(&statement.value())).map_err(|e| e.0)?,
-                output,
+                Some(output),
             )
         }
         _ => return Err(USAGE.into()),
@@ -188,6 +217,15 @@ fn run() -> Result<()> {
     if proof.len() > 4096 {
         return Err("Operator proof exceeds the import limit".into());
     }
+    let Some(output) = output else {
+        let proof = base64url(&proof);
+        writeln!(io::stdout(), "{proof}")?;
+        #[cfg(target_os = "macos")]
+        if copy_proof(&proof).is_err() {
+            eprintln!("Could not copy the proof. Copy the output line and paste it in Ararat.");
+        }
+        return Ok(());
+    };
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -195,14 +233,12 @@ fn run() -> Result<()> {
         .open(output)?;
     file.write_all(&proof)?;
     file.sync_all()?;
-    if statement.kind == OperatorAction::Retire {
-        writeln!(
-            io::stdout(),
-            "{{\"{}\":\"{}\"}}",
-            base64url(&statement.group),
-            base64url(&proof)
-        )?;
-    }
+    writeln!(
+        io::stdout(),
+        "{{\"{}\":\"{}\"}}",
+        base64url(&statement.group),
+        base64url(&proof)
+    )?;
     Ok(())
 }
 
@@ -214,4 +250,12 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[test]
+fn only_lowercase_y_approves() {
+    for reply in ["", "yes\n", "n\n", "Y\n", "y", "y \n", "\n"] {
+        assert!(approve_reply(reply.as_bytes()).is_err());
+    }
+    assert!(approve_reply(b"y\n".as_slice()).is_ok());
 }

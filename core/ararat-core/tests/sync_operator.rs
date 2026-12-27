@@ -7,14 +7,16 @@ use std::{
 };
 
 use ararat_core::sync::{
-    crypto::{digest, public_key},
+    crypto::public_key,
     membership::{Genesis, OperatorAction, OperatorStatement},
+    setup::{
+        DEFAULT_GENERATION, DEFAULT_OPERATOR, DEFAULT_ORIGIN as ORIGIN, PairingLink, decode_text,
+    },
     transport::base64url,
-    wire::{encode, hex},
+    wire::{array, bytes, encode, hex},
 };
 use tempfile::tempdir;
 
-const ORIGIN: &str = "https://ararat-sync.iodine2.net";
 const KEY: &str = ".config/ararat/operator/ed25519.seed";
 
 fn run(home: &Path, args: &[&str], reply: &str, success: bool) -> Output {
@@ -72,14 +74,13 @@ fn operator_proofs_bind_the_deployment_group_action_and_roster() {
     let request = genesis.request;
     let generation = base64url(&request.generation);
     let group = base64url(&request.group);
-    let hash = base64url(&digest(&genesis.roster));
-    fs::write(dir.join("request"), encode(&request.value())).unwrap();
-    let args = ["sign-provision", ORIGIN, &generation, "request", "proof"];
-    let reply = format!("provision {ORIGIN} {generation} {group} {hash}");
-    let signed = run(dir, &args, &reply, true);
-    assert!(signed.stdout.is_empty());
-    assert!(String::from_utf8(signed.stderr).unwrap().contains(&reply));
-    let proof = fs::read(dir.join("proof")).unwrap();
+    let encoded = base64url(&encode(&request.value()));
+    let parsed =
+        OperatorStatement::provision_request(&encoded, ORIGIN, request.generation).unwrap();
+    assert_eq!(parsed.approval_number(), request.approval_number());
+    assert_eq!(parsed.approval_number().len(), 8);
+    let proof = base64url(&encode(&array([parsed.value(), bytes(parsed.sign(&seed))])));
+    let proof = decode_text(&proof).unwrap();
     let signature = request.import_signature(&public, &proof).unwrap();
     request.verify(&public, &signature).unwrap();
     assert!(
@@ -87,8 +88,6 @@ fn operator_proofs_bind_the_deployment_group_action_and_roster() {
             .import_signature(&public_key(&[45; 32]), &proof)
             .is_err()
     );
-    run(dir, &args, &reply, false);
-    assert_eq!(fs::read(dir.join("proof")).unwrap(), proof);
 
     for (roster, name) in [(None, "absent"), (Some([9; 32]), "present")] {
         let retire = OperatorStatement {
@@ -146,26 +145,19 @@ fn invalid_requests_and_unconfirmed_fields_produce_no_proof() {
     let raw = encode(&request.value());
     let generation = base64url(&request.generation);
     let group = base64url(&request.group);
-    let hash = base64url(&request.roster.unwrap());
-    let reply = format!("provision {ORIGIN} {generation} {group} {hash}");
-    let args = ["sign-provision", ORIGIN, &generation, "request", "proof"];
-    let path = dir.join("request");
-    fs::write(&path, &raw).unwrap();
-    for rejected in ["", "yes", &reply.replace(&hash, &base64url(&[0; 32]))] {
-        run(dir, &args, rejected, false);
-    }
-    for (index, wrong) in [
-        (1, "https://other.example.test"),
-        (2, &*base64url(&[8; 16])),
-        (2, &format!("{generation}=")),
+    let encoded = base64url(&raw);
+    for args in [
+        vec!["approve", &encoded],
+        vec![
+            "approve",
+            &encoded,
+            "https://other.example.test",
+            &generation,
+        ],
+        vec!["approve", &encoded, ORIGIN, "a"],
     ] {
-        let mut wrong_args = args;
-        wrong_args[index] = wrong;
-        assert!(
-            !String::from_utf8(run(dir, &wrong_args, &reply, false).stderr)
-                .unwrap()
-                .contains("approve")
-        );
+        let error = String::from_utf8(run(dir, &args, "", false).stderr).unwrap();
+        assert!(!error.contains("terminal"));
     }
     let retire = OperatorStatement {
         kind: OperatorAction::Retire,
@@ -185,15 +177,20 @@ fn invalid_requests_and_unconfirmed_fields_produce_no_proof() {
             .value(),
         ),
     ] {
-        fs::write(&path, malformed).unwrap();
+        let output = run(
+            dir,
+            &["approve", &base64url(&malformed), ORIGIN, &generation],
+            "",
+            false,
+        );
         assert!(
-            !String::from_utf8(run(dir, &args, &reply, false).stderr)
+            !String::from_utf8(output.stderr)
                 .unwrap()
-                .contains("approve")
+                .contains("terminal")
         );
     }
     let retire_args = ["sign-retire", ORIGIN, &generation, &group, "null", "proof"];
-    run(dir, &retire_args, &reply, false);
+    run(dir, &retire_args, "yes", false);
     for (index, invalid) in [
         (1, "https://ararat-sync.iodine2.net/"),
         (2, "a"),
@@ -209,7 +206,8 @@ fn invalid_requests_and_unconfirmed_fields_produce_no_proof() {
                 .contains("approve")
         );
     }
-    fs::write(&path, raw).unwrap();
+    let args = retire_args;
+    let reply = format!("retire {ORIGIN} {generation} {group} null");
     let key = dir.join(KEY);
     fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
     run(dir, &args, &reply, false);
@@ -239,4 +237,61 @@ fn keygen_refuses_worktrees_and_redirected_directories() {
     run(dir, &["keygen"], "", false);
     assert!(!repo.join(".config").exists());
     assert!(!repo.join("ararat").exists());
+}
+
+#[test]
+fn approve_refuses_piped_confirmation() {
+    let home = tempdir().unwrap();
+    let request = Genesis::generate(ORIGIN.into(), [7; 16]).unwrap().request;
+    let custom = base64url(&encode(&request.value()));
+    let generation = base64url(&request.generation);
+    let default = OperatorStatement {
+        generation: decode_text(DEFAULT_GENERATION).unwrap().try_into().unwrap(),
+        ..request
+    };
+    let encoded = base64url(&encode(&default.value()));
+    for args in [
+        vec!["approve", &encoded],
+        vec!["approve", &custom, ORIGIN, &generation],
+    ] {
+        let output = run(home.path(), &args, "y", false);
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("terminal")
+        );
+    }
+}
+
+#[test]
+fn pairing_link_carries_the_server_and_invitation_without_the_code() {
+    let operator = decode_text(DEFAULT_OPERATOR).unwrap().try_into().unwrap();
+    for origin in [ORIGIN, "https://other.example.test:8443"] {
+        let invite = PairingLink {
+            origin: origin.into(),
+            generation: [9; 16],
+            operator,
+            rendezvous: [1; 16],
+        };
+        let link = invite.link();
+        let parsed = PairingLink::parse(&link).unwrap();
+        assert_eq!(parsed.origin, origin);
+        assert_eq!(parsed.generation, invite.generation);
+        assert!(parsed.operator == operator);
+        assert_eq!(parsed.rendezvous, invite.rendezvous);
+        for broken in [
+            "ararat-sync:AAAAAAAAAAAAAAAAAAAAAA",
+            &link[1..],
+            &link[..link.len() - 1],
+            &format!("{link}="),
+            &format!("{link}#code"),
+        ] {
+            assert!(PairingLink::parse(broken).is_err());
+        }
+        let unsafe_link = PairingLink {
+            origin: "https://example.org/path".into(),
+            ..invite
+        };
+        assert!(PairingLink::parse(&unsafe_link.link()).is_err());
+    }
 }
