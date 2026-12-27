@@ -1330,14 +1330,23 @@ impl Replica<'_> {
                     continue;
                 }
             }
-            let floor = number(floor)?.max(self.image.pin.floor);
-            if floor > self.image.pin.floor && list(&p.reads)?.iter().any(|read| {
+            let relay_floor = number(floor)?;
+            let local_floor = self.image.pin.floor;
+            if relay_floor != local_floor && list(&p.reads)?.iter().any(|read| {
                 let Ok([id, old, _]) = tuple(read) else { return false };
-                !old.is_null() && fixed(id).ok().and_then(|id| self.image.deletion_revision(&id))
-                    .is_some_and(|rev| rev > self.image.pin.floor && rev <= floor)
+                let Ok(id) = fixed(id) else { return false };
+                if relay_floor < local_floor {
+                    return old.is_null() && self.image.pin.deletions().get(&id)
+                        .is_some_and(|(_, rev)| *rev > relay_floor);
+                }
+                !old.is_null() && self.image.deletion_revision(&id)
+                    .is_some_and(|rev| rev > local_floor && rev <= relay_floor)
             }) {
                 if let Reply::Wait(t) = s.post(self.db, "release", encode(ticket))? {
                     return Ok(Progress::Wait(t));
+                }
+                if relay_floor < local_floor {
+                    return Err(invalid("Waiting for deletion collection"));
                 }
                 let reply = match s.post(self.db, "ack", encode(&Value::Null))? {
                     Reply::Data(v) => v,
@@ -1345,7 +1354,7 @@ impl Replica<'_> {
                     Reply::Conflict => return Err(invalid("Collection boundary unavailable")),
                 };
                 self.image.pin.collect(&tuple::<2>(&reply)?[1])?;
-                if self.image.pin.floor < floor {
+                if self.image.pin.floor < relay_floor {
                     return Err(invalid("Unverified collection floor"));
                 }
                 self.persist(Change::Evidence)?;
@@ -1389,7 +1398,7 @@ impl Replica<'_> {
                 }
                 Some((tx, old))
             } else { None };
-            self.image.attempt = Some(self.sign(&s, p, ticket.clone(), floor, signing_time)?);
+            self.image.attempt = Some(self.sign(&s, p, ticket.clone(), relay_floor.max(local_floor), signing_time)?);
             if let Some(schedule) = &mut pace {
                 schedule.sent(self.db, now, cost, expiry)?;
             }
