@@ -626,6 +626,14 @@ It resizes the window with Peek open, verifies that the veil consumes
 a click outside the preview, and checks the floating sidebar, command bar,
 and Find above Peek. C1 also checks that the veil covers both panes of a split.
 
+`peek_accessibility`, `peek_accessibility_dismissed` and `fullscreen_peek_accessibility`
+read the window through `AXUIElement`, as VoiceOver does. With Peek open, its page is the
+only page in the tree. Direct calls to `accessibilityChildren()` cannot replace
+this read: `isAccessibilityHidden()` called inside an `accessibilityChildren()`
+override makes AppKit answer another process with `kAXErrorAttributeUnsupported`,
+while direct calls still return every child. C2 leaves the workspace page out
+of the tree even without Peek, so the dismissed check compares pages on C1 only.
+
 In fullscreen, C1 checks that the selected pane's ring sits above the page
 and below Peek. The ring passes clicks through, so a hit test alone misses
 a line across the address and page text. After Escape, the ring must still
