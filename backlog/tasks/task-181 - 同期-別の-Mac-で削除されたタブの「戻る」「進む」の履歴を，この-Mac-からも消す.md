@@ -4,7 +4,7 @@ title: '同期: 別の Mac で削除されたタブの「戻る」「進む」�
 status: Review
 assignee: []
 created_date: '2026-12-24T04:04:32Z'
-updated_date: '2026-12-25T10:20:28Z'
+updated_date: '2026-12-27T06:35:55Z'
 labels:
   - unit:remote-history-purge
 dependencies: []
@@ -43,4 +43,6 @@ ordinal: 187000
 2026-12-25: Swift の全試験 1520 件も合格（--no-parallel）
 
 2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．#3 は満たさない: 旧版が残したファイルは，正しい削除か復旧で欠けただけかを見分けられず，起動時に消さない（sync-protocol.md:269）．消せる方法があるかは TASK-212 の #1 と一緒に決める
+
+2026-12-27: 残りは #3 だけで，TASK-212 と一緒に扱う．根拠: reports/board-triage-final.txt
 <!-- SECTION:NOTES:END -->

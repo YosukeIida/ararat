@@ -1,10 +1,10 @@
 ---
 id: TASK-082
 title: 更新した後に，保留していた編集を送るか，オーナーが選べるようにする
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-17T16:10:33Z'
-updated_date: '2026-12-25T17:07:30Z'
+updated_date: '2026-12-27T06:35:54Z'
 labels: []
 dependencies: []
 priority: medium
@@ -27,4 +27,6 @@ ordinal: 88000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26 の見直し（reports/open-task-audit.txt，調査は DeepSeek．★は親がコードで確認）: 今の方式には，新しい形式の編集を保留する仕組みが無い．形式 2 を書く版を作る時に，今の方式の設計として考え直す
+
+2026-12-27: 閉じる（作らない）．今の規約は同じグループの中で行の形を固定し，形を変える時は新しい世代にするので，保留した編集を後から選ぶ場面が起きない．根拠: reports/board-triage-final.txt
 <!-- SECTION:NOTES:END -->

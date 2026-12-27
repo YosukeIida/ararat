@@ -1,9 +1,10 @@
 ---
 id: TASK-078
 title: 同期中の Arc の取り込みが，別の Mac の編集を失わせにくくする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-17T12:53:50Z'
+updated_date: '2026-12-27T06:35:56Z'
 labels: []
 dependencies: []
 priority: low
@@ -21,3 +22,9 @@ ordinal: 84000
 - [ ] #1 同期中の取り込みは，受信が最後まで終わってから始まる
 - [ ] #2 オフラインのときは，失われ得るものを知らせてから，オーナーが選べる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-27: Codex（import-race）に出した．0.0.12 向け
+<!-- SECTION:NOTES:END -->
