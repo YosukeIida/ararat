@@ -2,19 +2,20 @@
 
 [English](sync-operator.md)
 
-リポジトリのルートで運用者用の実行ファイルをビルドし，運用者の Mac で実行する．このツールは Keychain を使わず，中継サーバーにも接続しない．
+運用者のMacで，リポジトリのルートから次のコマンドを1回実行する．ツールはKeychainを使わず，中継サーバーにも接続しない．
 
 ```sh
-cargo build --locked --manifest-path core/Cargo.toml --bin sync-operator --target-dir .scratch/target
-operator="$PWD/.scratch/target/debug/sync-operator"
+cargo install --locked --path core/ararat-core --bin sync-operator --root "$HOME/.local" --target-dir core/target
 ```
+
+`$HOME/.local/bin`が`PATH`に含まれていれば，どのディレクトリからでも`sync-operator`を実行できる．含まれていなければ，`~/.zshrc`に`export PATH="$HOME/.local/bin:$PATH"`を追加して端末を開き直す．配備済みの鍵がある場合は[作成の承認](#作成を承認する)に進む．
 
 ## 運用者の鍵を生成する
 
 ホームディレクトリが Git の作業ツリーの外にある信頼できるアカウントで，一度だけ実行する．
 
 ```sh
-"$operator" keygen
+sync-operator keygen
 ```
 
 ツールは Ed25519 の秘密鍵の種となる32バイトを，暗号化せずに `~/.config/ararat/operator/ed25519.seed` にモード `0600` で保存する．作成と廃止の両方に使うため，オフラインで保管し，安全な場所にバックアップを残す．既存の鍵は上書きできない．ホームディレクトリ以下の鍵のパスにシンボリックリンクがある場合も処理を中止する．標準出力には公開鍵だけが出る．この1行をデプロイの記録に残す．
@@ -28,23 +29,29 @@ generation=RnDk0yCloqEok7QnDsFYqg
 
 ## 作成を承認する
 
-Ararat で **Export public provisioning request…** を選び，書き出したファイルをそのまま運用者のホームディレクトリに移す．作成画面は開いたままにする．
+既定の中継サーバーは個人用で，グループを作成するには運用者の承認が必要である．そのまま実行してよいのはAraratから直接コピーしたコマンドに限る．他の人の申請を承認するときは，base64urlの申請だけを受け取り，配備の引数は運用者が指定する．
 
-```sh
-"$operator" sign-provision "$origin" "$generation" \
-  "$HOME/Ararat Sync Provisioning.cbor" "$HOME/provision.cbor"
-```
+1. 1台目のMacで **Settings › Sync › Create a sync group** を選ぶ．別の中継を使う場合は，先に **Use another sync server…** で配備の値を指定する．サイズ制限を超えた項目があれば画面の指示に従う．申請画面は開いたままにする．
+2. **Copy** でコマンドをコピーし，運用者のMacの端末で実行する．既定の中継では`sync-operator approve REQUEST`，別の中継では`sync-operator approve REQUEST ORIGIN GENERATION`を使う．引数のoriginと世代は配備の記録と照合する．ツールは申請のoriginか世代が異なると承認を拒否する．
+3. グループIDと初期メンバー表のハッシュを確認し，端末の8桁の番号を1台目の画面と照合する．一致した場合だけ`y`を入力してReturnを押す．それ以外の入力では署名しない．パイプからは承認できない．
+4. ツールは証明を標準出力に1行で出し，macOSでは`pbcopy`でクリップボードにもコピーする．別のMacで承認した場合は，出力の1行を1台目にコピーする．申請画面で **Paste** を押し，最初に同期する内容を確認する．申請を作り直した場合は再度承認を受ける．24語が表示されたら順番どおりに控える．
 
-運用者は操作名，origin，世代，グループ ID，genesis エントリの SHA-256 ダイジェストを信頼できる依頼元の記録と照合する．ツールは origin と世代を引数と照合する．依頼に含まれるのは genesis のダイジェストだけなので，genesis の照合には別途記録が要る．すべて一致した場合だけ，標準エラー出力に表示された確認行を全文入力する．空行のまま Return キーを押すと中止できる．
+申請には操作名，origin，世代，グループID，初期メンバー表のSHA-256ハッシュが含まれる．メンバー表自体を検証するには，別に保存した記録とハッシュを照合する．証明は申請と運用者の署名からなる．どちらもCBORをパディングなしのbase64urlで表し，秘密鍵や復旧フレーズを含まない．
 
-同じ作成画面で **Import signed operator proof…** を選び，運用者から受け取った `provision.cbor` を読み込む．作成と廃止のどちらでも，ツールは `[statement, signature]` を CBOR のバイナリファイルに書き出す．毎回，未使用の出力先を指定する．
+### 2台目のMacを追加する
+
+1台目で **Pair a Mac** を選び，**Copy Link** でリンクをコピーする．QRコードも同じリンクを含む．2台目で **Pair with another Mac** を選んでリンクを貼り付け，接続先を1台目と照合する．別に表示された8桁のコードを入力して **Start pairing** を押す．端末IDが一致したら両方のMacで承認し，統合内容を確認する．古いリンクの場合は両方のMacを更新して招待を作り直す．
+
+招待用のURLスキームは登録していない．[Appleの説明](https://developer.apple.com/documentation/xcode/defining-a-custom-url-scheme-for-your-app)によると，同じスキームを登録したStableとPreviewのどちらが開くかは未定義で，外部のアプリからも起動できる．同期する側のアプリにリンクを貼り付けるだけでは通信は始まらない．
 
 ## 廃止通知に署名する
+
+署名済みの廃止通知はCBORファイルに書き出す．出力先には未使用のパスを指定する．
 
 最後に使える共有ワークスペースを検証して書き出し，各 Mac にもローカルのコピーを残す．廃止する世代の鍵，origin，世代を使う．`group` には16バイトのグループ ID，`last` には最後に検証した32バイトのroster ハッシュを，パディングなしの base64url で指定する．ハッシュが得られない場合は `null` と入力する．
 
 ```sh
-"$operator" sign-retire "$origin" "$generation" "$group" "$last" "$HOME/retire.cbor"
+sync-operator sign-retire "$origin" "$generation" "$group" "$last" "$HOME/retire.cbor"
 ```
 
 操作名が廃止を示す `retire` であることと4項目の値を確認してから，確認行を全文入力する．標準出力にはグループ ID をキー，CBOR ファイル全体を値とする JSON オブジェクトが出る．キーと値はどちらもパディングなしの base64url である．Worker の `RETIREMENT_NOTICES` には過去の通知を残し，今回の項目を追加する．署名の時点では中継サーバーの設定は変わらない．通知を公開すると該当する世代の同期が停止する．以降は[同期プロトコルの廃止手順](sync-protocol.ja.md#デプロイ廃止置き換え)に従う．

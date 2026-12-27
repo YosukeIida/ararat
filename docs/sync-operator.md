@@ -2,19 +2,20 @@
 
 [日本語](sync-operator.ja.md)
 
-Build the standalone operator tool from the repository root. Run it on the operator's Mac. It does not use Keychain or contact the relay.
+On the operator’s Mac, run this once from the repository root. The tool uses neither Keychain nor the relay.
 
 ```sh
-cargo build --locked --manifest-path core/Cargo.toml --bin sync-operator --target-dir .scratch/target
-operator="$PWD/.scratch/target/debug/sync-operator"
+cargo install --locked --path core/ararat-core --bin sync-operator --root "$HOME/.local" --target-dir core/target
 ```
+
+With `$HOME/.local/bin` on your `PATH`, you can run `sync-operator` from any directory. If needed, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` and open a new terminal. If this deployment already has a key, skip to [Approve creation](#approve-creation).
 
 ## Generate the deployment key
 
 Run this once in a trusted account with a home directory outside Git worktrees.
 
 ```sh
-"$operator" keygen
+sync-operator keygen
 ```
 
 The tool creates `~/.config/ararat/operator/ed25519.seed` with mode `0600`. Keep this unencrypted 32-byte Ed25519 seed offline for both creation and retirement. Keep a secure backup. The tool refuses existing keys and symlinks below the home directory. It prints only the public key. Save that line with the deployment record.
@@ -28,23 +29,29 @@ generation=RnDk0yCloqEok7QnDsFYqg
 
 ## Approve creation
 
-In Ararat, select **Export public provisioning request…**. Transfer the original file to the operator's home directory. Keep the creation session open.
+The default server is private. Its operator must approve each new group. Only run a command copied directly from Ararat. If someone else requests approval, accept only the base64url request and supply the deployment arguments yourself.
 
-```sh
-"$operator" sign-provision "$origin" "$generation" \
-  "$HOME/Ararat Sync Provisioning.cbor" "$HOME/provision.cbor"
-```
+1. On the first Mac, choose **Settings › Sync › Create a sync group**. For a different deployment, choose **Use another sync server…** first. Resolve any oversized items and keep the request open.
+2. Click **Copy**. On the operator’s Mac, run the copied line in a terminal. For the default server the command is `sync-operator approve REQUEST`. For another server it is `sync-operator approve REQUEST ORIGIN GENERATION`. Check those arguments against the deployment record. The tool rejects requests for a different origin or generation.
+3. Check the group ID and genesis digest. Compare the eight-digit number with the one in Ararat on the first Mac. Type `y` and press Return only if they match. Any other reply cancels. Piped input cannot approve a request.
+4. The tool prints the proof on one line and calls `pbcopy` on macOS. If the operator used a different Mac, copy that output line to the first Mac. Click **Paste** in the same request and review the first sync. A new request needs a new proof. Save the 24 words in order when prompted.
 
-Check the action, origin, generation, group ID, and SHA-256 digest of the genesis entry against the trusted request. The tool checks the deployment arguments. The request contains only the digest, so the operator needs an independent record to check the genesis entry. Enter the complete confirmation line from standard error only if every field matches. Press Return on an empty line to cancel.
+The request encodes the action, origin, generation, group ID and SHA-256 digest of the genesis entry. To verify the entry itself, compare the digest with an independent record. The proof adds the operator’s signature. Both use unpadded base64url over CBOR and contain no private keys or recovery words.
 
-Return `provision.cbor` to the same session and select **Import signed operator proof…**. Both signing commands create a new binary CBOR file containing `[statement, signature]`. Choose an unused output path each time.
+### Pair another Mac
+
+Click **Pair a Mac** and **Copy Link**. On the second Mac, select **Pair with another Mac** and paste the link. The QR code contains the same link. Check the server against the first Mac, enter the separate eight-digit code and click **Start pairing**. Compare device IDs, approve on both Macs and review the merge. If the link is outdated, update both Macs and create a new invitation.
+
+Paste into the intended app. Ararat does not register a URL handler for invitations. [Apple documents](https://developer.apple.com/documentation/xcode/defining-a-custom-url-scheme-for-your-app) that a shared scheme could open either Stable or Preview and that other apps can trigger a launch. Pasting alone makes no connection.
 
 ## Sign a retirement notice
+
+Choose an unused output path for the signed CBOR notice.
 
 First verify and export the last usable workspace. Retain each Mac's local copy. Use the old deployment's key, origin, and generation. Set `group` to its 16-byte group ID and `last` to the last verified 32-byte roster hash, both in unpadded base64url. Use the literal `null` if the hash is unavailable.
 
 ```sh
-"$operator" sign-retire "$origin" "$generation" "$group" "$last" "$HOME/retire.cbor"
+sync-operator sign-retire "$origin" "$generation" "$group" "$last" "$HOME/retire.cbor"
 ```
 
 Check the retirement action and all four fields before entering the confirmation line. The tool also prints one JSON object. Its key is the group ID and its value is the entire CBOR proof, both in unpadded base64url. Merge this entry into the Worker's `RETIREMENT_NOTICES`. Preserve earlier notices. Publishing the notice fences the matching generation. Signing alone changes no deployment. Follow the [retirement procedure](sync-protocol.md#deployment-retirement-and-replacement).
