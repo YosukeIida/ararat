@@ -4,7 +4,7 @@ title: 同期データの破損を直すと，この Mac だけに残す記録�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T17:04:54Z'
-updated_date: '2026-12-27T22:29:29Z'
+updated_date: '2026-12-27T22:49:00Z'
 labels: []
 dependencies: []
 priority: medium
@@ -28,4 +28,6 @@ TASK-286 のレビューで見つかった．前からの動きで，コード�
 2026-12-28: owner の承認で Medium に上げた．2 台で同期を始める前後に当たりうる，「この Mac だけ」の扱いの問題
 
 2026-12-28: Codex（damage-keep-local）に出した．0.0.14 向け
+
+2026-12-28: 直しが届いた（6a3f5787f．core 1,366 合格）．破損の直しと，参加の取り消しで，除外の記録を保つ．レビュー中（damage-keep-local-review）
 <!-- SECTION:NOTES:END -->
