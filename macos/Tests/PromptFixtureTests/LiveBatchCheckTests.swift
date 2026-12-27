@@ -22,12 +22,12 @@ func liveBatchFixtureBackdatesTodayAndKeepsAProfileNeighbour() throws {
         let expired = try #require(space.today.first { $0.id == "expired" })
         let at = try #require(expired.lastSelectedAt)
         #expect(UInt64(Date().timeIntervalSince1970 * 1000) > at + 12 * 3_600_000)
-        #expect(try store.liveAutoArchive(windowId: "one", now: at + 12 * 3_600_000) == nil)
-        let batch = try #require(try store.liveAutoArchive(windowId: "one", now: at + 12 * 3_600_000 + 1))
+        #expect(try store.liveAutoArchive(windowId: "one", now: at + 12 * 3_600_000, media: []) == nil)
+        let batch = try #require(try store.liveAutoArchive(windowId: "one", now: at + 12 * 3_600_000 + 1, media: []))
         #expect(batch.snapshot.archive.contains { $0.id == "expired" })
         #expect(batch.snapshot.spaces.flatMap(\.pinned).contains { $0.id == "pinned" })
         #expect(batch.snapshot.spaces.flatMap(\.today).contains { $0.id == "selected" })
-        #expect(try store.liveAutoArchive(windowId: "one", now: UInt64(Date().timeIntervalSince1970 * 1000) + 13 * 3_600_000) == nil)
+        #expect(try store.liveAutoArchive(windowId: "one", now: UInt64(Date().timeIntervalSince1970 * 1000) + 13 * 3_600_000, media: []) == nil)
     }
 }
 

@@ -32,6 +32,9 @@ private final class MatrixFakeTab: NSObject {
         owner?.active = itemId
         owner?.activated.append(command)
     }
+    @objc var audible: Bool { playing }
+    @objc var audioMuted = false
+    @objc var capturingMedia = false
     var playing = false
     var didClose = false
     @objc(closeWithCommandId:) func close(_ command: String) { owner?.closed.append(command) }
@@ -3253,8 +3256,32 @@ func changedProfileClosesSelectedSplitAndPlayingPageInAnotherWindow() async thro
     #expect(a.entries.first?.profile == "Profile 1")
 }
 
+@Test @MainActor
+func archiveChecksOtherWindowsBeforeTheFirstSidebarUpdate() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let engine = try EngineAdapter(path: dir.appendingPathComponent("db").path, windowID: "second", card: NSView(), session: session)
+    defer { engine.shutdown() }
+    let (host, api) = matrixFake()
+    engine.attach(api)
+    let page = MatrixFakeTab(item: "music", live: "page", profile: "Default", owner: host)
+    host.entries = [page]
+    page.playing = true
+    #expect(engine.rowStates.isEmpty)
+    #expect(session.mediaItems() == ["music"])
+    page.audioMuted = true
+    #expect(session.mediaItems().isEmpty)
+    page.playing = false
+    page.capturingMedia = true
+    #expect(session.mediaItems() == ["music"])
+    host.entries = []
+    #expect(session.mediaItems().isEmpty)
+}
+
 private final class ExpiringStore: WorkspaceStore, @unchecked Sendable {
-    override func liveAutoArchive(windowId: String, now: UInt64) throws -> LiveBatch? {
+    override func liveAutoArchive(windowId: String, now: UInt64, media: [String]) throws -> LiveBatch? {
         LiveBatch(snapshot: snapshot(windowId: windowId), targets: [])
     }
 

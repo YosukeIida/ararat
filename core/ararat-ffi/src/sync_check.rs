@@ -555,12 +555,12 @@ pub(crate) mod tests {
         store.store.write_confirmed(workspace.stamp_selection(&renewed, start + 12 * 3_600_000)).unwrap();
         drop(workspace);
         pass(&slot, 60_000);
-        let batch = store.live_auto_archive("w".into(), 0).unwrap().unwrap();
+        let batch = store.live_auto_archive("w".into(), 0, vec![]).unwrap().unwrap();
         assert!(batch.snapshot.archive.iter().any(|entry| entry.id == idle));
         assert_eq!(batch.targets.len(), 1);
         assert_eq!(batch.targets[0].live_id, page);
         finish_expiry(&store, &batch.targets[0]);
-        assert!(store.live_auto_archive("second".into(), 0).unwrap().is_none());
+        assert!(store.live_auto_archive("second".into(), 0, vec![]).unwrap().is_none());
         for (id, live) in [(a, pa), (b, pb), (selected, ps), (renewed, pr)] {
             assert_eq!(store.live_tab(id), Some(live));
         }
@@ -1099,7 +1099,7 @@ pub(crate) mod tests {
         let now = store.workspace.lock().unwrap().last_selected.values().max().copied().unwrap();
         read_relay_time(slot, now).unwrap();
         pass(slot, 12 * 3_600_000 + 60_000);
-        store.live_auto_archive("w".into(), 0).unwrap().unwrap()
+        store.live_auto_archive("w".into(), 0, vec![]).unwrap().unwrap()
             .targets.into_iter().map(|target| {
                 finish_expiry(store, &target);
                 target.live_id
@@ -1113,12 +1113,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn background_audio_survives_wake_and_clock_changes_until_the_relay_counts_twelve_idle_hours() {
+        let (store, slot) = review_store("playing");
+        let (music, page) = review_tab(&store);
+        review_tab(&store);
+        let tick = |wall, playing| {
+            let media = if playing { vec![music.clone()] } else { vec![] };
+            store.live_auto_archive("w".into(), wall, media).unwrap();
+            store.live_tab(music.clone())
+        };
+        assert_eq!(tick(u64::MAX, true), Some(page.clone()));
+        read_relay_time(&slot, 1_796_000_000_000).unwrap();
+        pass(&slot, 13 * 3_600_000);
+        assert_eq!(tick(0, true), Some(page.clone()));
+        pass(&slot, 30 * 60_000);
+        assert_eq!(tick(u64::MAX, false), Some(page.clone()));
+        pass(&slot, 11 * 3_600_000 + 45 * 60_000);
+        assert_eq!(tick(0, false), Some(page));
+        pass(&slot, 16 * 60_000);
+        assert_eq!(tick(u64::MAX, false), None);
+    }
+
+    #[test]
     fn the_archive_timer_ignores_the_mac_clock_while_syncing() {
         let (store, slot) = review_store("timer");
         let (idle, _) = review_tab(&store);
         review_tab(&store);
         let archived = || store.workspace.lock().unwrap().is_archived(&idle);
-        let tick = |now| store.live_auto_archive("w".into(), now).unwrap();
+        let tick = |now| store.live_auto_archive("w".into(), now, vec![]).unwrap();
         assert!(tick(u64::MAX).is_none() && !archived());
         read_relay_time(&slot, 1_796_000_000_000).unwrap();
         for now in [u64::MAX, 0] {
@@ -1158,7 +1180,7 @@ pub(crate) mod tests {
             };
             for (age, latest) in [(5 * HOUR, 5 * HOUR), (240 * HOUR, 5 * HOUR), (2 * HOUR, 2 * HOUR)] {
                 import(age);
-                store.live_auto_archive("w".into(), now).unwrap();
+                store.live_auto_archive("w".into(), now, vec![]).unwrap();
                 let workspace = store.workspace.lock().unwrap();
                 assert!(!workspace.is_archived(tab), "{skew:?} {age}");
                 assert!(workspace.last_selected[tab].abs_diff(relay - latest) < 120_000, "{skew:?} {age}");
@@ -1184,7 +1206,7 @@ pub(crate) mod tests {
         let today = || store.snapshot("w".into()).spaces.iter()
             .flat_map(|space| space.today.iter().map(|row| row.id.clone())).filter(|id| tabs.contains(id)).count();
         assert!(today() > 0);
-        store.live_auto_archive("w".into(), 0).unwrap();
+        store.live_auto_archive("w".into(), 0, vec![]).unwrap();
         assert_eq!(today(), 0);
         let workspace = store.workspace.lock().unwrap();
         for id in &tabs { assert!(workspace.last_selected[id].abs_diff(used) < 120_000); }
@@ -1206,21 +1228,21 @@ pub(crate) mod tests {
             let archived = |id: &str| store.workspace.lock().unwrap().is_archived(id);
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
             let later = now + 13 * 3_600_000;
-            assert!(store.live_auto_archive("w".into(), later).unwrap().is_none() && !archived(&first), "{name}");
+            assert!(store.live_auto_archive("w".into(), later, vec![]).unwrap().is_none() && !archived(&first), "{name}");
             slot.2.lock().unwrap().push(SyncHttpResponse { status: 503, retry_after: None, body: vec![] });
             store.read_archive_clock(credentials, slot.clone()).unwrap_or_else(|error| panic!("{name}: {error}"));
             assert_eq!(slot.2.lock().unwrap().len(), 1, "{name}");
-            store.live_auto_archive("w".into(), now).unwrap();
+            store.live_auto_archive("w".into(), now, vec![]).unwrap();
             assert!(!archived(&first), "{name}");
-            store.live_auto_archive("w".into(), later).unwrap();
+            store.live_auto_archive("w".into(), later, vec![]).unwrap();
             assert!(archived(&first) && !archived(&second), "{name}");
             review_tab(&store);
             slot.2.lock().unwrap().clear();
             read_relay_time(&slot, now).unwrap();
-            store.live_auto_archive("w".into(), u64::MAX).unwrap();
+            store.live_auto_archive("w".into(), u64::MAX, vec![]).unwrap();
             assert!(!archived(&second), "{name}");
             pass(&slot, 13 * 3_600_000);
-            store.live_auto_archive("w".into(), 0).unwrap();
+            store.live_auto_archive("w".into(), 0, vec![]).unwrap();
             assert!(archived(&second), "{name}");
         }
     }
@@ -1253,14 +1275,14 @@ pub(crate) mod tests {
             read().unwrap();
             read().unwrap();
             assert!(slot.2.lock().unwrap().is_empty(), "{stop}");
-            store.live_auto_archive("w".into(), now * 1000).unwrap_or_else(|error| panic!("{stop}: {error}"));
+            store.live_auto_archive("w".into(), now * 1000, vec![]).unwrap_or_else(|error| panic!("{stop}: {error}"));
             assert!(!store.workspace.lock().unwrap().is_archived(&idle), "{stop}");
             pass(&slot, 13 * 3_600_000);
             if matches!(stop, "outbox" | "image") {
-                store.live_auto_archive("w".into(), now * 1000).unwrap();
+                store.live_auto_archive("w".into(), now * 1000, vec![]).unwrap();
                 assert!(!store.workspace.lock().unwrap().is_archived(&idle), "{stop}");
             }
-            store.live_auto_archive("w".into(), now * 1000 + 13 * 3_600_000).unwrap_or_else(|error| panic!("{stop}: {error}"));
+            store.live_auto_archive("w".into(), now * 1000 + 13 * 3_600_000, vec![]).unwrap_or_else(|error| panic!("{stop}: {error}"));
             assert!(store.workspace.lock().unwrap().is_archived(&idle), "{stop}");
             drop(store);
             let store = WorkspaceStore::open_pinned_browser(path.display().to_string(), false, slot.clone()).unwrap();
@@ -1282,7 +1304,7 @@ pub(crate) mod tests {
         let proof = encode(&array([array([0; 32].map(uint)), array([])]));
         let db = rusqlite::Connection::open(&path).unwrap();
         db.execute("INSERT INTO sync_retirement VALUES(1,?1,?2)", rusqlite::params![digest(&public_key(&DEVICE_SEED)), proof]).unwrap();
-        assert!(store.live_auto_archive("w".into(), u64::MAX).unwrap().is_some());
+        assert!(store.live_auto_archive("w".into(), u64::MAX, vec![]).unwrap().is_some());
         assert!(store.workspace.lock().unwrap().is_archived(&idle));
     }
 
