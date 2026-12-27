@@ -650,6 +650,7 @@ private enum Stopped: String, CaseIterable, Sendable {
     let mac: RepairMac
     let idle: String
     private(set) var requests = 0
+    private(set) var retirementChecks = 0
     var respond: () throws -> SyncHttpResponse = { throw CoreError.Store(message: "offline") }
     private var now = ContinuousClock.now
 
@@ -672,8 +673,13 @@ private enum Stopped: String, CaseIterable, Sendable {
         idle = tab
         if state == .review { mac.store.pollError = .Sync(message: "Sync stopped", kind: .reviewRequired) }
         mac.platform.relay = { [unowned self] request in
-            #expect(request.url == "https://relay.test/v1/time" && request.headers.isEmpty && request.body.isEmpty)
+            #expect(request.headers.isEmpty && request.body.isEmpty)
             return try MainActor.assumeIsolated {
+                if state == .recovery, request.url.hasPrefix("https://relay.test/v1/retired/") {
+                    retirementChecks += 1
+                    return SyncHttpResponse(retryAfter: nil, status: 404, body: Data())
+                }
+                #expect(request.url == "https://relay.test/v1/time")
                 requests += 1
                 return try respond()
             }
@@ -712,6 +718,7 @@ private func stoppedSyncAsksOnlyItsOwnRelayForTheArchiveTimer(_ state: Stopped) 
     stopped.respond = { StoppedMac.time() }
     stopped.pass(seconds: 900)
     #expect(stopped.requests == (state.knowsRelay ? 1 : 0))
+    #expect(stopped.retirementChecks == (state == .recovery ? 1 : 0))
     #expect(try !stopped.archived(after: 0))
     #expect(try stopped.archived(after: 13))
 }
@@ -763,6 +770,7 @@ private func failedRelayTimeRequestsKeepTheRetryPace(_ state: Stopped, failure: 
     let before = stopped.requests
     stopped.pass(seconds: 1200)
     #expect(stopped.requests == before + 1)
+    #expect(stopped.retirementChecks == (state == .recovery ? 1 : 0))
 }
 
 @Test @MainActor private func damageIsFoundAfterAnUnfinishedNewGroup() async throws {
