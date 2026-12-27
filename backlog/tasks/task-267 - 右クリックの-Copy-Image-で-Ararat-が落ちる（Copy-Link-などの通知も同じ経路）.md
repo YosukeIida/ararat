@@ -4,7 +4,7 @@ title: 右クリックの Copy Image で Ararat が落ちる（Copy Link など�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T02:49:03Z'
-updated_date: '2026-12-27T02:54:14Z'
+updated_date: '2026-12-27T04:11:00Z'
 labels: []
 dependencies: []
 priority: high
@@ -34,4 +34,6 @@ design の調査: 落ちた場所は RenderViewContextMenu::ExecCopyImageAt（re
 2026-12-27: 今の Chromium の toast_controller.cc で，MaybeShowToast から CreateToast の CHECK_IS_TEST まで，記録どおりの経路を確認した．直しは Codex（copy-toast）．265 とエンジンの build をまとめ，次の Preview（preview.7）と 0.0.11 に入れる
 
 2026-12-27: 自動サインインの通知（OnAutoSignin → ShowAutoSignInToast → MaybeShowToast）も範囲に加えた
+
+2026-12-27: preview.6 の候補で再現した（data/crash-repro/result.md）．通常，プライベート，Peek で 4 つのコピーが全部落ちる．Little Window では落ちない．直しは 6db167fa
 <!-- SECTION:NOTES:END -->
