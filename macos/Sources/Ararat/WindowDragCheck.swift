@@ -3,6 +3,42 @@ import AraratEngineAPI
 import AraratKit
 import AraratUI
 
+private final class PopupDrawProbe: NSView {
+    var stage = "initial"
+    var reachedTitle = false
+    var drewTitle = false
+    var samples: [String: [[NSRect]]] = [:]
+    private var views: [NSView] = []
+
+    func start(_ bar: PopupBarView, window: NSWindow) {
+        let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        views = types.compactMap { window.standardWindowButton($0) }
+        views.append(bar)
+        if let little = bar as? LittleWindowBarView {
+            views.append(contentsOf: little.focusButtons.prefix(3))
+        }
+        views += bar.subviews.filter { $0 is NSTextField || $0 is NSImageView }
+        for view in views {
+            NotificationCenter.default.addObserver(self, selector: #selector(invalidateSample),
+                name: NSView.frameDidChangeNotification, object: view)
+        }
+        frame = NSRect(x: 0, y: bar.frame.minY, width: 1, height: 1)
+        bar.superview?.addSubview(self)
+        needsDisplay = true
+    }
+
+    @objc private func invalidateSample() { needsDisplay = true }
+
+    override func viewWillDraw() {
+        super.viewWillDraw()
+        drewTitle = reachedTitle
+        samples[stage, default: []].append(views.map {
+            $0.isHiddenOrHasHiddenAncestor || $0.alphaValue == 0 || $0.window !== window
+                ? .zero : $0.convert($0.bounds, to: nil)
+        })
+    }
+}
+
 /// P4 item 1: the window moves from the sidebar's empty areas and from the frame around the page
 /// card, and not from a row, a dock cell or a control (the owner, 2026-11-15). Each step posts a
 /// press, two moves and a release at the window server and reads the window's frame: the first
@@ -58,6 +94,7 @@ final class WindowDragCheckState {
     }
 
     var privateLights = PrivateLights()
+    fileprivate var drawProbe: PopupDrawProbe?
 
     /// One posted gesture: where the press lands, how far the pointer travels, and whether the
     /// window is expected to follow it.
@@ -95,7 +132,7 @@ final class WindowDragCheckState {
                           "popup", "popup_drag", "capture_popup", "nested", "nested_drag", "capture_nested",
                           "nested_drag_room", "sibling_keeps_frame",
                           "private_popup", "private_drag", "capture_private", "private_no_frame_save",
-                          "private_no_archive", "private_no_restore"]
+                          "private_no_archive", "private_no_restore", "private_draw_frames", "popup_draw_frames"]
 
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
@@ -305,6 +342,61 @@ extension Runtime {
             post(.leftMouseDown, at: cgScreen(point))
             post(.leftMouseUp, at: cgScreen(point))
             return true
+        }
+        if browserCheckPhase == 6 || browserCheckPhase == 11 {
+            let name = browserCheckPhase == 6 ? "private_draw_frames" : "popup_draw_frames"
+            if check.conditions[name] == nil {
+                guard let popup = popups.last, let bar = (popup.littleWindow?.bar as PopupBarView?) ?? popup.privateBar,
+                      let tab = (target?.tabs() as? [any ARTabAPI])?.first, let view = tab.view,
+                      !tab.isLoading, window.isKeyWindow, bar.checkAddressText == "127.0.0.1" else { return }
+                let slide = "Slide 7 640x360"
+                guard let probe = check.drawProbe else {
+                    guard tab.title == slide else { return }
+                    let probe = PopupDrawProbe()
+                    check.drawProbe = probe
+                    probe.start(bar, window: window)
+                    return
+                }
+                let stages = [("initial", slide), ("title", "Title only"), ("push", "Second"),
+                              ("back", "Back"), ("forward", "Forward"), ("reload", slide)]
+                guard let i = stages.firstIndex(where: { $0.0 == probe.stage }), tab.title == stages[i].1 else {
+                    probe.needsDisplay = true
+                    wait("\(name) \(probe.stage) \(tab.title)")
+                    return
+                }
+                guard probe.drewTitle else {
+                    probe.reachedTitle = true
+                    probe.needsDisplay = true
+                    return
+                }
+                if i + 1 < stages.count {
+                    let next = stages[i + 1].0
+                    let history = next == "back" || next == "forward"
+                        ? popup.littleWindow?.bar.focusButtons[next == "back" ? 0 : 1] : nil
+                    guard history?.isEnabled != false else { return }
+                    let point = appKitScreen(view.convert(NSPoint(x: 40, y: view.bounds.midY), to: nil))
+                    guard NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == window.windowNumber else { return }
+                    probe.stage = next
+                    probe.reachedTitle = false
+                    probe.drewTitle = false
+                    probe.needsDisplay = true
+                    if next == "reload" {
+                        tab.reload()
+                    } else if let history {
+                        history.performClick(nil)
+                    } else {
+                        post(.leftMouseDown, at: cgScreen(point))
+                        post(.leftMouseUp, at: cgScreen(point))
+                    }
+                    return
+                }
+                let baseline = probe.samples["initial"]?.first ?? []
+                check.details[name] = probe.samples.mapValues { $0.map { $0.map(NSStringFromRect) } }
+                check.mark(name, baseline.count == (popup.littleWindow == nil ? 6 : 9)
+                    && !baseline.contains(.zero) && probe.samples.values.allSatisfy { $0.allSatisfy { $0 == baseline } })
+                probe.removeFromSuperview()
+                check.drawProbe = nil
+            }
         }
         switch browserCheckPhase {
         case 0:
