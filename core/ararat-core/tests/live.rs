@@ -1970,11 +1970,11 @@ fn live_auto_archive_keeps_thresholds_and_protected_rows_and_closes_only_loaded_
         ws.select_item_at("other", "c", 0).unwrap();
         for item in ["a", "b", "c", "unloaded", "pinned", "favorite"] { ws.last_selected.insert(item.into(), 0); }
         ws.set_archive_after(Default::default(), option);
-        assert!(live.auto_archive(&mut ws, option.millis()).unwrap().0.is_empty());
+        assert!(live.auto_archive(&mut ws, option.millis(), vec![]).unwrap().0.is_empty());
         let activation = live.activate(&ws, "a").unwrap();
         live.command_sent(&activation);
         live.selection_intent(&activation.id, "one");
-        let (_, targets) = live.auto_archive(&mut ws, option.millis() + 1).unwrap();
+        let (_, targets) = live.auto_archive(&mut ws, option.millis() + 1, vec![]).unwrap();
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].1.item, "a");
         for item in ["a", "unloaded"] { assert_eq!(ws.items[item].lifecycle, Lifecycle::Archived); }
@@ -2020,7 +2020,7 @@ fn private_live_batches_do_not_auto_archive_or_delete_spaces() {
     let mut ws = Workspace::private(Default::default());
     let mut live = Live::new();
     let before = ws.clone();
-    assert!(live.auto_archive(&mut ws, u64::MAX).unwrap().0.is_empty());
+    assert!(live.auto_archive(&mut ws, u64::MAX, vec![]).unwrap().0.is_empty());
     assert!(live.delete_space(&mut ws, "private").is_err());
     assert_eq!(ws, before);
 }
@@ -2049,7 +2049,7 @@ fn bulk_close_stay_restores_only_the_refused_row_and_keeps_its_live_identity() {
             let targets = match operation {
                 "split" => live.close_split(&mut ws, split.as_ref().unwrap()).unwrap().1,
                 "clear" | "clear-split" => live.archive_today(&mut ws, "space-work", None).unwrap().1,
-                "auto" => live.auto_archive(&mut ws, ArchiveAfter::Hours12.millis() + 1).unwrap().1,
+                "auto" => live.auto_archive(&mut ws, ArchiveAfter::Hours12.millis() + 1, vec![]).unwrap().1,
                 "delete" => live.delete_space(&mut ws, "space-work").unwrap().1,
                 _ => unreachable!(),
             };
@@ -2211,4 +2211,59 @@ fn review_page_with_a_close_in_flight_when_the_row_is_discarded() {
     live.forget_items(&["pinned".into()].into());
     live.apply(&mut ws, Transaction { off_the_record: false, epoch: 1, rev: 1, cause: Cause::Chrome, strips: vec![full] });
     assert!(live.live_tab("pinned").is_none());
+}
+
+#[test]
+fn background_playback_keeps_the_page_and_its_split_until_twelve_hours_after_stop() {
+    let hour = 3_600_000;
+    for split in [false, true] {
+        let mut ws = workspace();
+        let mut live = Live::new();
+        if split {
+            ws.make_split("a", "b", ararat_core::model::SplitSide::Right).unwrap();
+        }
+        for item in ["a", "b", "c"] {
+            let (_, command) = live.open(&mut ws, item, "https://example.test/").unwrap();
+            live.command_sent(&command);
+        }
+        ws.select_item_at("one", "c", 0).unwrap();
+        for at in ws.last_selected.values_mut() { *at = 0; }
+        ws.stamp_selection("a", 0);
+        ws.stamp_selection("b", 0);
+        let page = live.live_tab("a").unwrap();
+        let mut tick = |ws: &mut Workspace, now, playing: bool| {
+            let media = if playing { vec!["a".into()] } else { vec![] };
+            live.auto_archive(ws, now, media).unwrap().1
+        };
+        for now in [12 * hour - 1, 12 * hour + 1, 2 * hour, 36 * hour] {
+            let closed = tick(&mut ws, now, true);
+            assert!(closed.iter().all(|(_, c)| c.item == "b" && !split));
+            assert!(!ws.is_archived("a"));
+            if split { assert!(!ws.is_archived("b")); }
+        }
+        assert!(tick(&mut ws, 36 * hour + 1, false).is_empty());
+        assert!(tick(&mut ws, 36 * hour + 2000, true).is_empty());
+        let stop = 36 * hour + 60_000;
+        assert!(tick(&mut ws, stop, false).is_empty());
+        assert_eq!(ws.last_selected["a"], stop);
+        assert!(tick(&mut ws, stop + 12 * hour, false).is_empty());
+        let closed = tick(&mut ws, stop + 12 * hour + 1, false);
+        assert_eq!(closed.len(), if split { 2 } else { 1 });
+        assert!(closed.iter().any(|(live, _)| live == &page));
+    }
+}
+
+#[test]
+fn unloaded_pages_do_not_keep_playing_and_clear_today_still_closes_music() {
+    let mut ws = workspace();
+    let mut live = Live::new();
+    let (_, command) = live.open(&mut ws, "a", "https://example.test/").unwrap();
+    live.command_sent(&command);
+    ws.items.get_mut("b").unwrap().lifecycle = Lifecycle::Unloaded;
+    for id in ["a", "b"] { ws.stamp_selection(id, 0); }
+    live.auto_archive(&mut ws, 13 * 3_600_000, vec!["a".into(), "b".into()]).unwrap();
+    assert!(ws.is_archived("b"));
+    assert!(!ws.is_archived("a"));
+    let (_, closed, _) = live.archive_today(&mut ws, "space-work", None).unwrap();
+    assert_eq!(closed[0].1.item, "a");
 }

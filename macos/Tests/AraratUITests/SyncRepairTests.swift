@@ -988,7 +988,7 @@ private enum Stopped: String, CaseIterable, Sendable {
     func archived(after hours: UInt64, wallOnly: Bool = false) throws -> Bool {
         if !wallOnly { mac.platform.millis += hours * 3_600_000 }
         let wall = UInt64(Date().timeIntervalSince1970 * 1000) + hours * 3_600_000
-        _ = try mac.store.liveAutoArchive(windowId: "w", now: wall)
+        _ = try mac.store.liveAutoArchive(windowId: "w", now: wall, media: [])
         return mac.store.snapshot(windowId: "w").archive.contains { $0.id == idle }
     }
 

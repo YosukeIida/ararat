@@ -188,10 +188,11 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         enqueue({ try self.opened().resetAllKeyBindings() }, completion: completion)
     }
 
-    public func autoArchive(now: UInt64, completion: @escaping Completion<WorkspaceSnapshot?>) {
+    @MainActor public func autoArchive(now: UInt64, completion: @escaping Completion<WorkspaceSnapshot?>) {
+        let media = session.mediaItems()
         enqueue({
             let store = try self.opened()
-            return (try store.liveAutoArchive(windowId: self.windowID, now: now), store)
+            return (try store.liveAutoArchive(windowId: self.windowID, now: now, media: media), store)
         }) { result in
             completion(result.map { batch, store in
                 let pages = store.takeSyncPageChanges()

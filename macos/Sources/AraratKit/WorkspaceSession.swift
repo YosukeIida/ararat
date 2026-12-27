@@ -202,6 +202,15 @@ public final class WorkspaceSession: @unchecked Sendable {
         return adapters.values.compactMap(\.value)
     }
 
+    @MainActor public func mediaItems() -> [String] {
+        attachedAdapters().flatMap { adapter -> [String] in
+            let tabs = adapter.host?.tabs() as? [any ARTabAPI] ?? []
+            return tabs.compactMap { tab in
+                (tab.audible && !tab.audioMuted) || tab.capturingMedia ? tab.itemId : nil
+            }
+        }
+    }
+
     func noteKey(window: String) {
         precondition(Thread.isMainThread)
         keySequence &+= 1

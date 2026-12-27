@@ -141,6 +141,9 @@ typedef struct {
 @property(nonatomic, readonly, nullable) NSImage* favicon;
 - (NSDictionary<NSString*, id>*)checkFaviconState;
 @property(nonatomic, readonly) BOOL isLoading;
+@property(nonatomic, readonly) BOOL audible;
+@property(nonatomic, readonly) BOOL audioMuted;
+@property(nonatomic, readonly) BOOL capturingMedia;
 @property(nonatomic, readonly) NSUInteger navigationCount;
 @property(nonatomic, readonly) NSUInteger entryCount;
 @property(nonatomic, readonly) BOOL canGoBack;
