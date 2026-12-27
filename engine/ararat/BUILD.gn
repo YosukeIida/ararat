@@ -90,8 +90,12 @@ source_set("protected_media_browser") {
     "ararat_protected_media_host.cc",
     "ararat_protected_media_host.h",
     "ararat_protected_media_page.h",
+    "ararat_protected_media_page.inc",
+    "ararat_protected_media_page.mm",
     "ararat_protected_media_player.cc",
     "ararat_protected_media_player.h",
+    "ararat_protected_media_playlist.cc",
+    "ararat_protected_media_playlist.h",
   ]
   public_deps = [
     ":protected_media_mojom",
@@ -100,8 +104,17 @@ source_set("protected_media_browser") {
     "//content/public/browser",
     "//media/mojo/mojom",
     "//mojo/public/cpp/bindings",
+    "//net",
+    "//services/network/public/mojom",
+    "//url",
   ]
-  deps = [ "//media", "//url" ]
+  deps = [
+    "//media",
+    "//services/network/public/cpp",
+    "//third_party/blink/public/common",
+    "//third_party/re2",
+  ]
+  frameworks = [ "AppKit.framework" ]
 }
 
 source_set("protected_media_tab") {
@@ -161,6 +174,7 @@ test("protected_media_unittests") {
   sources = [
     "ararat_enabled_features_unittest.cc",
     "ararat_protected_media_browser_unittest.cc",
+    "ararat_protected_media_playlist_unittest.cc",
     "ararat_protected_media_renderer_unittest.cc",
   ]
   deps = [
@@ -186,7 +200,10 @@ test("protected_media_unittests") {
 }
 
 test("protected_media_browser_tests") {
-  sources = [ "ararat_protected_media_browsertest.cc" ]
+  sources = [
+    "ararat_protected_media_browsertest.cc",
+    "ararat_protected_media_webkit_browsertest.mm",
+  ]
   defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
   deps = [
     ":hooks",
@@ -214,8 +231,11 @@ test("protected_media_browser_tests") {
     "//content/public/browser",
     "//content/public/common",
     "//content/test:test_support",
+    "//extensions:test_support",
+    "//extensions/common",
     "//media",
     "//net:test_support",
+    "//services/media_session/public/mojom",
     "//services/metrics/public/cpp:ukm_builders",
     "//services/network/public/cpp",
     "//testing/gtest",
@@ -223,6 +243,10 @@ test("protected_media_browser_tests") {
     "//third_party/widevine/cdm:headers",
     "//ui/gfx:gfx_switches",
     "//url",
+  ]
+  frameworks = [
+    "AppKit.framework",
+    "WebKit.framework",
   ]
   data_deps = [
     "//chrome",

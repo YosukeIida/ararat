@@ -86,6 +86,7 @@ class ProtectedMediaDemuxer : public media::Demuxer,
   media::PipelineStatusCallback init_cb_;
   std::unique_ptr<Stream> stream_;
   std::optional<base::TimeDelta> duration_;
+  bool playable_ = false;
   base::WeakPtrFactory<ProtectedMediaDemuxer> weak_factory_{this};
 };
 

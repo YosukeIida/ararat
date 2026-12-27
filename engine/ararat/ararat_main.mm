@@ -733,6 +733,8 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
     if (base::FeatureList::IsEnabled(ararat::kProtectedMedia)) {
       g_ararat_attach_web_contents_observers = &ararat::AttachProtectedMediaUserAgent;
       g_ararat_populate_frame_binders = &ararat::PopulateProtectedMediaBinders;
+      ararat::SetProtectedMediaPageFactory(
+          base::BindRepeating(&ararat::CreateProtectedMediaPage));
     }
     parts->AddParts(std::make_unique<AraratBrowserMainExtraParts>());
   };

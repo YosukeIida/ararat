@@ -29,6 +29,7 @@ class FakeProtectedMediaPages::Page : public ProtectedMediaPage {
   ~Page() override { pages_->page_ = nullptr; }
 
   void Post(const std::string& json) override { pages_->Received(json); }
+  void AnswerSegment(int task, std::optional<std::string> bytes) override {}
 
   void Later(void (Client::*method)()) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(

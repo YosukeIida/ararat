@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <string_view>
 
+#include "base/no_destructor.h"
 #include "base/strings/string_util.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -17,6 +18,11 @@ namespace ararat {
 BASE_FEATURE(kProtectedMedia,
              "AraratProtectedMedia",
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+ProtectedMediaSources& GetProtectedMediaSources() {
+  static base::NoDestructor<ProtectedMediaSources> sources;
+  return *sources;
+}
 
 bool IsProtectedMediaOrigin(const url::Origin& origin) {
   return !origin.opaque() && origin.scheme() == url::kHttpsScheme &&
@@ -42,6 +48,12 @@ bool IsHlsDataUrl(const GURL& url) {
            content.size() > type.size() &&
            (content[type.size()] == ',' || content[type.size()] == ';');
   });
+}
+
+bool IsProtectedMediaSegmentUrl(const GURL& url) {
+  return url.SchemeIs(url::kHttpsScheme) && !url.has_port() &&
+         !url.has_username() && !url.has_password() &&
+         GetProtectedMediaSources().hosts.contains(url.GetHost());
 }
 
 }  // namespace ararat

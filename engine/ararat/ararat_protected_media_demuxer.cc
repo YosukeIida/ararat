@@ -135,6 +135,7 @@ void ProtectedMediaDemuxer::OnState(mojom::ProtectedMediaStatePtr state) {
     stream_ = std::make_unique<Stream>();
     std::move(init_cb_).Run(media::PIPELINE_OK);
   }
+  playable_ |= state->have_enough;
   if (observer_) {
     observer_->OnPlayerState(*state);
   }
@@ -151,7 +152,8 @@ void ProtectedMediaDemuxer::OnError() {
   if (init_cb_) {
     std::move(init_cb_).Run(media::DEMUXER_ERROR_COULD_NOT_OPEN);
   } else {
-    host_->OnDemuxerError(media::PIPELINE_ERROR_DECODE);
+    host_->OnDemuxerError(playable_ ? media::PIPELINE_ERROR_DECODE
+                                    : media::DEMUXER_ERROR_COULD_NOT_OPEN);
   }
 }
 

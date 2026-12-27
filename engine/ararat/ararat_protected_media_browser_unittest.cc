@@ -37,7 +37,17 @@ namespace {
 using Exception = media::CdmPromise::Exception;
 using media::mojom::CdmPromiseResultPtr;
 
-constexpr char kPlaylist[] = "data:application/vnd.apple.mpegurl,%23EXTM3U";
+constexpr size_t kMegabyte = 1024 * 1024;
+
+std::string Playlist(size_t size = 0) {
+  const std::string start =
+      "data:application/vnd.apple.mpegurl,%23EXTM3U%0A"
+      "%23EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://key";
+  const std::string end =
+      "\"%0A%23EXTINF:4,%0Ahttps://media.example/1%0A%23EXT-X-ENDLIST";
+  const size_t length = start.size() + end.size();
+  return start + std::string(size > length ? size - length : 0, 'a') + end;
+}
 
 std::vector<uint8_t> Bytes(std::string_view text) {
   return base::ToVector(base::as_byte_span(text));
@@ -146,6 +156,7 @@ class ProtectedMediaBrowserTest : public content::RenderViewHostTestHarness {
 
   void SetUp() override {
     RenderViewHostTestHarness::SetUp();
+    GetProtectedMediaSources().hosts = {"media.example"};
     pages_.Install();
     OpenDocument();
   }
@@ -161,7 +172,7 @@ class ProtectedMediaBrowserTest : public content::RenderViewHostTestHarness {
     return ProtectedMediaDocument::GetForCurrentDocument(main_rfh());
   }
 
-  std::unique_ptr<Player> Load(const std::string& url = kPlaylist) {
+  std::unique_ptr<Player> Load(const std::string& url = Playlist()) {
     auto player = std::make_unique<Player>();
     host_->CreatePlayer(player->remote.BindNewPipeAndPassReceiver(),
                         player->client.BindNewPipeAndPassRemote(), GURL(url));
@@ -570,14 +581,13 @@ TEST_F(ProtectedMediaBrowserTest, PlaylistsThatAreNotHlsDataOrTooLongAreRefused)
        {std::string("https://open.spotify.com/a.m3u8"),
         std::string("data:text/html,%23EXTM3U"),
         std::string("data:application/vnd.apple.mpegurlx,%23EXTM3U"),
-        kPlaylist + std::string(1024 * 1024, 'a')}) {
+        std::string("data:application/vnd.apple.mpegurl,%23EXTM3U"),
+        Playlist(kMegabyte + 1)}) {
     auto player = Load(url);
     EXPECT_FALSE(player->remote.is_connected());
   }
   EXPECT_EQ(pages_.created(), 0);
-  const std::string prefix = kPlaylist;
-  EXPECT_TRUE(Load(prefix + std::string(1024 * 1024 - prefix.size(), 'a'))
-                  ->remote.is_connected());
+  EXPECT_TRUE(Load(Playlist(kMegabyte))->remote.is_connected());
 }
 
 TEST_F(ProtectedMediaBrowserTest, ABadRequestDoesNotReplaceThePlayer) {
@@ -707,7 +717,7 @@ TEST_F(ProtectedMediaBrowserTest, ADocumentWaitsForEightMegabytes) {
                         base::BindLambdaForTesting(
                             [&](bool done) { answers.push_back(done); }));
   };
-  request(8 * 1024 * 1024 - 1);
+  request(16 * kMegabyte - 1);
   request(2);
   EXPECT_EQ(answers, std::vector<bool>{false});
   EXPECT_EQ(pages_.Count("fetch"), 1);
@@ -721,7 +731,7 @@ TEST_F(ProtectedMediaBrowserTest, ADocumentWaitsForEightMegabytes) {
       base::DictValue().Set("op", "reply").Set("seq", first).Set("ok", true));
   Settle();
   EXPECT_EQ(answers, (std::vector<bool>{false, false, true}));
-  request(8 * 1024 * 1024 - 1);
+  request(16 * kMegabyte - 1);
   EXPECT_EQ(pages_.Count("fetch"), 3);
   EXPECT_EQ(answers.size(), 3u);
   pages_.Crash();
@@ -767,10 +777,8 @@ TEST_F(ProtectedMediaBrowserTest, APageThatIsNotReadyQueues64Messages) {
 
 TEST_F(ProtectedMediaBrowserTest, APageThatIsNotReadyQueuesTwoMegabytes) {
   pages_.ready_at_once = false;
-  const std::string prefix = kPlaylist;
   auto cdm = CreateCdm();
-  auto player =
-      Load(prefix + std::string(1024 * 1024 - prefix.size(), 'a'));
+  auto player = Load(Playlist(kMegabyte));
   const std::string request = "skd://more";
   const std::string padding(64 * 1024 - SessionData(request).size(), 'a');
   auto create = [&](uint32_t number) {
@@ -795,15 +803,14 @@ TEST_F(ProtectedMediaBrowserTest, APageThatIsNotReadyQueuesTwoMegabytes) {
 
 TEST_F(ProtectedMediaBrowserTest, OnlyTheLastLoadReachesAPageThatWasNotReady) {
   pages_.ready_at_once = false;
-  const std::string prefix = kPlaylist;
   std::unique_ptr<Player> player;
   for (int i = 0; i < 65; ++i) {
-    player = Load(prefix + std::string(1024 * 1024 - prefix.size(), 'a'));
+    player = Load(Playlist(kMegabyte));
     player->remote->SetRate(1);
     player->remote->Seek(base::Seconds(1), base::DoNothing());
     Settle();
   }
-  auto last = Load(prefix + "last");
+  auto last = Load();
   ASSERT_TRUE(pages_.alive());
   EXPECT_EQ(pages_.created(), 1);
   EXPECT_EQ(last->errors, 0);
@@ -811,7 +818,7 @@ TEST_F(ProtectedMediaBrowserTest, OnlyTheLastLoadReachesAPageThatWasNotReady) {
   pages_.MakeReady();
   Settle();
   EXPECT_EQ(pages_.Count("load"), 1);
-  EXPECT_EQ(*pages_.Last("load").FindString("url"), prefix + "last");
+  EXPECT_EQ(pages_.Last("load").FindInt("generation"), 66);
   EXPECT_EQ(pages_.Count("rate"), 0);
   EXPECT_EQ(pages_.Count("seek"), 0);
   EXPECT_EQ(last->key_requests.size(), 1u);

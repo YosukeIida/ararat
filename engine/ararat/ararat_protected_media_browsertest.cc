@@ -213,6 +213,7 @@ class ProtectedMediaBrowserTestBase : public InProcessBrowserTest {
       g_ararat_populate_frame_binders = &PopulateProtectedMediaBinders;
       g_ararat_add_passwords_navigation_throttle =
           &AddProtectedMediaNavigationThrottle;
+      GetProtectedMediaSources().hosts = {"open.spotify.com"};
       pages_.Install();
     }
     InProcessBrowserTest::SetUp();

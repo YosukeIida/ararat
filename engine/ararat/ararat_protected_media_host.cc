@@ -10,6 +10,7 @@
 
 #include "ararat/core/ararat_protected_media_cdm.h"
 #include "ararat/core/ararat_protected_media_player.h"
+#include "ararat/core/ararat_protected_media_playlist.h"
 #include "ararat/core/ararat_protected_media_sites.h"
 #include "base/base64.h"
 #include "base/containers/extend.h"
@@ -17,8 +18,10 @@
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/numerics/byte_conversions.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "content/public/browser/back_forward_cache.h"
 #include "content/public/browser/render_frame_host.h"
@@ -33,7 +36,7 @@ constexpr size_t kMaxPlaylistUrl = 1024 * 1024;
 constexpr size_t kMaxCdms = 32;
 constexpr size_t kMaxKeyRequests = 64;
 constexpr size_t kMaxRequests = 64;
-constexpr size_t kMaxRequestPayload = 8 * 1024 * 1024;
+constexpr size_t kMaxRequestPayload = 16 * 1024 * 1024;
 constexpr size_t kMaxQueue = 64;
 constexpr size_t kMaxQueuePayload = 2 * 1024 * 1024;
 constexpr size_t kMaxPageMessage = 256 * 1024;
@@ -115,6 +118,13 @@ void ProtectedMediaDocument::Request(base::DictValue message,
     std::move(callback).Run(false);
     return;
   }
+  message.Set("seq", Reserve(payload, owner, std::move(callback)));
+  Post(std::move(message), payload);
+}
+
+int ProtectedMediaDocument::Reserve(size_t payload,
+                                    const base::UnguessableToken& owner,
+                                    ReplyCallback callback) {
   const int sequence = ++next_request_;
   auto timer = std::make_unique<base::OneShotTimer>();
   timer->Start(FROM_HERE, kRequestTimeout,
@@ -123,8 +133,7 @@ void ProtectedMediaDocument::Request(base::DictValue message,
   request_payload_ += payload;
   requests_.emplace(sequence, PendingRequest(owner, payload, std::move(callback),
                                              std::move(timer)));
-  message.Set("seq", sequence);
-  Post(std::move(message), payload);
+  return sequence;
 }
 
 void ProtectedMediaDocument::FinishRequest(int sequence, bool done) {
@@ -166,6 +175,13 @@ std::string ProtectedMediaDocument::NextSessionId() {
   return "ararat-" + base::NumberToString(++next_session_);
 }
 
+void ProtectedMediaDocument::AnswerSegment(int task,
+                                           std::optional<std::string> bytes) {
+  if (page_) {
+    page_->AnswerSegment(task, std::move(bytes));
+  }
+}
+
 void ProtectedMediaDocument::PlayerGone(const base::UnguessableToken& id) {
   FailRequests(&id);
   player_.reset();
@@ -191,6 +207,12 @@ void ProtectedMediaDocument::CreatePlayer(
       playlist.spec().size() > kMaxPlaylistUrl) {
     return;
   }
+  std::optional<ProtectedMediaPlaylist> rebuilt =
+      RebuildProtectedMediaPlaylist(playlist, generation_ + 1);
+  if (!rebuilt) {
+    VLOG(1) << "Protected media playlist refused";
+    return;
+  }
   if (player_) {
     player_->Fail();
   }
@@ -200,12 +222,14 @@ void ProtectedMediaDocument::CreatePlayer(
     return;
   }
   player_ = std::make_unique<ProtectedMediaPlayer>(
-      *this, web_contents(), std::move(player), std::move(client));
+      *this, web_contents(), std::move(player), std::move(client),
+      std::move(rebuilt->segments));
   Post(base::DictValue()
            .Set("op", "load")
-           .Set("url", playlist.spec())
+           .Set("url", base::StrCat({"data:application/vnd.apple.mpegurl;base64,",
+                                     base::Base64Encode(rebuilt->text)}))
            .Set("muted", web_contents()->IsAudioMuted()),
-       playlist.spec().size());
+       rebuilt->text.size());
 }
 
 void ProtectedMediaDocument::CreateCdm(CreateCdmCallback callback) {
@@ -313,6 +337,9 @@ void ProtectedMediaDocument::OnPageMessage(std::string_view json) {
   } else if (const std::string* session = message->FindString("session")) {
     for (auto& [id, cdm] : cdms_) {
       if (cdm->HasSession(*session)) {
+        if (player_ && *op == "keys" && message->FindBool("usable") == true) {
+          player_->OnKeyUsable();
+        }
         cdm->OnPageMessage(*op, *session, *message);
         break;
       }
@@ -324,6 +351,22 @@ void ProtectedMediaDocument::OnPageMessage(std::string_view json) {
 
 void ProtectedMediaDocument::OnPageGone() {
   DestroyPage();
+}
+
+void ProtectedMediaDocument::OnSegmentRequested(int task,
+                                                int generation,
+                                                size_t segment) {
+  if (player_ && generation == generation_) {
+    player_->LoadSegment(task, segment);
+  } else {
+    AnswerSegment(task, std::nullopt);
+  }
+}
+
+void ProtectedMediaDocument::OnSegmentCancelled(int task) {
+  if (player_) {
+    player_->CancelSegment(task);
+  }
 }
 
 void ProtectedMediaDocument::PrimaryMainFrameRenderProcessGone(

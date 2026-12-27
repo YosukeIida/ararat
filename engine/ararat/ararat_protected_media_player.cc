@@ -10,13 +10,66 @@
 #include <utility>
 
 #include "ararat/core/ararat_protected_media_host.h"
+#include "ararat/core/ararat_protected_media_sites.h"
 #include "base/functional/bind.h"
+#include "base/logging.h"
+#include "content/public/browser/media_session.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "net/base/load_flags.h"
+#include "net/base/net_errors.h"
+#include "net/http/http_request_headers.h"
+#include "net/http/http_response_headers.h"
+#include "net/http/http_status_code.h"
+#include "net/traffic_annotation/network_traffic_annotation.h"
+#include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/cpp/simple_url_loader.h"
+#include "services/network/public/mojom/fetch_api.mojom.h"
+#include "services/network/public/mojom/url_response_head.mojom.h"
+#include "third_party/blink/public/mojom/loader/resource_load_info.mojom.h"
 
 namespace ararat {
 namespace {
 
 constexpr double kMaxRate = 16;
+constexpr base::TimeDelta kKeyTimeout = base::Seconds(15);
+constexpr base::TimeDelta kSegmentTimeout = base::Seconds(9);
+
+constexpr net::NetworkTrafficAnnotationTag kTraffic =
+    net::DefineNetworkTrafficAnnotation("ararat_protected_media_segment", R"(
+      semantics {
+        sender: "Ararat protected media"
+        description:
+          "Fetches the audio segments that a protected page's HLS playlist "
+          "lists, for the macOS player that plays them."
+        trigger: "A listed page plays protected audio."
+        data: "The segment's URL and byte range. No cookies or credentials."
+        destination: WEBSITE
+      }
+      policy {
+        cookies_allowed: NO
+        setting: "Off unless --enable-features=AraratProtectedMedia is given."
+        policy_exception_justification: "Off by default."
+      })");
+
+bool IsWhole(const ProtectedMediaSegment& segment,
+             const network::mojom::URLResponseHead* head,
+             size_t size) {
+  if (!head || !head->headers || size == 0) {
+    return false;
+  }
+  if (!segment.range) {
+    return head->headers->response_code() == net::HTTP_OK;
+  }
+  int64_t first = 0;
+  int64_t last = 0;
+  int64_t length = 0;
+  return head->headers->response_code() == net::HTTP_PARTIAL_CONTENT &&
+         head->headers->GetContentRangeFor206(&first, &last, &length) &&
+         first == segment.range->first_byte_position() &&
+         last == segment.range->last_byte_position() &&
+         size == static_cast<size_t>(last - first + 1);
+}
 
 }  // namespace
 
@@ -24,11 +77,13 @@ ProtectedMediaPlayer::ProtectedMediaPlayer(
     ProtectedMediaDocument& document,
     content::WebContents* contents,
     mojo::PendingReceiver<mojom::ProtectedMediaPlayer> receiver,
-    mojo::PendingRemote<mojom::ProtectedMediaPlayerClient> client)
+    mojo::PendingRemote<mojom::ProtectedMediaPlayerClient> client,
+    std::vector<ProtectedMediaSegment> segments)
     : document_(document),
       contents_(contents),
       receiver_(this, std::move(receiver)),
-      client_(std::move(client)) {
+      client_(std::move(client)),
+      segments_(std::move(segments)) {
   receiver_.set_disconnect_handler(
       base::BindOnce(&ProtectedMediaDocument::PlayerGone,
                      base::Unretained(&document), id_));
@@ -41,12 +96,117 @@ void ProtectedMediaPlayer::Fail() {
     client_->OnError();
     client_.reset();
   }
+  key_timer_.Stop();
   audible_.RunAndReset();
 }
 
 void ProtectedMediaPlayer::OnKeyRequest(const std::vector<uint8_t>& init_data) {
   if (client_) {
     client_->OnKeyRequest(init_data);
+    if (!key_timer_.IsRunning()) {
+      key_timer_.Start(FROM_HERE, kKeyTimeout, this,
+                       &ProtectedMediaPlayer::Fail);
+    }
+  }
+}
+
+void ProtectedMediaPlayer::OnKeyUsable() {
+  key_timer_.Stop();
+}
+
+void ProtectedMediaPlayer::LoadSegment(int task, size_t index) {
+  const size_t size =
+      index >= segments_.size() ? 0
+      : segments_[index].range
+          ? segments_[index].range->last_byte_position() -
+                segments_[index].range->first_byte_position() + 1
+          : kMaxProtectedMediaSegment;
+  if (!client_ || size == 0 || !document_->HasRoomFor(size)) {
+    document_->AnswerSegment(task, std::nullopt);
+    Fail();
+    return;
+  }
+  const int request = document_->Reserve(
+      size, id_,
+      base::BindOnce(&ProtectedMediaPlayer::FinishSegment,
+                     base::Unretained(this), task));
+  StartFetch(task, fetches_[task] = Fetch(index, request));
+}
+
+void ProtectedMediaPlayer::StartFetch(int task, Fetch& fetch) {
+  content::RenderFrameHost& frame = document_->render_frame_host();
+  if (!network_ || !network_.is_connected()) {
+    network_.reset();
+    frame.CreateNetworkServiceDefaultFactory(
+        network_.BindNewPipeAndPassReceiver());
+  }
+  const ProtectedMediaSegment& segment = segments_[fetch.segment];
+  const bool public_only = GetProtectedMediaSources().public_addresses_only;
+  auto request = std::make_unique<network::ResourceRequest>();
+  request->url = segment.url;
+  request->request_initiator = frame.GetLastCommittedOrigin();
+  request->mode = network::mojom::RequestMode::kCors;
+  request->credentials_mode =
+      network::mojom::CredentialsMode::kOmitBug_775438_Workaround;
+  request->redirect_mode = network::mojom::RedirectMode::kError;
+  request->load_flags = net::LOAD_DISABLE_CACHE;
+  request->destination = network::mojom::RequestDestination::kAudio;
+  request->resource_type =
+      static_cast<int>(blink::mojom::ResourceType::kMedia);
+  request->headers.SetHeader(net::HttpRequestHeaders::kUserAgent,
+                             kSafariUserAgent);
+  if (segment.range) {
+    request->headers.SetHeader(net::HttpRequestHeaders::kRange,
+                               segment.range->GetHeaderValue());
+  }
+  if (public_only) {
+    request->required_ip_address_space =
+        network::mojom::IPAddressSpace::kPublic;
+  }
+  fetch.loader = network::SimpleURLLoader::Create(std::move(request), kTraffic);
+  if (public_only) {
+    fetch.loader->SetURLLoaderFactoryOptions(
+        network::mojom::kURLLoadOptionBlockLocalRequest);
+  }
+  fetch.loader->SetTimeoutDuration(kSegmentTimeout);
+  fetch.loader->DownloadToString(
+      network_.get(),
+      base::BindOnce(&ProtectedMediaPlayer::OnFetched, base::Unretained(this),
+                     task),
+      kMaxProtectedMediaSegment);
+}
+
+void ProtectedMediaPlayer::OnFetched(int task,
+                                     std::optional<std::string> bytes) {
+  Fetch& fetch = fetches_.at(task);
+  const network::mojom::URLResponseHead* head = fetch.loader->ResponseInfo();
+  const bool whole = bytes && IsWhole(segments_[fetch.segment], head,
+                                      bytes->size());
+  VLOG(1) << "Protected media segment " << (whole ? "fetched" : "refused")
+          << ": net " << fetch.loader->NetError() << ", http "
+          << (head && head->headers ? head->headers->response_code() : 0)
+          << ", " << (bytes ? bytes->size() : 0) << " bytes";
+  if (whole) {
+    fetch.bytes = std::move(bytes);
+  }
+  document_->FinishRequest(fetch.request, whole);
+}
+
+void ProtectedMediaPlayer::FinishSegment(int task, bool done) {
+  auto fetch = fetches_.extract(task);
+  if (fetch.empty()) {
+    return;
+  }
+  document_->AnswerSegment(task, std::move(fetch.mapped().bytes));
+  if (!done) {
+    Fail();
+  }
+}
+
+void ProtectedMediaPlayer::CancelSegment(int task) {
+  auto fetch = fetches_.extract(task);
+  if (!fetch.empty()) {
+    document_->FinishRequest(fetch.mapped().request, false);
   }
 }
 
@@ -67,6 +227,12 @@ void ProtectedMediaPlayer::OnPageMessage(std::string_view op,
         message.FindBool("enough").value_or(false), duration));
   } else if (op == "ended") {
     client_->OnEnded();
+  } else if (op == "paused") {
+    content::MediaSession::Get(contents_)->Suspend(
+        content::MediaSession::SuspendType::kUI);
+  } else if (op == "resumed") {
+    content::MediaSession::Get(contents_)->Resume(
+        content::MediaSession::SuspendType::kUI);
   } else if (op == "error") {
     Fail();
   }

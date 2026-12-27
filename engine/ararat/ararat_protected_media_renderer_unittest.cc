@@ -19,6 +19,7 @@
 #include "media/base/eme_constants.h"
 #include "media/base/mock_demuxer_host.h"
 #include "media/base/mock_filters.h"
+#include "media/base/test_helpers.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -28,6 +29,7 @@
 namespace ararat {
 namespace {
 
+using ::media::HasStatusCode;
 using ::testing::_;
 using ::testing::Mock;
 using ::testing::NiceMock;
@@ -123,9 +125,20 @@ TEST_F(ProtectedMediaRendererTest, ARefusedPlayerFailsToOpen) {
 
 TEST_F(ProtectedMediaRendererTest, AnErrorIsReportedOnce) {
   Play();
-  EXPECT_CALL(host_, OnDemuxerError(_)).Times(1);
+  browser_.Report(0, 1, true);
+  EXPECT_CALL(host_, OnDemuxerError(HasStatusCode(media::PIPELINE_ERROR_DECODE)))
+      .Times(1);
   browser_.client->OnError();
   browser_.client.reset();
+  Settle();
+}
+
+TEST_F(ProtectedMediaRendererTest, AnErrorBeforeAnythingPlaysFailsToOpen) {
+  browser_.Report(0, 0, false, 30);
+  ASSERT_TRUE(demuxer_status_);
+  EXPECT_CALL(host_, OnDemuxerError(
+                         HasStatusCode(media::DEMUXER_ERROR_COULD_NOT_OPEN)));
+  browser_.client->OnError();
   Settle();
 }
 

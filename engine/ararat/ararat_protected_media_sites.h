@@ -5,6 +5,9 @@
 #ifndef ARARAT_ARARAT_PROTECTED_MEDIA_SITES_H_
 #define ARARAT_ARARAT_PROTECTED_MEDIA_SITES_H_
 
+#include <string>
+
+#include "base/containers/flat_set.h"
 #include "base/feature_list.h"
 
 class GURL;
@@ -18,10 +21,18 @@ inline constexpr char kSafariUserAgent[] =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
     "(KHTML, like Gecko) Version/26.1 Safari/605.1.15";
 inline constexpr char kFairPlayKeySystem[] = "com.apple.fps";
+inline constexpr char kProtectedMediaScheme[] = "ararat-media";
+
+struct ProtectedMediaSources {
+  base::flat_set<std::string> hosts;
+  bool public_addresses_only = true;
+};
+ProtectedMediaSources& GetProtectedMediaSources();
 
 bool IsProtectedMediaOrigin(const url::Origin& origin);
 bool IsProtectedMediaUrl(const GURL& url);
 bool IsHlsDataUrl(const GURL& url);
+bool IsProtectedMediaSegmentUrl(const GURL& url);
 
 }  // namespace ararat
 

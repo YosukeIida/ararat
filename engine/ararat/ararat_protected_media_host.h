@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -47,12 +48,17 @@ class ProtectedMediaDocument
 
   void Post(base::DictValue message, size_t payload = 0);
   bool HasRoomFor(size_t payload) const;
+  int Reserve(size_t payload,
+              const base::UnguessableToken& owner,
+              ReplyCallback callback);
+  void FinishRequest(int sequence, bool done);
   void Request(base::DictValue message,
                size_t payload,
                const base::UnguessableToken& owner,
                ReplyCallback callback);
   bool TakeKeyRequest(uint32_t number, base::span<const uint8_t> session_data);
   std::string NextSessionId();
+  void AnswerSegment(int task, std::optional<std::string> bytes);
   void PlayerGone(const base::UnguessableToken& id);
   void RemoveCdm(const base::UnguessableToken& id);
 
@@ -66,6 +72,8 @@ class ProtectedMediaDocument
   void OnPageReady() override;
   void OnPageMessage(std::string_view json) override;
   void OnPageGone() override;
+  void OnSegmentRequested(int task, int generation, size_t segment) override;
+  void OnSegmentCancelled(int task) override;
 
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override;
@@ -88,7 +96,6 @@ class ProtectedMediaDocument
   bool EnsurePage();
   void DestroyPage();
   void EndGeneration();
-  void FinishRequest(int sequence, bool done);
   void FailRequests(const base::UnguessableToken* owner);
   void DisableBackForwardCache();
 
