@@ -1309,6 +1309,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var quitReopenedFrame = false
   var quitReopened = false
   var quitDockEmpty = false
+  var quitAboutWithoutWindow = false
   var quitStock: UInt = 0
   var quitTimedOut = false
   var quitResultPrinted = false
@@ -1493,7 +1494,6 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var emptyMenuEnabled: [NSNumber] = []
   var emptyRestore: [String: Any] = [:]
   var emptyRestorePassed = false
-  var emptyMenuPages = [(40012, "chrome://downloads/"), (40022, "chrome://extensions/"), (40013, "chrome://settings/")]
   var emptyRowsBefore: Set<String> = []
   var linkMenuObserver: NSObjectProtocol?
   private var linkMenuEndObserver: NSObjectProtocol?
@@ -3074,11 +3074,11 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func openSettings(spaceID: String? = nil, passwordsProfile: String? = nil,
-                    searchSuggestions: EngineSearchSuggestionsSettings? = nil, spaces: Bool = false) {
+                    searchSuggestions: EngineSearchSuggestionsSettings? = nil, page: SettingsModel.Page? = nil) {
     // Design: Settings opened from a private window is the normal Settings window acting on
     // the regular profile; nothing is written through the private workspace.
     if isPrivateWindow, let root, root !== self {
-      root.openSettings(passwordsProfile: passwordsProfile, searchSuggestions: searchSuggestions, spaces: spaces)
+      root.openSettings(passwordsProfile: passwordsProfile, searchSuggestions: searchSuggestions, page: page)
       return
     }
     guard let workspace, let keyBindings, let airTraffic else { return }
@@ -3199,10 +3199,11 @@ final class Runtime: NSObject, NSMenuItemValidation {
       // and the command bar change together; System hands each window back to the Mac.
       NSApp.appearance = theme.appearance
     })
+    let destination = passwordsProfile == nil ? page : .passwords
     if CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") && $0 != "--ararat-check=dock" && $0 != ProfileDeleteFixture.modeArgument }) {
-      owner.settings?.prepare(shownSpaceID: spaceID ?? snapshot.shownSpaceId, passwords: passwordsProfile != nil, spaces: spaces)
+      owner.settings?.prepare(shownSpaceID: spaceID ?? snapshot.shownSpaceId, page: destination)
     } else {
-      owner.settings?.open(shownSpaceID: spaceID ?? snapshot.shownSpaceId, passwords: passwordsProfile != nil, spaces: spaces)
+      owner.settings?.open(shownSpaceID: spaceID ?? snapshot.shownSpaceId, page: destination)
     }
   }
 
@@ -3348,10 +3349,17 @@ final class Runtime: NSObject, NSMenuItemValidation {
       let archive = submenu("Archive", [command("toggle_library", title: "Show Library", shortcut: false), command("clear_archive")])
       menu.insertItem(archive, at: menu.index(of: tabsItem) + 1)
     }
-    if let help = menu.items.compactMap({ $0.submenu?.item(withTag: 40020) }).first { // IDC_HELP_PAGE_VIA_MENU
-      help.target = self
-      help.action = #selector(openAraratHelp(_:))
+    func connect(_ tag: Int, _ action: Selector, page: SettingsModel.Page? = nil) {
+      guard let item = menu.items.compactMap({ $0.submenu?.item(withTag: tag) }).first else { return }
+      item.target = self
+      item.action = action
+      item.representedObject = page
     }
+    connect(40018, #selector(openSettingsPage(_:)), page: .about)
+    connect(40013, #selector(openSettingsPage(_:)), page: .privacy)
+    connect(40022, #selector(openSettingsPage(_:)), page: .extensions)
+    connect(40012, #selector(openDownloads(_:)))
+    connect(40020, #selector(openAraratHelp(_:)))
     keyBindings?.register(menu)
   }
 
@@ -3418,7 +3426,20 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   @objc private func manageSpaces(_ item: NSMenuItem) {
-    workspaceMenuTarget?.openSettings(spaces: true)
+    workspaceMenuTarget?.openSettings(page: .spaces)
+  }
+
+  @objc private func openSettingsPage(_ item: NSMenuItem) {
+    (workspaceMenuTarget ?? self).openSettings(page: item.representedObject as? SettingsModel.Page)
+  }
+
+  @objc private func openDownloads(_ item: NSMenuItem) {
+    guard let target = workspaceMenuTarget, target.hasUsableHost else { return }
+    if let window = target.host?.window(), !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
+    if target.container?.sidebarState == "hidden", target.isPrivateWindow || target.sidebar?.libraryOpen == true {
+      target.container?.toggleSidebar()
+    }
+    target.sidebar?.showDownloads()
   }
 
   @objc func openAraratHelp(_ sender: NSMenuItem) {
@@ -3549,6 +3570,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
       if let command = item.representedObject as? String, item.action == #selector(coreMenuCommand(_:)) {
         return target.allowsWorkspaceCommand(command)
       }
+    }
+    if item.action == #selector(openDownloads(_:)) {
+      guard let target = workspaceMenuTarget else { return false }
+      return target.hasUsableHost && target.sidebar?.canShowDownloads == true
     }
     if item.action == #selector(manageSpaces(_:)) { return workspaceMenuTarget != nil }
     if item.action == #selector(showSpaceFromMenu(_:)) || item.identifier?.rawValue.hasPrefix("show_space_") == true {
@@ -4885,7 +4910,6 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       timeoutValues["close_run"] = profileCloseFinal
     }
     if mode == "empty" {
-      timeoutValues["pending_menu_page"] = emptyMenuPages.first?.1
       timeoutValues["empty_windows_probe"] = emptyProbe
       timeoutValues["menu_items_validated"] = emptyMenuCount
       timeoutValues["enabled_command_ids"] = emptyMenuEnabled
@@ -5636,6 +5660,19 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     }
   }
 
+  func checkMenuPage(_ tag: Int, _ page: String) -> Bool {
+    guard let item = NSApp.mainMenu?.items.compactMap({ $0.submenu?.item(withTag: tag) }).first,
+          item.target === self, validateMenuItem(item), let action = item.action,
+          NSApp.sendAction(action, to: item.target, from: item) else { return false }
+    if tag == 40012 { return sidebar?.libraryOpen == true && sidebar?.libraryPage == page }
+    guard let probe = settings?.checkProbe(), probe.paneID == page, settingsOwner === self else { return false }
+    if tag == 40013 {
+      guard probe.clearSheetShown else { return false }
+      probe.cancelClearSheet()
+    }
+    return true
+  }
+
   func emptyCheckTick(_ host: any ARWindowHostAPI) {
     if browserCheckPhase == 0, let tab = (host.tabs() as? [any ARTabAPI])?.first,
        let item = tab.itemId,
@@ -5702,6 +5739,12 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       guard opened.count == 2, opened.filter(\.isPrivateWindow).count == 1,
             opened.allSatisfy({ $0.host?.profileDirectory() == host.profileDirectory() }),
             host.window().isVisible, host.tabs().isEmpty else { return }
+      guard let window = opened.first(where: \.isPrivateWindow)?.host?.window() else { return }
+      guard window.isKeyWindow else { window.makeKeyAndOrderFront(nil); return }
+      guard checkMenuPage(40018, "about") else {
+        finishBrowserCheck(ok: false, values: ["private_about": false])
+        return
+      }
       browserCheckPhase = 22
       for child in opened { child.host?.close() }
     } else if browserCheckPhase == 22, children.allSatisfy({ $0.host == nil }) {
@@ -5711,28 +5754,17 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       emptyMenuEnabled = menu["enabled_command_ids"] as? [NSNumber] ?? []
       browserCheckPhase = 23
     } else if browserCheckPhase == 23, host.hasBrowser(), host.tabs().isEmpty, host.window().isKeyWindow {
-      if let (tag, url) = emptyMenuPages.first {
-        guard let item = NSApp.mainMenu?.items.compactMap({ $0.submenu?.item(withTag: tag) }).first,
-              let action = item.action, NSApp.sendAction(action, to: host.window(), from: item) else {
-          finishBrowserCheck(ok: false, values: ["missing_menu_action": url])
+      let existing = settings
+      for (tag, page) in [(40012, "Downloads"), (40022, "extensions"), (40018, "about"), (40013, "privacy")] {
+        guard checkMenuPage(tag, page), settings === existing, host.tabs().isEmpty else {
+          finishBrowserCheck(ok: false, values: ["wrong_menu_destination": page])
           return
         }
-        browserCheckPhase = 24
-        return
       }
+      sidebar?.setLibraryOpen(false)
       emptyRowsBefore = Set(snapshot.spaces.flatMap { $0.today + $0.pinned + $0.favorites }.map(\.id))
       browserCheckPhase = 3
       host.checkMenuCommand(false)
-    } else if browserCheckPhase == 24, let (_, url) = emptyMenuPages.first,
-              let tab = (host.tabs() as? [any ARTabAPI])?.first, !tab.isLoading, tab.url.hasPrefix(url),
-              let item = tab.itemId, snapshot.selectedId == item, host.activeItemId() == item,
-              host.checkPagePresentation(tab.liveId)["presented"] as? Bool == true {
-      emptyMenuPages.removeFirst()
-      browserCheckPhase = 25
-      host.checkCloseAllTabs()
-    } else if browserCheckPhase == 25, !host.hasBrowser() {
-      host.checkEnsureEmptyBrowser()
-      browserCheckPhase = 23
     } else if browserCheckPhase == 3, host.hasBrowser(), commandPresenter?.controller.isOpen == true {
       guard host.tabs().isEmpty else { finishBrowserCheck(ok: false, values: ["new_tab_created_early": true]); return }
       commandPresenter?.close()
@@ -11753,6 +11785,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       quitClosedRows = captureCheckRows()
       let menu = NSApp.delegate?.applicationDockMenu?(NSApp)
       quitDockEmpty = menu?.items.isEmpty ?? true
+      quitAboutWithoutWindow = checkMenuPage(40018, "about")
       FileHandle.standardError.write(Data("ararat-trace: dock-menu items=\(menu?.items.count ?? 0)\n".utf8))
       quitPhase = 5
       if closeCheckSeedsRelaunch {
@@ -11843,7 +11876,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         conditions = ["ararat_placement": araratPlacement, "cascaded_frame": quitReopenedFrame]
       } else {
         conditions = ["first_passed": firstPassed, "rows_unchanged_after_close": closedRowsUnchanged,
-          "window_removed": windowRemoved, "dock_empty": quitDockEmpty]
+          "window_removed": windowRemoved, "dock_empty": quitDockEmpty, "about_without_window": quitAboutWithoutWindow]
         if !closeCheckSeedsRelaunch {
           conditions["reopened"] = quitReopened
           conditions["reopened_frame"] = quitReopenedFrame

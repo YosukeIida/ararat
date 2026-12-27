@@ -499,6 +499,14 @@ extension Runtime {
             menu.performActionForItem(at: menu.index(of: manage))
             check.report("manage_spaces", owner.settings?.checkProbe()?.pageID == "spaces")
         }
+        if mode == .about, owner.settings == nil {
+            guard owner.checkMenuPage(40018, "about"),
+                  let engine = Bundle.main.object(forInfoDictionaryKey: "AraratChromiumVersion") as? String,
+                  owner.settings?.checkProbe()?.subtitle.contains("Chromium " + engine) == true else {
+                end("about_menu", false)
+                return
+            }
+        }
         if owner.settings == nil {
             let profile = opensPasswords
                 ? snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId })?.profileName : nil
@@ -516,7 +524,7 @@ extension Runtime {
             // The window opens on the shown space's page; the check needs the pane's own page,
             // so it drives the same open path a settings command does and then names the pane.
             guard probe.isVisible, probe.pageID == mode.paneID else {
-                if !opensPasswords {
+                if !opensPasswords && mode != .about {
                     settings.checkOpen(paneID: mode.paneID, shownSpaceID: snapshot.shownSpaceId)
                 }
                 note("opening on \(mode.paneID) (page=\(probe.pageID) visible=\(probe.isVisible))")

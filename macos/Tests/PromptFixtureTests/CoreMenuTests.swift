@@ -147,6 +147,54 @@ func archiveActionsNeedANonemptyRegularArchive() throws {
 }
 
 @Test @MainActor
+func menuPagesUseAraratDestinations() throws {
+    _ = NSApplication.shared
+    let menu = NSMenu()
+    let app = NSMenu()
+    let window = NSMenu()
+    let help = NSMenu()
+    for (title, submenu) in [("Ararat", app), ("Window", window), ("Help", help)] {
+        menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = submenu
+    }
+    func add(_ parent: NSMenu, _ tag: Int) -> NSMenuItem {
+        let item = parent.addItem(withTitle: String(tag), action: NSSelectorFromString("commandDispatch:"), keyEquivalent: "")
+        item.tag = tag
+        return item
+    }
+    let about = add(app, 40018)
+    about.action = NSSelectorFromString("orderFrontStandardAboutPanel:")
+    let settings = add(app, 40015)
+    let clear = add(app, 40013)
+    let downloads = add(window, 40012)
+    let extensions = add(window, 40022)
+    let helpPage = add(help, 40020)
+    let runtime = Runtime(windowID: "menu-pages")
+    runtime.installCoreMenu(in: menu)
+
+    for item in [about, settings, clear, downloads, extensions, helpPage] {
+        try #require(item.target === runtime, "tag \(item.tag)")
+    }
+    #expect(runtime.validateMenuItem(about))
+    #expect(about.representedObject as? SettingsModel.Page == .about)
+    #expect(settings.representedObject as? String == "settings")
+    #expect(clear.representedObject as? SettingsModel.Page == .privacy)
+    #expect(extensions.representedObject as? SettingsModel.Page == .extensions)
+    #expect(helpPage.action == #selector(Runtime.openAraratHelp(_:)))
+    #expect(!runtime.validateMenuItem(downloads))
+
+    class_addProtocol(AddSplitViewHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    let host = AddSplitViewHost()
+    runtime.host = host as? any ARWindowHostAPI
+    let sidebar = SidebarView(snapshot: runtime.snapshot)
+    runtime.sidebar = sidebar
+    sidebar.setLibraryOpen(true)
+    #expect(runtime.validateMenuItem(downloads))
+    let action = try #require(downloads.action)
+    #expect(NSApp.sendAction(action, to: downloads.target, from: downloads))
+    #expect(sidebar.libraryOpen && sidebar.libraryPage == "Downloads")
+}
+
+@Test @MainActor
 func settingsRebindingUpdatesTheInstalledAppMenu() async throws {
     _ = NSApplication.shared
     let menu = NSMenu()
