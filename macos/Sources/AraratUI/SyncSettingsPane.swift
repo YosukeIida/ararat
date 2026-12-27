@@ -1360,7 +1360,7 @@ struct SyncSettingsPane: View {
 
     nonisolated static func statusMessage(_ error: String, pairing: Bool = false, groupChange: Bool = false, rotating: Bool = false) -> String {
         if error == "The relay already hosts a different genesis." {
-            return "This generation already has a sync group. The operator must set up a new deployment generation."
+            return "This sync server already has a group for this generation. Its operator must set up a new deployment generation."
         }
         if error == "Pairing failed." { return "Pairing failed. Create a new invitation and try again." }
         if error == "Sync group is full" { return fullInvitation }
