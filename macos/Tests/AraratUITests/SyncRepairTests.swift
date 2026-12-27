@@ -585,6 +585,28 @@ private func pairingWithANewGroupRetriesWhileOffline(_ cancelled: Bool, busy: Bo
     #expect(mac.slot.contains(.pairing) && mac.shown("sync-cancel-pairing") != nil)
 }
 
+@Test @MainActor
+private func returnedKeysWaitAMinuteBetweenAutomaticRetirementChecks() async throws {
+    let mac = try RepairMac()
+    defer { mac.model.detach() }
+    try mac.recordMovedPairing()
+    try mac.joinNewGroup()
+    let checks = RepairLog()
+    mac.platform.relay = { request in
+        if request.url.contains("/v1/retired/") { try checks.record("retired") }
+        return SyncHttpResponse(retryAfter: nil, status: 404, body: Data())
+    }
+    let start = ContinuousClock.now
+    for i in 0..<12 { _ = await mac.perform { $0.tick(now: start + .seconds(5 * i)) } }
+    #expect(mac.model.status.error == WorkspaceSyncStatus.keysReturned)
+    #expect(checks.events.count == 1)
+    _ = await mac.perform { $0.tick(now: start + .seconds(60)) }
+    #expect(checks.events.count == 2)
+    await mac.tick()
+    #expect(checks.events.count == 3)
+    #expect(await mac.perform { try $0.cancelPairing() } == nil)
+}
+
 @Test(arguments: ["offline", "500", "401", "403", "426", "429", "forged"]) @MainActor
 private func returnedKeysCanBeKeptWhenTheRetirementCheckFails(_ failure: String) async throws {
     let mac = try RepairMac()

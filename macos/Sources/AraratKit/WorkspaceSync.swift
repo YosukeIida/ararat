@@ -1627,7 +1627,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             return
         }
         if slot.hasSaved(.rejoin) {
-            guard force || ContinuousClock.now >= nextSync else { return }
+            guard force || now >= nextSync else { return }
             do {
                 try checkPairingKeys()
                 if try resumeRetirement() {
@@ -1646,7 +1646,10 @@ public final class WorkspaceSync: @unchecked Sendable {
                 }
                 try finishRejoin()
             } catch {
-                if message(error) == WorkspaceSyncStatus.keysReturned { return }
+                if message(error) == WorkspaceSyncStatus.keysReturned {
+                    nextSync = now + .seconds(60)
+                    return
+                }
                 if (try? store.replicaRetired()) == true || !findDamage(after: error) { pairingFailed(error) }
                 return
             }
