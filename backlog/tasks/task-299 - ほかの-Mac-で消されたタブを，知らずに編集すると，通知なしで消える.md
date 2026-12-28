@@ -4,7 +4,7 @@ title: ほかの Mac で消されたタブを，知らずに編集すると，�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T02:51:04Z'
-updated_date: '2026-12-28T03:18:25Z'
+updated_date: '2026-12-28T08:04:29Z'
 labels: []
 dependencies:
   - TASK-287
@@ -30,4 +30,6 @@ TASK-287 の確認（reports/include-rebase-check-final.txt）で見つかった
 2026-12-28: Codex（lost-edit-notice，medium）に出した．0.0.15 向け．受信の動きに触るのでレビューを通す
 
 2026-12-28: 直しが届いた（c9dd80c0f．core 1,393 合格）．消える動きは変えず，知らせに，失われた編集の名前と URL（Open in New Tab つき）と，Archive へ移ったタブの数を出す．親が差分を読んだ．知らせを足すだけで，削除と規約は変わらないので，別のレビューは省く．残り: 中継の試験，Swift，VM
+
+2026-12-28: 0.0.15 の候補（37cdf175d）に入れ，Swift 1,671 件合格．残り: Rust と中継の全件，全 VM（gate062）
 <!-- SECTION:NOTES:END -->

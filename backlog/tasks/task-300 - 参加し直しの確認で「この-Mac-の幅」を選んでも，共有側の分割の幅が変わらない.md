@@ -4,7 +4,7 @@ title: 参加し直しの確認で「この Mac の幅」を選んでも，共�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T03:14:40Z'
-updated_date: '2026-12-28T03:40:44Z'
+updated_date: '2026-12-28T08:04:29Z'
 labels: []
 dependencies: []
 priority: low
@@ -28,4 +28,6 @@ TASK-290 の直しを読んだ時に見つかった．前からある（c4becb96
 2026-12-28: Codex（medium）に出した．0.0.15 向け
 
 2026-12-28: 答えは前から反映されていた．親の再現は，試験で離脱の前に付けた幅を Replica::install が上書きし，質問が出ない状態を見ていた物だった．調べる中で見つかった別の問題（この Mac だけのペインを除いた幅を，合計が 1 に足りないまま送るので，除いたペインの幅を推定できる）を直した（0b4f706d2．core 1,400 合格）．0.0.15 の束に入れた
+
+2026-12-28: 0.0.15 の候補（37cdf175d）に入れ，Swift 1,671 件合格．残り: Rust と中継の全件，全 VM（gate062）
 <!-- SECTION:NOTES:END -->

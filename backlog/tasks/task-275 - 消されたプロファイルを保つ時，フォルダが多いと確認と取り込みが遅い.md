@@ -4,7 +4,7 @@ title: 消されたプロファイルを保つ時，フォルダが多いと確�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T06:35:56Z'
-updated_date: '2026-12-28T03:18:25Z'
+updated_date: '2026-12-28T08:04:28Z'
 labels: []
 dependencies: []
 priority: low
@@ -28,4 +28,6 @@ ordinal: 281000
 2026-12-28: Codex（folder-size-scan，medium）に出した．0.0.15 向け
 
 2026-12-28: 直しが届いた（fa4577310）．フォルダ 1,500 個で確認 0.89→0.71 秒，取り込み 1.46→1.16 秒（release，各 1 回）．前に書いた 7.0 秒と 14.9 秒は debug の値だった見込みで，release では再現しない．走査は 1,577 万→1 万件．0.0.15 の束に入れた
+
+2026-12-28: 0.0.15 の候補（37cdf175d）に入れ，Swift 1,671 件合格．残り: Rust と中継の全件，全 VM（gate062）
 <!-- SECTION:NOTES:END -->
