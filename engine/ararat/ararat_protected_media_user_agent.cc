@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "ararat/core/ararat_protected_media_host.h"
+#include "ararat/core/ararat_protected_media_record.h"
 #include "ararat/core/ararat_protected_media_sites.h"
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
@@ -82,12 +83,20 @@ class ProtectedMediaTab
     }
     content::RenderFrameHost* frame = handle->GetRenderFrameHost();
     const bool reload = !std::exchange(reloaded_, false);
+    if (reload) {
+      asked_to_reload_ = handle->GetReloadType() != content::ReloadType::NONE;
+      asked_by_page_ = handle->IsRendererInitiated();
+    }
     if (handle->IsErrorPage() || !Allowed() ||
         !IsProtectedMediaUrl(handle->GetURL()) ||
         !IsProtectedMediaOrigin(frame->GetLastCommittedOrigin())) {
       return;
     }
     if (overridden) {
+      if (auto* record = ProtectedMediaRecord::Get()) {
+        record->Add("load", {{"reload", asked_to_reload_},
+                             {"by-page", asked_by_page_}});
+      }
       ProtectedMediaDocument::CreateForCurrentDocument(frame);
     } else if (reload && !handle->IsPost()) {
       UnlessTheFrameGoesOn(*handle, base::BindOnce(&ProtectedMediaTab::Reload,
@@ -156,6 +165,8 @@ class ProtectedMediaTab
   std::map<content::FrameTreeNodeId, int64_t> latest_;
   std::set<int64_t> overridden_;
   bool reloaded_ = false;
+  bool asked_to_reload_ = false;
+  bool asked_by_page_ = false;
   base::WeakPtrFactory<ProtectedMediaTab> weak_factory_{this};
 };
 

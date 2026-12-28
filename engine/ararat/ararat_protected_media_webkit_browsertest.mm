@@ -71,6 +71,7 @@
 #include "components/proxy_config/proxy_config_dictionary.h"
 #include "components/proxy_config/proxy_config_pref_names.h"
 #include "content/public/browser/media_session.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_switches.h"
@@ -527,6 +528,11 @@ class ProtectedMediaWebKitTest : public InProcessBrowserTest {
             ? std::make_unique<net::test_server::DelayedHttpResponse>(
                   base::Seconds(3))
             : std::make_unique<net::test_server::BasicHttpResponse>();
+    if (path == "/to-player") {
+      response->set_code(net::HTTP_FOUND);
+      response->AddCustomHeader("Location", kPlayer);
+      return response;
+    }
     if (!path.ends_with(".mp4")) {
       response->set_content_type("text/html");
       response->AddCustomHeader("Set-Cookie",
@@ -1636,10 +1642,19 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, SaysWhatThePageAsksFor) {
     try { source.addSourceBuffer('ARARAT-MARKER'); } catch (e) {}
     const missing = new Audio('https://media.example/no-cors-page');
     await quiet(missing.play());
+    element.canPlayType('audio/mp3');
+    element.webkitSetMediaKeys(new WebKitMediaKeys('com.apple.fps.1_0'));
+    try {
+      element.webkitKeys.createSession('audio/mp4', new Uint8Array());
+    } catch (e) {}
     return keys.constructor.name;
   )"), "MediaKeys");
   for (std::string_view line :
-       {"key-system NotSupportedError com.widevine.alpha cenc audio/mp4 "
+       {"can-play probably audio/mp3", "webkit-set-keys set",
+        "webkit-session InvalidAccessError audio/mp4", "session made",
+        "source-object set managed-media-source", "plays managed-media-source",
+        "managed-media-source sourceopen", "element ready-0 network-2",
+        "key-system NotSupportedError com.widevine.alpha cenc audio/mp4 "
         "mp4a.40.2",
         "key-system NotSupportedError other none audio/mp4 mp4a.40.2",
         "key-system granted com.apple.fps sinf audio/mp4 mp4a.40.2 video/mp4 "
@@ -1675,6 +1690,73 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, SaysWhatThePageAsksFor) {
   EXPECT_FALSE(Recorded().contains("stopped")) << Recorded();
 }
 
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, SaysWhatABlobIs) {
+  const auto show = [&](std::string_view script) {
+    const size_t before = Recorded().size();
+    EXPECT_TRUE(content::ExecJs(
+        tab(), content::JsReplace(base::StrCat({R"({
+          const element = document.createElement('audio');
+          const add = (type, src) => {
+            const source = document.createElement('source');
+            element.append(Object.assign(source, {type, src}));
+          };
+          const playlist = $1;
+        )", script, "}"}), Playlist(6))));
+    Pass(1.5);
+    return Recorded().substr(before);
+  };
+  const std::string playlist = show(R"(
+    const type = 'application/vnd.apple.mpegurl';
+    add(type, URL.createObjectURL(new Blob([playlist], {type})));
+  )");
+  for (std::string_view line :
+       {"plays blob application/vnd.apple.mpegurl", "blob-is-playlist yes",
+        "playlist accepted=1", "element ready-0 network-2",
+        "element ready-1 network-2"}) {
+    EXPECT_TRUE(playlist.contains(base::StrCat({" ", line, "\n"}))) << line;
+  }
+  const std::string unreadable = show(R"(
+    add('', URL.createObjectURL(new Blob(['ARARAT-MARKER'],
+                                         {type: 'ARARAT-MARKER'})));
+  )");
+  for (std::string_view line : {"plays blob other", "blob-is-playlist no",
+                                "source-error", "element ready-0 network-3"}) {
+    EXPECT_TRUE(unreadable.contains(base::StrCat({" ", line, "\n"}))) << line;
+  }
+  const std::string streamed = show(R"(
+    element.src = URL.createObjectURL(new MediaSource());
+  )");
+  for (std::string_view line :
+       {"plays media-source", "media-source sourceopen"}) {
+    EXPECT_TRUE(streamed.contains(base::StrCat({" ", line, "\n"}))) << line;
+  }
+  EXPECT_FALSE(streamed.contains("blob-is-playlist"));
+  EXPECT_FALSE(Recorded().contains(kMarker)) << Recorded();
+  EXPECT_FALSE(Recorded().contains("stopped")) << Recorded();
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, SaysThatTheKeyIsWanted) {
+  Start(Playlist(6, kMedia, kKey));
+  EXPECT_TRUE(WaitForRecord(" encrypted skd\n"));
+  EXPECT_TRUE(WaitForRecord(" webkitneedkey\n"));
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, SaysWhoLoadedThePage) {
+  const auto loads = [&](std::string_view line) {
+    return WaitForRecord(base::StrCat({" ", line, "\n"}));
+  };
+  EXPECT_TRUE(loads("load reload=0 by-page=0"));
+  EXPECT_TRUE(content::ExecJs(
+      tab(), "location.href = 'https://media.example/to-player'"));
+  EXPECT_TRUE(loads("load reload=0 by-page=1"));
+  EXPECT_FALSE(Recorded().contains("reload=1")) << Recorded();
+  tab()->GetController().Reload(content::ReloadType::NORMAL, false);
+  EXPECT_TRUE(content::WaitForLoadStop(tab()));
+  EXPECT_TRUE(loads("load reload=1 by-page=0"));
+  EXPECT_TRUE(content::ExecJs(tab(), "location.reload()"));
+  EXPECT_TRUE(loads("load reload=1 by-page=1"));
+}
+
 IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, ThePageSeesTheSameFunctions) {
   constexpr char kLook[] = R"(
     const out = [];
@@ -1682,12 +1764,16 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, ThePageSeesTheSameFunctions) 
            [HTMLMediaElement.prototype, 'src'],
            [HTMLMediaElement.prototype, 'play'],
            [HTMLMediaElement.prototype, 'canPlayType'],
+           [HTMLMediaElement.prototype, 'setMediaKeys'],
+           [Document.prototype, 'createElement'],
+           [URL, 'createObjectURL'],
            [MediaSource, 'isTypeSupported'],
            [MediaSource.prototype, 'addSourceBuffer'],
            [Navigator.prototype, 'requestMediaKeySystemAccess'],
            [MediaCapabilities.prototype, 'decodingInfo'],
            [MediaKeySystemAccess.prototype, 'createMediaKeys'],
            [MediaKeys.prototype, 'setServerCertificate'],
+           [MediaKeys.prototype, 'createSession'],
            [MediaKeySession.prototype, 'generateRequest']]) {
       const property = Object.getOwnPropertyDescriptor(holder, name);
       const look = (f) => f && [String(f), f.name, f.length, 'prototype' in f,
