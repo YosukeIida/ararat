@@ -617,12 +617,14 @@ private func keptProfile(_ label: String, spaces: Int = 0, tabs: Int = 0, folder
     #expect(list.groups.map { $0.map(\.label) } == [["Space · Home"], ["Tab · Plan", "Folder · Notes"]])
     #expect(review.sending.map(\.url) == ["https://plan.test/"])
     #expect(review.staying.map(\.name) == ["Notes", "Home"])
-    let window = OffscreenKeyWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600),
-                                    styleMask: .borderless, backing: .buffered, defer: false)
-    var sent = false
-    review.confirm(review.sending.map(\.key), in: window) { sent = true }
-    let sheet = try #require(window.attachedSheet)
-    window.endSheet(sheet, returnCode: .alertSecondButtonReturn)
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-    #expect(!sent)
+    var sends = 0
+    for response in [NSApplication.ModalResponse.alertSecondButtonReturn, .alertFirstButtonReturn] {
+        review.confirm(review.sending.map(\.key), presentSheet: { alert, complete in
+            #expect(alert.buttons.map(\.title) == ["Include Again", "Cancel"])
+            complete(response)
+        }) { sends += 1 }
+        #expect(sends == (response == .alertFirstButtonReturn ? 1 : 0))
+    }
+    let message = "Items changed. Review them again before sharing."
+    #expect(LocalSyncReview.failure(CoreError.Store(message: message)).informativeText == message)
 }

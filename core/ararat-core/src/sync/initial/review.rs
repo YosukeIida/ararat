@@ -88,9 +88,8 @@ pub(in crate::sync) struct Catalog {
 }
 
 impl Catalog {
-    pub(in crate::sync) fn new(records: &[(Key, Vec<u8>)]) -> Result<Self> {
-        let projection = records.iter().cloned().collect();
-        let owner = owners(&spaces(&projection)?, &items(&projection)?);
+    pub(in crate::sync) fn new(records: &Projection) -> Result<Self> {
+        let owner = owners(&spaces(records)?, &items(records)?);
         let mut rows = BTreeMap::new();
         for (key, raw) in records {
             if key.schema == 1 && records::known(&key.kind) {
@@ -364,8 +363,8 @@ impl Catalog {
 
 impl Preview {
     pub fn review(&self) -> Result<Value> {
-        let local = Catalog::new(&self.source)?;
-        let shared = Catalog::new(&self.remote)?;
+        let local = Catalog::new(&self.source.iter().cloned().collect())?;
+        let shared = Catalog::new(&self.remote.iter().cloned().collect())?;
         let mut summary = Vec::new();
         if self.rejoin.remove_or_archive > 0 {
             summary.push(format!("Remove or archive on this Mac · {}", self.rejoin.remove_or_archive));
@@ -741,19 +740,29 @@ impl Preview {
                 }
             })
             .collect();
+        let sidebar = self.saved_local.iter().filter(|key| matches!(key.kind.as_str(), "space" | "item"));
         Ok(
-            json!({"local_rows":local.local_rows(&self.saved_local, &self.original_exclusions, &self.too_large), "saved_local":saved_local,"kept_profiles":self.kept_profiles,"choices":self.choices,"mapping_options":{"local":local.options(),"shared":shared.options()},"profiles":self.mapping.profiles,"missing":missing,"questions":questions,"summary":summary,"oversized":oversized,"blockers":blockers}),
+            json!({"local_rows":local.local_rows(sidebar, &self.original_exclusions, &self.too_large), "saved_local":saved_local,"kept_profiles":self.kept_profiles,"choices":self.choices,"mapping_options":{"local":local.options(),"shared":shared.options()},"profiles":self.mapping.profiles,"missing":missing,"questions":questions,"summary":summary,"oversized":oversized,"blockers":blockers}),
         )
     }
 }
 
 impl Catalog {
-    pub(in crate::sync) fn local_rows(&self, saved: &BTreeSet<Key>, kept: &BTreeSet<Key>, large: &BTreeSet<Key>) -> Vec<Value> {
+    pub(in crate::sync) fn deleted_profile(&self, key: &Key) -> bool {
+        matches!(key.kind.as_str(), "space" | "routing_rule")
+            && self.get(&key.kind, &key.id)["profile"].as_str()
+                .is_some_and(|id| self.rows.contains_key(&Key::v1("profile_deletion", id)))
+    }
+
+    pub(in crate::sync) fn local_rows<'a>(&self, saved: impl IntoIterator<Item = &'a Key>, kept: &BTreeSet<Key>, large: &BTreeSet<Key>) -> Vec<Value> {
         let mut rows = Vec::new();
         for key in saved {
             let Some(row) = self.rows.get(key) else { continue };
             let kind = match key.kind.as_str() {
                 "space" => "Space",
+                "routing_rule" => "Link rule",
+                "routing_default" => "Default link destination",
+                "settings" => "Settings",
                 "item" => match row["kind"]["type"].as_str() {
                     Some("split") => continue,
                     Some("folder") => "Folder",
@@ -761,9 +770,19 @@ impl Catalog {
                 },
                 _ => continue,
             };
-            let space = if kind == "Space" { Some(&key.id) } else { self.owner.get(&key.id) };
-            let name = row["title"].as_str().or(row["kind"]["saved_title"].as_str()).unwrap_or(kind);
+            let space = match key.kind.as_str() {
+                "space" => Some(&key.id),
+                "item" => self.owner.get(&key.id),
+                _ => None,
+            };
+            let name = match key.kind.as_str() {
+                "routing_rule" => format!("{} → {}", self.label(key), self.value("destination", &row["destination"])),
+                "routing_default" => self.value("destination", row),
+                "settings" => "All synced settings".into(),
+                _ => row["title"].as_str().or(row["kind"]["saved_title"].as_str()).unwrap_or(kind).to_owned(),
+            };
             rows.push(json!({
+                "reason": self.deleted_profile(key).then_some("Its profile was deleted. This item will stay on this Mac."),
                 "key": key, "kind": kind, "name": name, "url": row["kind"]["url"],
                 "space": space, "group": space.map(|id| &self.get("space", id)["title"]),
                 "kept": kept.contains(key), "oversized": large.contains(key).then(|| self.oversized(key)),

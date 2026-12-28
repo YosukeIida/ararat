@@ -9,9 +9,10 @@ struct LocalSyncRow: Decodable, Sendable {
     let space: String?
     let group: String?
     let kept: Bool
+    let reason: String?
     let oversized: OversizedRecord?
 
-    var label: String { "\(kind) · \(name)" }
+    var label: String { "\(kind) · \(name.prefix(512))" }
 
     static func load(_ sync: WorkspaceSync) throws -> [Self] {
         try JSONDecoder().decode([Self].self, from: Data(sync.localSyncRows().utf8))
@@ -25,7 +26,9 @@ struct LocalSyncReview: Decodable, Sendable {
     var sending: [LocalSyncRow] { rows.filter { !$0.kept } }
     var staying: [LocalSyncRow] { rows.filter(\.kept) }
 
-    @MainActor func confirm(_ keys: [SyncRecordKey], in window: NSWindow, send: @escaping @MainActor () -> Void) {
+    @MainActor func confirm(_ keys: [SyncRecordKey],
+                            presentSheet: (NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void,
+                            send: @escaping @MainActor () -> Void) {
         let alert = NSAlert()
         alert.messageText = "Include in Sync Again?"
         let content = NSHostingView(rootView: ScrollView {
@@ -43,10 +46,17 @@ struct LocalSyncReview: Decodable, Sendable {
         alert.accessoryView = content
         alert.addButton(withTitle: "Include Again").isEnabled = !sending.isEmpty
         alert.addButton(withTitle: "Cancel")
-        alert.beginSheetModal(for: window) { response in
+        presentSheet(alert) { response in
             guard response == .alertFirstButtonReturn else { return }
             send()
         }
+    }
+
+    @MainActor static func failure(_ error: Error) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "Couldn’t Include Items in Sync"
+        alert.informativeText = (error as? CoreError)?.storeMessage ?? error.localizedDescription
+        return alert
     }
 
     @MainActor static func present(_ keys: [SyncRecordKey], sync: WorkspaceSync, in window: NSWindow,
@@ -58,14 +68,16 @@ struct LocalSyncReview: Decodable, Sendable {
         }) { result in
             do {
                 let (selected, review) = try result.get()
-                review.confirm(keys, in: window) {
+                review.confirm(keys, presentSheet: { alert, completion in
+                    alert.beginSheetModal(for: window, completionHandler: completion)
+                }) {
                     sync.perform({ try $0.includeLocal(selected, approval: review.approval) }) { result in
-                        if case .failure(let error) = result { NSAlert(error: error).beginSheetModal(for: window, completionHandler: nil) }
+                        if case .failure(let error) = result { failure(error).beginSheetModal(for: window, completionHandler: nil) }
                         refresh()
                     }
                 }
             } catch {
-                NSAlert(error: error).beginSheetModal(for: window, completionHandler: nil)
+                failure(error).beginSheetModal(for: window, completionHandler: nil)
             }
         }
     }
@@ -83,29 +95,35 @@ struct LocalSyncList: View {
     }
 
     var body: some View {
-        ForEach(groups, id: \.first?.space) { group in
-            HStack {
-                Text(verbatim: group.first?.group ?? "Other Items").fontWeight(.medium)
-                if let include, group.first?.space != nil {
-                    Button("Include All in This Space Again…") { include(group.map(\.key)) }
-                }
-            }
-            ForEach(group, id: \.key) { row in
-                VStack(alignment: .leading) {
-                    HStack {
-                        Text(verbatim: row.label)
-                        if let include {
-                            Button("Include Again…") { include([row.key]) }
-                                .accessibilityLabel(Text("Include \(row.label) Again"))
-                        }
+        LazyVStack(alignment: .leading) {
+            ForEach(groups, id: \.first?.space) { group in
+                let title = String((group.first?.group ?? "Other Items").prefix(512))
+                HStack {
+                    Text(verbatim: title).fontWeight(.medium).lineLimit(1)
+                    if let include, group.first?.space != nil {
+                        Button("Include All in This Space Again…") { include(group.map(\.key)) }
+                            .accessibilityLabel(Text("Include All in \(title) Again"))
                     }
-                    if let url = row.url { Text(verbatim: url).foregroundStyle(.secondary) }
-                    if let record = row.oversized {
-                        OversizedNotice(record: record, keep: nil)
-                    } else if selected.contains(row.key) && row.kept {
-                        Text("Its parent is still on this Mac only.").foregroundStyle(.secondary)
-                    } else if !selected.isEmpty {
-                        Text("Not selected").foregroundStyle(.secondary)
+                }
+                ForEach(group, id: \.key) { row in
+                    VStack(alignment: .leading) {
+                        HStack {
+                            Text(verbatim: row.label).lineLimit(1)
+                            if let include {
+                                Button("Include Again…") { include([row.key]) }
+                                    .accessibilityLabel(Text("Include \(row.label) Again"))
+                            }
+                        }
+                        if let url = row.url { Text(verbatim: String(url.prefix(512))).lineLimit(1).foregroundStyle(.secondary) }
+                        if let record = row.oversized {
+                            OversizedNotice(record: record, keep: nil)
+                        } else if let reason = row.reason, row.kept {
+                            Text(verbatim: reason).foregroundStyle(.secondary)
+                        } else if selected.contains(row.key) && row.kept {
+                            Text("A Space, folder, or profile it needs is still on this Mac only.").foregroundStyle(.secondary)
+                        } else if !selected.isEmpty {
+                            Text("Not selected").foregroundStyle(.secondary)
+                        }
                     }
                 }
             }

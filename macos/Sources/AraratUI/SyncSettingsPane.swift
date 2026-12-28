@@ -276,7 +276,7 @@ final class SyncSettingsModel: ObservableObject {
     func refreshLocalRows() {
         sync.perform({ try LocalSyncRow.load($0) }) { [weak self] result in
             do { self?.localRows = try result.get() }
-            catch { self?.error = error.localizedDescription }
+            catch { self?.error = (error as? CoreError)?.storeMessage ?? error.localizedDescription }
         }
     }
 
