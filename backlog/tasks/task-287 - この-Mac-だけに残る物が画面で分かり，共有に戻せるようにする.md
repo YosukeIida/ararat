@@ -4,7 +4,7 @@ title: この Mac だけに残る物が画面で分かり，共有に戻せる�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T14:30:38Z'
-updated_date: '2026-12-28T01:01:33Z'
+updated_date: '2026-12-28T01:24:14Z'
 labels: []
 dependencies:
   - TASK-289
@@ -42,4 +42,6 @@ TASK-048 のレビューで見つかった．この Mac だけのフォルダに
 2026-12-28: 実装が届いた（3cb1df2a2．core 1,378，ffi 217 合格）．Claude（local-only-list-review，medium）がレビュー中．Swift は親が流す
 
 2026-12-28: レビューで止める 1 件（ほかの Mac での削除を受け取る前に共有に戻すと，両方の Mac から黙って消える）．選んでいない物が送られる道は無し．Swift は全件の中身が合格したが，足した試験が窓を残して失敗扱い．local-only-list-2（Codex medium）が直している
+
+2026-12-28: 止める 1 件と 5 件，プロファイルが消えた Space，設定とルールの除外を直した（7e3632b21．core 1,387，ffi 217 合格）．直した所の確認中（local-only-check，medium）．Swift は親が流す
 <!-- SECTION:NOTES:END -->
