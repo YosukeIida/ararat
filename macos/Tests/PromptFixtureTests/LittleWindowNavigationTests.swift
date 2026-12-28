@@ -581,6 +581,8 @@ func littleWindowCopyToastShowsAndAnnouncesLinkCopiedOnce() throws {
     #expect(controller.checkToastMessage == "Link copied")
     #expect(controller.checkToastFrame.height == 40)
     let windowToastIcon = controller.checkToastIcon
+    let label = try #require(windowToastIcon?.superview?.subviews.compactMap { $0 as? NSTextField }.first)
+    #expect(!label.isSelectable)
     #expect(windowToastIcon.map { $0.alignmentRect(forFrame: $0.frame).size } == NSSize(width: 14, height: 14))
     #expect(windowToastIcon?.isAccessibilityHidden() == true)
     #expect(announcements == ["Link copied"])
