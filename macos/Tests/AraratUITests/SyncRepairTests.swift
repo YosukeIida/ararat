@@ -342,7 +342,7 @@ private func forgedRepliesOfferNoRepair(_ message: String) async throws {
     mac.store.pollError = .Store(message: message)
     await mac.tick()
     #expect(mac.store.checks == 1 && mac.model.status.damage == nil && mac.shown("sync-repair") == nil)
-    #expect((mac.model.status.restoredWriter != nil) == (message == "Restored sync writer"))
+    #expect((mac.model.status.restoredWriter != nil) == (SyncIssue(message) == .restored))
     #expect(await mac.perform { try $0.repairSync(.position) } != nil)
     #expect(mac.log.events.isEmpty)
 }
@@ -447,6 +447,29 @@ private extension RepairMac {
         let proof = "829820" + String(repeating: "00", count: 32) + "80"
         try edit("INSERT INTO sync_retirement VALUES(1, X'\(id)', X'\(proof)')")
     }
+}
+
+@Test(arguments: ["both", "group", "different"]) @MainActor
+private func recoveryAfterKeysReturn(_ returned: String) async throws {
+    let mac = try RepairMac()
+    defer { mac.model.detach() }
+    try mac.recordMovedPairing()
+    try mac.slot.remove(.group)
+    try mac.slot.recoverySave(expected: nil, next: Data([9]))
+    if returned == "group" { try mac.platform.removePins() }
+    let data = returned == "different" ? Data([0]) : group
+    try mac.slot.save(data)
+    try mac.reopen()
+    await mac.tick()
+    #expect(try mac.slot.read() == data)
+    #expect(try mac.slot.recoveryRead() == Data([9]))
+    if returned == "different" {
+        #expect(throws: (any Error).self) { try mac.slot.recoverySave(expected: Data([9]), next: Data([10])) }
+    } else {
+        try mac.slot.recoverySave(expected: Data([9]), next: Data([10]))
+        #expect(try mac.slot.recoveryRead() == Data([10]))
+    }
+    #expect(mac.store.snapshot(windowId: "w").spaces.map(\.id) == mac.tabs)
 }
 
 @Test @MainActor

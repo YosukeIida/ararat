@@ -138,7 +138,7 @@ impl Mapping {
                 body.membership.previous_parent = self.option(body.membership.previous_parent);
                 body.source_today = self.option(body.source_today);
                 if let ItemBodyKind::Split { width_factors, .. } = &mut body.kind {
-                    width_factors.retain(|(pane, _)| !excluded.contains(&Key::v1("item", pane)));
+                    exclude_widths(width_factors, excluded);
                     for (pane, _) in width_factors {
                         *pane = self.id(pane);
                     }
@@ -1817,6 +1817,27 @@ fn resolve_shortcuts(
     Ok(())
 }
 
+fn split_ratios(kind: &Value) -> Result<Vec<(String, f64)>> {
+    let mut widths: Vec<(String, f64)> = serde_json::from_value(kind["width_factors"].clone())?;
+    widths.sort_by(|a, b| a.0.cmp(&b.0));
+    normalize_widths(&mut widths);
+    Ok(widths)
+}
+
+pub(super) fn normalize_widths(widths: &mut [(String, f64)]) {
+    let max = widths.iter().map(|(_, w)| *w).fold(0.0, f64::max);
+    let total: f64 = widths.iter().map(|(_, w)| w / max).sum();
+    for (_, width) in widths { *width = ((*width / max) / total).max(f64::MIN_POSITIVE); }
+}
+
+fn exclude_widths(widths: &mut Vec<(String, f64)>, excluded: &BTreeSet<Key>) -> bool {
+    let count = widths.len();
+    widths.retain(|(pane, _)| !excluded.contains(&Key::v1("item", pane)));
+    if widths.len() == count { return false; }
+    normalize_widths(widths);
+    true
+}
+
 fn merge_value(
     key: &Key,
     field: &str,
@@ -1835,6 +1856,15 @@ fn merge_value(
     }
     if local == remote {
         return Ok(remote);
+    }
+    if field == "kind" && local["type"] == "split" && remote["type"] == "split"
+        && local["orientation"] == remote["orientation"]
+    {
+        let a = split_ratios(&local)?;
+        let b = split_ratios(&remote)?;
+        if a.len() == b.len() && a.iter().zip(&b).all(|((i, x), (j, y))| i == j && (x - y).abs() < 1e-9) {
+            return Ok(remote);
+        }
     }
     if key.kind == "profile_name"
         && field.is_empty()
@@ -1945,12 +1975,10 @@ pub(super) fn exclude_local_edits(records: &mut Projection, excluded: &mut BTree
     let items = items(records)?;
     dependents(records, &items, excluded, None)?;
     for (id, mut item) in items {
-        if let ItemBodyKind::Split { width_factors, .. } = &mut item.kind {
-            let count = width_factors.len();
-            width_factors.retain(|(pane, _)| !excluded.contains(&Key::v1("item", pane)));
-            if width_factors.len() != count {
-                records.insert(Key::v1("item", &id), serde_json::to_vec(&item)?);
-            }
+        if let ItemBodyKind::Split { width_factors, .. } = &mut item.kind
+            && exclude_widths(width_factors, excluded)
+        {
+            records.insert(Key::v1("item", &id), serde_json::to_vec(&item)?);
         }
     }
     Ok(())
@@ -2212,6 +2240,7 @@ pub(super) fn replica_batches(
         counter: u32::MAX,
         device: [255; 32],
     };
+    let mut item_fields = None;
     for (folder, group) in operation_groups(additions, previous, rebinds, shared)? {
         let mut cost = 0;
         let mut fields = Vec::new();
@@ -2225,7 +2254,7 @@ pub(super) fn replica_batches(
             }
         }
         if folder.is_some() {
-            cost = super::replica::initial_folder_size(state, clock, fields);
+            cost = super::replica::initial_folder_size(state, clock, fields, &mut item_fields);
         }
         if cost > super::crypto::item::ITEM_LIMIT {
             if let Some(key) = folder {

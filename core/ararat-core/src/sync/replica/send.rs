@@ -7,7 +7,17 @@ fn item_size(kind: &str, key: &str, payload: Value) -> (Value, Option<usize>) {
     (plain, (padded < crypto::item::ITEM_LIMIT).then_some(padded))
 }
 
-pub(in crate::sync) fn initial_folder_size(state: &State, clock: Clock, ops: Vec<Operation>) -> usize {
+type ItemFields<'a> = std::collections::HashMap<&'a str, Vec<(&'a Key, &'a [merge::Entry])>>;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static FOLDER_ENTRY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static FULL_SCAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(in crate::sync) fn initial_folder_size<'a>(
+    state: &'a State, clock: Clock, ops: Vec<Operation>, item_fields: &mut Option<ItemFields<'a>>,
+) -> usize {
     let dot = merge::Dot { epoch: u64::MAX, device: clock.device, incarnation: [0; 16], seq: u64::MAX };
     let mut dependencies = state.positions.clone();
     dependencies.values_mut().for_each(|seq| *seq = u64::MAX);
@@ -18,8 +28,27 @@ pub(in crate::sync) fn initial_folder_size(state: &State, clock: Clock, ops: Vec
             dot, clock, operation, generation: None, dependencies: dependencies.clone(),
         })]);
     }
-    for (key, entries) in &state.entries {
-        if family(key) == "item" && let Some(row) = rows.get_mut(&key.id) {
+    let index = item_fields.get_or_insert_with(|| {
+        let mut index = ItemFields::new();
+        for (key, entries) in &state.entries {
+            #[cfg(test)]
+            FOLDER_ENTRY_VISITS.set(FOLDER_ENTRY_VISITS.get() + 1);
+            if family(key) == "item" {
+                index.entry(&key.id).or_default().push((key, entries));
+            }
+        }
+        index
+    });
+    for (id, row) in &mut rows {
+        let fields = index.get(id.as_str()).into_iter().flatten().copied();
+        #[cfg(test)]
+        let fields = if FULL_SCAN.get() {
+            state.entries.iter().filter(|(key, _)| family(key) == "item" && key.id == *id)
+                .map(|(key, entries)| (key, entries.as_slice())).collect::<Vec<_>>()
+        } else {
+            fields.collect()
+        };
+        for (key, entries) in fields {
             row.entry(key.clone()).or_insert_with(|| entries.iter().map(entry_value).collect());
         }
     }
@@ -1179,7 +1208,7 @@ impl Replica<'_> {
             if let Some(outcome) = ack.take() {
                 let report = self.acknowledge(&s);
                 if let Err(AckError::Failed(error)) = &report
-                    && (error.0 == "Restored sync writer" || matches!(error.1, crate::storage::StoreFailure::Http(429, _)))
+                    && matches!(error.1, crate::storage::StoreFailure::RestoredWriter | crate::storage::StoreFailure::Http(429, _))
                 {
                     return Err(error.clone());
                 }

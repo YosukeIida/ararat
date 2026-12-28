@@ -519,6 +519,18 @@ If the owner selected Macs to remove, show their names before merge approval. Ex
 
 For **Remove device**, **Change recovery phrase** and `recover-rotate`, use `roots = recovery_admissions ∪ named`. Include every recovery-signed admission, including retired devices. The named set contains the removal target for Remove and is empty for Change recovery phrase. For `recover-rotate`, named is the set of all named lost members and the initiator is the recovering Mac. Reject self-removal. Traverse the verified roster from these roots through every pairing and self-replacement, recursively through retired intermediates. At the frozen revision list `candidates = (reached ∩ active) ∖ initiator`. The initiating device always survives, including when traversal passes through it. Label each by admission revision and the date this Mac first verified that revision. Mark recovery-signed admissions “Joined with recovery phrase.” Show the admission date when this Mac witnessed admission, or label the date “First verified” when it learned of it later. Tell the owner that a marked device may be their own Mac. For each named target apply this rule. Remove the named member if active. Exclude all other listed devices unless the owner explicitly keeps them. Recompute at a changed tip and show newly listed devices before commit. Show progress and confirm any recovery exclusions. After verifying commit, display the new phrase. The relay rejects the old phrase at commit. Destroy it (§1). List survivor acknowledgments separately and explain the old-branch risk (§1). Verify signed exclusion or retirement before reporting revocation. On bare authorization failure stop uploads and retain local data. Distinguish queued work, storage acknowledgment and verified progress. Show clock, quota and replacement status.
 
+### Notices after a deletion on another Mac
+
+| State when this Mac installs the deletion | Result under §§4, 6 and 7 | What Settings shows |
+|---|---|---|
+| A restore observed every deletion | The restored tab keeps its ID | No loss notice |
+| A window selected the deleted tab or focused its pane outside Archive | Recreate the page in Today under a new ID | Original name and URL only if no Space can take the page or the name exceeds the send limit |
+| An unselected live tab loses an unsent rename, URL change, restore or move to a surviving Space | The deletion wins | Local name and URL with **Open in New Tab** for eligible addresses |
+| The only change was undone or the tab was unchanged | The deletion wins | No edit notice |
+| A Space stays local because its profile was deleted before another Mac received it | The stranded tabs appear in Archive | Space name and number of tabs newly moved to Archive, only when positive |
+
+Keep these notices across restarts. Receiving the same deletion again leaves dismissed notices closed.
+
 ## 10. Rejected alternatives
 
 - Workers + R2 or D1 as a second store. Cross-store head commits and rekey pointer changes need orphan cleanup or another coordinator, and the pilot ciphertext fits the SQLite DO.

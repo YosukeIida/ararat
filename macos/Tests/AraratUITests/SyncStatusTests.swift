@@ -68,7 +68,7 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     var stallCancellation = false
     var cancellationCalls = 0
     var cancelStep: SyncReplicaRecoveryStep = .cancelled
-    override func cancelReplicaRecovery(platform: SyncPlatform) throws -> SyncReplicaRecoveryStep {
+    override func cancelReplicaRecovery(previous: Data?, platform: SyncPlatform) throws -> SyncReplicaRecoveryStep {
         cancellationCalls += 1
         if stallCancellation {
             guard !Thread.isMainThread else { throw CoreError.Store(message: "Main thread blocked") }
@@ -155,6 +155,8 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
         return retired
     }
     var rejoined = false
+    var moved = false
+    override func movedPairing() throws -> Bool { try moved || super.movedPairing() }
     override func replicaInstalled(bytes: Data) throws -> Bool { try rejoined || super.replicaInstalled(bytes: bytes) }
     var rotationReads = 0
     override func replicaRotationStatus(bytes: Data) throws -> SyncReplicaRotation {
@@ -811,7 +813,9 @@ func pairingMessagesOnlyAffectPairing() {
                    "Unexpected CBOR tuple length", "Sponsor pin mismatch", "Collection floor below pairing anchor"] {
         #expect(SyncSettingsPane.statusMessage(reason, pairing: true) ==
             "This Mac couldn’t finish pairing. Click Cancel Pairing, then create a new invitation on your other Mac.")
-        #expect(SyncSettingsPane.statusMessage(reason) == reason)
+        let ordinary = SyncSettingsPane.statusMessage(reason)
+        #expect(!ordinary.contains("Cancel Pairing"))
+        #expect(reason == "Unexpected CBOR tuple length" || ordinary.contains("contact support"))
     }
     #expect(SyncSettingsPane.statusMessage("Relay request failed", pairing: true) ==
             SyncSettingsPane.statusMessage("Relay request failed"))
@@ -1221,7 +1225,7 @@ func sponsorRecoversAfterPairingFailure() async throws {
         _ = try sync.invite(using: sponsor)
         sync.tick(force: true)
         try await waitUntil { !model.status.membershipAvailable }
-        let reason = try #require(failure.storeMessage)
+        let reason = try #require(failure.storeReason)
         let expected: String
         switch reason {
         case _ where temporary: expected = interrupted
@@ -1235,8 +1239,8 @@ func sponsorRecoversAfterPairingFailure() async throws {
             expected = "Pairing failed. Wait for sync to finish, then create a new invitation."
         case "Pairing authentication failed", "Invalid invitation or eight-digit code":
             expected = "Pairing failed. Update Ararat on both Macs, create a new invitation, and enter its code on the other Mac."
-        case "Relay returned HTTP 401", "Relay returned HTTP 403", "Relay returned HTTP 426",
-             "Signed roster no longer admits this device", "Local sync clock is ahead of relay time":
+        case _ where SyncIssue(reason) == .removed, "Relay returned HTTP 401", "Relay returned HTTP 403",
+             "Relay returned HTTP 426", "Local sync clock is ahead of relay time":
             expected = "Pairing failed. " + SyncSettingsPane.statusMessage(reason)
             var duplicate = model.status
             duplicate.error = reason
@@ -1336,11 +1340,11 @@ func pendingResetIsNotRetriedWhileResumingPairing() async throws {
     #expect(store.polls.count == 1)
 }
 
-@Test @MainActor
-func rejectedHeadRetriesAtNextReceive() async throws {
+@Test(arguments: ["Conflicting membership manifest", "Invalid roster transition"]) @MainActor
+func rejectedHeadRetriesAtNextReceive(reason: String) async throws {
     let (path, platform, store, slot) = try statusParts()
     store.recordPolls = true
-    store.pollError = .Sync(message: "Conflicting membership manifest", kind: .other)
+    store.pollError = .Sync(message: reason, kind: .other)
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     model.attach()
@@ -1348,6 +1352,7 @@ func rejectedHeadRetriesAtNextReceive() async throws {
     let start = ContinuousClock.now
     sync.tick(now: start)
     try await waitUntil { model.status.error != nil }
+    #expect(syncErrorText(model.status) == "Ararat couldn’t verify the list of devices. Ararat will retry automatically.")
     store.pollError = nil
     sync.tick(edited: true, now: start + .seconds(15))
     #expect(store.polls == [true])
@@ -1588,7 +1593,7 @@ func failedPollRequiresExplicitRetryOrReview() async throws {
         for second in stride(from: 15, through: 900, by: 15) { sync.tick(edited: second % 60 == 0, now: start + .seconds(second)) }
         #expect(store.polls.count == 1)
         #expect(model.status.canRetry == canRetry)
-        if model.status.error == "Writer sequence rejected" {
+        if model.status.issue == .rejected {
             #expect(syncErrorText(model.status) == "Ararat couldn’t send this Mac’s edits. They’re still on this Mac. Click Retry to check again.")
         }
         sync.retry()
@@ -2739,7 +2744,7 @@ func secondRestoreReviewText(reason: String) async throws {
         }
         try await waitUntil { model.status.canRejoin && model.status.error != nil }
         #expect(model.status.error == (restart ? "Writer replaced" : reason))
-        #expect(syncErrorText(model.status) == (model.status.error == "Writer replaced"
+        #expect(syncErrorText(model.status) == (model.status.issue == .replaced
             ? "This Mac was replaced by a restored copy. Its workspace and unsent edits stay on this Mac. To sync again, pair it from another Mac."
             : "This Mac was removed from the sync group. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group."))
     }
@@ -4076,6 +4081,28 @@ func recoveryCommitWinsWhileCancelling(step: SyncReplicaRecoveryStep) async thro
     }
 }
 
+@Test @MainActor
+func recoveryKeepsPreviousDeviceAfterKeysReturn() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let group = try #require(try slot.read(.group))
+    let saved = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: group)
+    let id = try syncCredentialDevice(bytes: saved.credentials)
+    platform.recoverySlot = slot
+    try slot.remove(.group)
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    try slot.save(group, as: .group)
+    store.moved = true
+    store.recoverySteps = [.success(.pending), .success(.installed)]
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    try sync.resumeRecovery()
+    try sync.resumeRecovery()
+    try await waitUntil { model.status.recovery == .installed }
+    #expect(model.status.previousDevice == id)
+}
+
 @Test(arguments: ["wrong", "cancel", "joined", "removed", "new", "late", "abort"]) @MainActor
 func newPhraseFromRecoveryCard(outcome: String) async throws {
     let (path, platform, store, slot) = try statusParts()
@@ -4270,7 +4297,7 @@ func rosterChangeOnlyAppearsOnceDuringRemoval(reason: String) async throws {
     model.announceOperation = { spoken.append($0) }
     model.attach()
     defer { model.detach() }
-    let fallback = reason.hasPrefix("Rotation review") ? WorkspaceSyncStatus.devicesChanged : reason
+    let fallback = WorkspaceSyncStatus.devicesChanged
     model.run { _ in throw CoreError.Store(message: reason) }
     try await waitUntil { !model.busy }
     #expect(model.error == reason && spoken == [fallback])
@@ -5051,7 +5078,7 @@ func connectionHeadingAfterRelaunch(_ state: String) async throws {
         #expect(model.status.canRetry == (state == "fork"))
         #expect(!model.status.retriesAutomatically)
         if state == "removed" || state == "replaced" {
-            #expect(model.status.error == store.pollError?.storeMessage)
+            #expect(model.status.error == store.pollError?.storeReason)
             #expect(store.polls.count == 1)
         }
     }

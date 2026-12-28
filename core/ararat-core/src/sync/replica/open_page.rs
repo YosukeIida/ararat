@@ -26,7 +26,7 @@ fn selected(local: &Workspace) -> BTreeMap<String, Vec<String>> {
 }
 
 impl Image {
-    fn deleted_elsewhere(&self, key: &Key) -> bool {
+    pub(super) fn deleted_elsewhere(&self, key: &Key) -> bool {
         self.state.winning().get(key).is_some_and(|e|
             e.operation.verb == Verb::Delete && e.dot.device != self.pin.stored.local)
     }

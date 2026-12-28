@@ -1,5 +1,5 @@
 use super::*;
-use crate::sync::initial::Preview;
+use crate::sync::initial::{Preview, normalize_widths};
 
 #[derive(Serialize, Deserialize)]
 struct Publish {
@@ -234,21 +234,27 @@ pub(in crate::sync) fn apply_mapping(
             }
             ops.extend(records::deletion(local, key));
         }
-        let private_widths = match local.items.get(&key.id).map(|item| &item.kind) {
-            Some(ItemKind::Split { width_factors, .. }) if key.kind == "item" => width_factors.iter()
-                .filter(|(id, _)| preview.original_exclusions.contains(&Key::v1("item", id)))
-                .map(|(id, width)| (mapping.id(id), *width)).collect::<Vec<_>>(),
-            _ => Vec::new(),
+        let private = |id: &str| preview.original_exclusions.contains(&Key::v1("item", id));
+        let mixed = match local.items.get(&key.id).map(|item| &item.kind) {
+            Some(ItemKind::Split { width_factors, .. }) if key.kind == "item"
+                && width_factors.iter().any(|(id, _)| private(id)) => Some(width_factors),
+            _ => None,
         };
-        if (pending.contains(&placed) || !removed && !private_widths.is_empty()
+        if (pending.contains(&placed) || !removed && mixed.is_some()
             || !preview.choices.kept.is_empty() && reviewed.contains_key(&placed))
             && (key != &placed || body != owned || preview.local_only.contains(&placed))
             && let Some(mut body) = records::parse(&placed, owned)?
         {
-            if reviewed.contains_key(&placed) && let records::Body::Item(item) = &mut body
+            if let Some(original) = mixed && reviewed.contains_key(&placed)
+                && let records::Body::Item(item) = &mut body
                 && let records::ItemBodyKind::Split { width_factors, .. } = &mut item.kind
             {
-                width_factors.extend(private_widths);
+                let mut local = original.clone();
+                normalize_widths(&mut local);
+                let shared: f64 = local.iter().filter(|(id, _)| !private(id)).map(|(_, w)| w).sum();
+                normalize_widths(width_factors);
+                for (_, w) in &mut *width_factors { *w = (*w * shared).max(f64::MIN_POSITIVE); }
+                width_factors.extend(local.into_iter().filter(|(id, _)| private(id)).map(|(id, w)| (mapping.id(&id), w)));
             }
             ops.extend(records::materialize(local, &bindings, &placed, body, now)?);
         }

@@ -1,0 +1,72 @@
+diff --git a/chrome/browser/download/download_target_determiner_unittest.cc b/chrome/browser/download/download_target_determiner_unittest.cc
+--- a/chrome/browser/download/download_target_determiner_unittest.cc
++++ b/chrome/browser/download/download_target_determiner_unittest.cc
+@@ -154,3 +154,4 @@
+   SAVE_AS,
+   AUTOMATIC,
++  CLICK,
+   FORCED,  // Requires that forced_file_path be non-empty.
+@@ -496,3 +497,3 @@
+   ON_CALL(*item, HasUserGesture())
+-      .WillByDefault(Return(true));
++      .WillByDefault(Return(test_case.test_type != AUTOMATIC));
+   ON_CALL(*item, IsDangerous())
+@@ -1579,7 +1580,4 @@
+ }
+
+-// Downloads that have a danger level of ALLOW_ON_USER_GESTURE should be marked
+-// as safe depending on whether there was a user gesture associated with the
+-// download and whether the referrer was visited prior to today.
+-TEST_F(DownloadTargetDeterminerTest, VisitedReferrer) {
++TEST_F(DownloadTargetDeterminerTest, UserGestureOnFirstVisit) {
+   const DownloadTestCase kVisitedReferrerCases[] = {
+@@ -1587,6 +1585,5 @@
+       // happened prior to today.
+-      {// 0: Safe download due to visiting referrer before.
+-       AUTOMATIC, download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS,
++      {CLICK, download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS,
+        DownloadFileType::NOT_DANGEROUS,
+-       "http://visited.example.com/foo.kindabad", "", FILE_PATH_LITERAL(""),
++       "http://not-visited.example.com/foo.kindabad", "", FILE_PATH_LITERAL(""),
+
+@@ -1597,6 +1594,5 @@
+
+-      {// 1: Dangerous due to not having visited referrer before.
+-       AUTOMATIC, download::DOWNLOAD_DANGER_TYPE_DANGEROUS_FILE,
++      {AUTOMATIC, download::DOWNLOAD_DANGER_TYPE_DANGEROUS_FILE,
+        DownloadFileType::ALLOW_ON_USER_GESTURE,
+-       "http://not-visited.example.com/foo.kindabad", "", FILE_PATH_LITERAL(""),
++       "http://visited.example.com/foo.kindabad", "", FILE_PATH_LITERAL(""),
+
+@@ -1678,3 +1674,3 @@
+   const DownloadTestCase kDangerousFile = {
+-      AUTOMATIC,
++      CLICK,
+       download::DOWNLOAD_DANGER_TYPE_DANGEROUS_FILE,
+@@ -1944,3 +1940,3 @@
+        //    preference is set.
+-       AUTOMATIC, download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS,
++       CLICK, download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS,
+        DownloadFileType::NOT_DANGEROUS, "http://example.com/foo.kindabad",
+@@ -1964,3 +1960,3 @@
+       {// 0: Automatic Browser Extension download
+-       AUTOMATIC, download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS,
++       CLICK, download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS,
+        DownloadFileType::NOT_DANGEROUS, "http://example.com/foo.kindabad",
+diff --git a/chrome/browser/download/download_target_determiner.cc b/chrome/browser/download/download_target_determiner.cc
+--- a/chrome/browser/download/download_target_determiner.cc
++++ b/chrome/browser/download/download_target_determiner.cc
+@@ -1412,6 +1412,2 @@
+   //
+-  // * The navigation that initiated the download has a user gesture associated
+-  //   with it AND the user the user is familiar with the referring origin. A
+-  //   user is considered familiar with a referring origin if a visit for a page
+-  //   from the same origin was recorded on the previous day or earlier.
+   if (danger_level == DownloadFileType::ALLOW_ON_USER_GESTURE &&
+@@ -1419,3 +1415,5 @@
+         ui::PAGE_TRANSITION_FROM_ADDRESS_BAR) != 0 ||
+-       (download_->HasUserGesture() && visits == VISITED_REFERRER)))
++       (download_->HasUserGesture() &&
++        (download_restriction == policy::DownloadRestriction::NONE ||
++         visits == VISITED_REFERRER))))
+     return DownloadFileType::NOT_DANGEROUS;

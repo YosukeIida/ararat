@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS journal (
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreFailure {
+    RelayGenerationChanged,
     TemporaryNetwork,
     Http(u16, Option<u64>),
     DatabaseBusy,
@@ -94,6 +95,8 @@ pub enum StoreFailure {
     GroupKeyChanged,
     JoinPending,
     JoinChanged,
+    UnknownRosterRevision,
+    RestoredWriter,
     ReplacementHistoryNotCovered,
     HistoryLimit(u64),
     Other,
@@ -105,6 +108,14 @@ pub struct StoreError(pub String, pub StoreFailure);
 impl StoreError {
     pub fn new(message: String) -> Self {
         Self(message, StoreFailure::Other)
+    }
+
+    pub(crate) fn unknown_roster_revision() -> Self {
+        Self("Unknown roster revision".into(), StoreFailure::UnknownRosterRevision)
+    }
+
+    pub(crate) fn restored_writer() -> Self {
+        Self("Restored sync writer".into(), StoreFailure::RestoredWriter)
     }
 
     pub fn history_limit(reset: u64) -> Self {
@@ -257,6 +268,7 @@ impl ClearQueue {
 }
 
 pub struct Store {
+    pub(crate) path: Option<std::path::PathBuf>,
     pub(crate) replica: crate::sync::replica::ReplicaRuntime,
     pub(crate) last_receive: Mutex<crate::sync::replica::PollCache>,
     pub(crate) replica_db: Mutex<Option<Connection>>,
@@ -473,11 +485,11 @@ impl Store {
             let pins = pins.clone();
             thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, revision, pins.as_deref(), unrepaired, clear_queue))?
         };
-        Ok((Store { replica: Default::default(), last_receive: Default::default(), replica_active: AtomicBool::new(replica_active), replica_db: Mutex::new(replica_db), check_progress: Default::default(), clear_queue, tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active), relay_unknown: AtomicBool::new(false) }, workspace))
+        Ok((Store { path: Some(path.to_owned()), replica: Default::default(), last_receive: Default::default(), replica_active: AtomicBool::new(replica_active), replica_db: Mutex::new(replica_db), check_progress: Default::default(), clear_queue, tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active), relay_unknown: AtomicBool::new(false) }, workspace))
     }
 
     pub fn private() -> Store {
-        Store { replica: Default::default(), last_receive: Default::default(), replica_active: AtomicBool::new(false), replica_db: Default::default(), check_progress: Default::default(), clear_queue: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false), relay_unknown: AtomicBool::new(false) }
+        Store { path: None, replica: Default::default(), last_receive: Default::default(), replica_active: AtomicBool::new(false), replica_db: Default::default(), check_progress: Default::default(), clear_queue: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false), relay_unknown: AtomicBool::new(false) }
     }
 
     // Returns at once; the ops are committed within BATCH_WINDOW, or retried until they are.

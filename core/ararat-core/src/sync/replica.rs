@@ -489,14 +489,25 @@ fn keep_private_widths(local: &Workspace, workspace: &mut Workspace, private: &B
     }
 }
 
-fn save_profile_removals(tx: &Transaction<'_>, before: &Workspace, after: &Workspace) -> Result<()> {
+fn save_profile_removals(tx: &Transaction<'_>, before: &Workspace, after: &Workspace, private: &BTreeSet<Key>) -> Result<()> {
     let retired = |profile: &crate::model::Profile| {
         before.logical_profile_id(profile.directory()).is_some_and(|id| after.retired_profiles.contains(&id))
     };
     let save = |message: String| tx.execute("INSERT INTO sync_profile_removals(message) VALUES(?1)", [message]);
     for space in &before.spaces {
-        if retired(&space.profile) && !after.spaces.iter().any(|s| s.id == space.id) {
+        if !retired(&space.profile) { continue; }
+        if !after.spaces.iter().any(|s| s.id == space.id) {
             save(format!("The Space “{}” was removed. Its tabs are in Archive.", space.title))?;
+        } else if private.contains(&Key::v1("space", &space.id)) && !before.deleted_elsewhere(space.profile.directory()) {
+            let count = before.items.values().filter(|item|
+                matches!(item.kind, crate::model::ItemKind::Tab { .. })
+                    && !before.is_archived(&item.id) && after.is_archived(&item.id)
+                    && before.space_of(&item.id).is_some_and(|s| s.id == space.id)
+            ).count();
+            if count > 0 {
+                let tabs = if count == 1 { "tab" } else { "tabs" };
+                save(format!("{count} {tabs} from “{}” moved to Archive.", space.title))?;
+            }
         }
     }
     for (id, stored) in &before.routing_rules {
@@ -609,13 +620,13 @@ fn activate_locked(
                 keep_private_widths(&local, &mut workspace, &private, &mut ops);
             }
             crate::storage::write_ops(&tx, &ops, false)?;
-            save_profile_removals(&tx, &local, &workspace)?;
             let mut repairs = image.move_new_panes(&local, &mut workspace, &incoming)?;
             if !repairs.is_empty() {
                 super::store::write(&tx, &repairs, Some(pins))?;
             }
-            let open = private.into_iter().filter(|key| !local.is_archived(&key.id)).collect();
+            let open = private.iter().filter(|key| !local.is_archived(&key.id)).cloned().collect();
             repairs.extend(image.repair_pending(&mut workspace, &incoming, open)?);
+            save_profile_removals(&tx, &local, &workspace, &private)?;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis() as u64;
             let protected = workspace.protect_repaired_today(&repairs, relay_now);
@@ -633,7 +644,7 @@ fn activate_locked(
     let saved = pins.read()?;
     if saved.as_deref() != Some(anchor) {
         if saved != *prior {
-            return Err(invalid("Restored sync writer"));
+            return Err(crate::sync::Error::restored_writer());
         }
         pins.compare_and_set(prior.as_deref(), &anchor)?;
     }
@@ -894,7 +905,7 @@ impl<'a> Replica<'a> {
             activate(db, pins, &image, &anchor, &prior, &refresh, runtime)?;
         }
         if !restoring && (pins.read()?.as_ref() != Some(&anchor) || image.restored_copy(db, pins)?) {
-            return Err(invalid("Restored sync writer"));
+            return Err(crate::sync::Error::restored_writer());
         }
         let mut replica = Self {
             db,

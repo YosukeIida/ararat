@@ -216,7 +216,7 @@ final class SyncSettingsModel: ObservableObject {
                 }
                 if let error = status.error, error != self.status.error, error != status.operationMessage,
                    status.rotationLimit == nil, status.changingGroup {
-                    self.announceOperation(SyncSettingsPane.statusMessage(error, groupChange: true, rotating: status.rotating))
+                    self.announceOperation(SyncSettingsPane.statusMessage(error, groupChange: true, rotating: status.rotating, automatic: status.retriesAutomatically))
                 }
                 if (status.recovery == .installed || status.recovery == .cancelled) && self.status.recovery != status.recovery ||
                     status.canRejoin && !self.status.canRejoin {
@@ -312,7 +312,7 @@ final class SyncSettingsModel: ObservableObject {
 
     private func failed(_ error: Error) {
         if error is WorkspaceSync.ReplacementRequired { return }
-        let message = (error as? CoreError)?.storeMessage ?? error.localizedDescription
+        let message = (error as? CoreError)?.storeReason ?? error.localizedDescription
         if rootMode == .restart && message == "Resolve preflight exclusions before creating a group." {
             beginCreation(.restart)
             return
@@ -320,7 +320,7 @@ final class SyncSettingsModel: ObservableObject {
         if (rootMode == .newPhrase && message != "Recovery phrase rejected") || message == "Finish the pending recovery first" { rootMode = nil }
         if message == "Finish the pending recovery first", status.error == WorkspaceSyncStatus.alreadyJoined { return }
         if status.operationMessage == WorkspaceSyncStatus.devicesChanged,
-           message == "The roster changed. Review the devices again." || message == "Rotation review does not match verified roster" { return }
+           SyncIssue(message) == .rotationReview { return }
         self.error = message
         if message != status.error { announceOperation(operationMessage(message)) }
     }
@@ -524,7 +524,7 @@ struct SyncConnectionStatus: View {
                 "The sync server is busy. Ararat will retry automatically."
             case _ where status.retriesAutomatically && error == "Relay request failed":
                 "Can’t reach the sync server. Ararat will retry automatically."
-            default: SyncSettingsPane.statusMessage(error, pairing: status.resumingPairing, groupChange: status.changingGroup, rotating: status.rotating)
+            default: SyncSettingsPane.statusMessage(error, pairing: status.resumingPairing, groupChange: status.changingGroup, rotating: status.rotating, automatic: status.retriesAutomatically)
             }
             Text(verbatim: reason).foregroundStyle(waiting || status.rejected || status.stalled ? Color.primary : Color.red).textSelection(.enabled)
                 .background { SettingsMarker(id: "sync-error", text: reason) }
@@ -955,7 +955,7 @@ struct SyncSettingsPane: View {
                 Button("Join with a recovery phrase") { clearRecovery(); model.rootMode = .recovery }
                     .background { SettingsMarker(id: "sync-phrase", text: "Join with a recovery phrase") }
                 Text("Use this if you can’t pair with a Mac that’s already in the group.")
-                if model.status.canRejoin && model.status.error == "Signed roster no longer admits this device" {
+                if model.status.canRejoin && model.status.issue == .removed {
                     Text("Use the group’s current recovery phrase. It changed when this Mac was removed.")
                 }
                 if let notice = model.status.earlierEntryNotice {
@@ -1472,7 +1472,7 @@ struct SyncSettingsPane: View {
         return "An earlier recovery added this Mac to the group, but it can’t be finished here. Your edits stay on this Mac. On another Mac, remove the earlier entry (\(SyncDeviceList.shortID(id))) under Devices, then pair this Mac again. If you don’t have another Mac, join with your recovery phrase and select the earlier entry as lost."
     }
 
-    nonisolated static func statusMessage(_ error: String, pairing: Bool = false, groupChange: Bool = false, rotating: Bool = false) -> String {
+    nonisolated static func statusMessage(_ error: String, pairing: Bool = false, groupChange: Bool = false, rotating: Bool = false, automatic: Bool = false) -> String {
         if error == "The relay already hosts a different genesis." {
             return "This sync server already has a group for this generation. Its operator must set up a new deployment generation."
         }
@@ -1480,9 +1480,9 @@ struct SyncSettingsPane: View {
         if error == "Sync group is full" { return fullInvitation }
         if error == "Recovery needs a free slot or an explicit removal" { return fullRecovery }
         if let notice = earlierRecovery(error) { return notice }
-        if pairing && ["Invalid pinned deletion evidence", "Pairing anchor below collection floor",
-                       "Collection floor below pairing anchor", "Unexpected CBOR tuple length", "Sponsor pin mismatch"].contains(error) {
-            return "This Mac couldn’t finish pairing. Click Cancel Pairing, then create a new invitation on your other Mac."
+        if let issue = SyncIssue(error) { return issue.message(pairing: pairing, automatic: automatic) }
+        if pairing && error == "Unexpected CBOR tuple length" {
+            return SyncIssue.pairing.message(pairing: true)
         }
         if error == "Finish the pending recovery first" || groupChange && (error == "Relay returned HTTP 409" || error == "Sync server returned HTTP 409") {
             return SyncRotationLimit(retryAfter: nil).groupBusyMessage

@@ -64,7 +64,7 @@ fn schedule_image(db: &Connection, pins: &dyn PinStorage, previous: &[u8]) -> Re
     }
     tx.commit()?;
     if pins.read()?.as_ref() != Some(&anchor) || image.restored_copy(db, pins)? {
-        return Err(invalid("Restored sync writer"));
+        return Err(crate::sync::Error::restored_writer());
     }
     image.import_pending(db)?;
     Ok(Some(image))

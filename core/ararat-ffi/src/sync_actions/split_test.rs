@@ -5756,7 +5756,7 @@ fn lost_offline_edit(edit: &str) {
     drain(b, &other, &peer.1);
     drain(&a, &mac, &group);
     converge(&a, &mac, &group, &peer, &other);
-    let expected = if matches!(edit, "tab" | "folder") {
+    let expected = if matches!(edit, "rename" | "tab" | "folder") {
         vec![("Renamed".to_owned(), "https://lost.test/".to_owned())]
     } else { vec![] };
     assert!(!a.store.replica_local().unwrap().items.contains_key(&id));

@@ -50,3 +50,45 @@ About Araratはブラウザウィンドウがなくても開く．プライベ�
 ## 回帰試験
 
 `menuPagesUseAraratDestinations` は各項目の接続先とLibraryの切り替えを検査する．`--ararat-check=empty` では，従来Chromiumのタブを期待していた3項目とAboutを実際のメニューから実行し，タブが増えずに該当画面に移動することを確認する．プライベートウィンドウからのAboutとSettingsの再利用も検査する．最後のウィンドウを閉じた場合は `--ararat-check=close`，Aboutのウィンドウ表示とエンジンの版は `--ararat-screen=settings-about` で確認する．
+
+## タブがないときの予約ショートカット（TASK-277 #2）
+
+Chromium 159.0.8154.113とArarat `c4becb966` のソースを照合した．窓を作らない静的試験で，メニューから実行できるのに予約キーだけが空のBrowserで消費される項目は，`c3ab49e9` の直前ではQuit Araratだけ，修正後は0件だった．
+
+1. Chromiumの `chrome/browser/ui/accelerator_table.cc` の `kReservedCommandIds` 12件と，パッチ適用後の `cocoa/main_menu_builder.mm` の項目を照合した．`global_keyboard_shortcuts_mac.mm` の `MenuCommandForKeyEvent` が変換する `performClose:` と `terminate:` を含めて7件が残る．New Isolated WindowとCycleの2件はメニューから除外され，Select Next／Previous Tabはメニュー外のキーである．
+2. [main.swift](../macos/Sources/Ararat/main.swift) の `installCoreMenu` がNew WindowとReopen Closed Tabのアクションを差し替える．[ararat_window_host.mm](../engine/ararat/ararat_window_host.mm) の `ExecuteCommand` がChromiumより先に `dispatchWorkspaceCommand:keyEvent:` を呼び，New Tab，Close Tab，通常窓のClose Windowを処理する．
+3. 残るNew Incognito WindowとQuit Araratを[空のBrowserで実行するコマンド](../engine/patches/ararat/empty-browser-menu-commands.patch)と照合した．修正前は `IDC_EXIT` が欠けていた．Browserの作成前は `WillExecuteCommand` がこの2件を先取りしない．予約されないメニュー項目は `ChromeCommandDispatcherDelegate.postPerformKeyEquivalent` がメニューに渡す．
+
+表は左から，空のSpaceを前面にした通常窓（別プロファイルを含む），空の通常窓だけ，新規プライベート窓，Little Windowだけ，Settingsだけの順．○は有効なときにメニューと同じ処理に届く，×はキーだけが効かない，－は対象がなく無効が正しい，△は対象やフォーカスがあれば○，なければ－を表す．キー未設定の項目はメニューの行き先で分類した．実機での有効表示や個別のキー割り当ての競合は未検証である．
+
+| メニュー項目（同じ判定をまとめた） | Space | 通常 | 私用 | Little | Settings | 根拠 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Araratの全項目，Helpの全項目 | ○ | ○ | ○ | ○ | ○ | 上記3，installCoreMenu，AppUpdates.install，AppKit |
+| File › New Window，New Incognito Window，Close Window | ○ | ○ | ○ | ○ | ○ | 上記2，3，newRegularWindow，performClose: |
+| File › New Tab，Open Location… | ○ | ○ | ○ | △ | △ | dispatchWorkspaceCommand，ValidateUserInterfaceItem（popupのLocationは無効） |
+| File › New Little Window | ○ | ○ | △ | － | － | newLittleWindowが通常窓を選ぶ |
+| File › Reopen Closed Tab，Archive › Clear Archive… | △ | △ | － | － | － | archiveActionsEnabled |
+| File › Open File… | ○ | ○ | ○ | △ | △ | IDC_OPEN_FILE，ValidateEmptyCommand |
+| File › Close Tab，Share，Save Page As…，Print… | － | － | △ | △ | － | performWorkspaceCommand，ChromiumのIsCommandEnabled |
+| Edit › Undo Clear Tabs／Undo Archive Tabs | △ | △ | － | － | － | clearUndoMenuEnabled |
+| Edit › Copy Link | － | － | △ | － | － | copySelectedLinkForCommand |
+| Editのその他全項目（Find，Spelling and Grammar，Substitutions，Transformations，Speechの全項目を含む） | △ | △ | △ | △ | △ | AppKitのfirst responder，dispatchPageCommand |
+| View › Toggle Sidebar，Reset Sidebar Width | ○ | ○ | ○ | － | － | workspaceMenuTarget，privateWorkspaceCommands |
+| View › Toggle Library，Archive › Show Library | ○ | ○ | － | － | － | privateWorkspaceCommands，toggleLibrary |
+| View › Enter／Exit Full Screen | ○ | ○ | ○ | △ | △ | toggleFullScreen: |
+| View › Clear Cache，Clear Cookies | － | － | △ | － | － | validateMenuItemのcurrentSiteDomain |
+| Viewの残りのページ操作，Developerのページ操作 | － | － | △ | △ | － | IsCommandEnabled，dispatchPageCommand |
+| Developer › Allow JavaScript from Apple Events | △ | △ | △ | △ | △ | main_menu_builder.mmのアプリ設定 |
+| Spaces › New Space…，Rename Space，Space Settings… | ○ | ○ | － | － | － | refreshSpacesMenu，validateMenuItem |
+| Spaces › Next Space，Previous Space，各Space名 | △ | △ | － | － | － | showAdjacentSpace，refreshSpacesMenu |
+| Spaces › Manage Spaces… | ○ | ○ | ○ | － | － | workspaceMenuTarget |
+| Tabs › Next Recent Tab，Previous Recent Tab | △ | △ | △ | － | － | cycleTabsの候補 |
+| Tabs › New Folder | ○ | ○ | － | － | － | performWorkspaceCommand，privateWorkspaceCommands |
+| Tabs › Rename，Delete Folder | △ | △ | △ | － | － | organize，canDeleteOrganizeFolder（私用のDelete Folderは無効） |
+| Tabsの残りの全項目 | － | － | △ | △ | － | selectedIsVisible，addSplitViewTarget，canFocusPane，IsCommandEnabled |
+| Window › Downloads | ○ | ○ | △ | － | － | SidebarView.canShowDownloads，workspaceMenuTarget |
+| Window › Extensions | ○ | ○ | ○ | ○ | ○ | openSettingsPage |
+| Window › Name Window…，Task Manager | ○ | ○ | △ | △ | △ | IDC_NAME_WINDOW，IDC_TASK_MANAGER_MAIN_MENU |
+| Window › Minimize，Zoom，Show As Tab，Bring All to Front，各ウィンドウ名 | △ | △ | △ | △ | △ | AppKitのウィンドウ操作と対象窓 |
+
+プライベート窓の「空」は初期タブのある状態を指す．Chromiumの `browser_commands.cc` の `OpenEmptyWindow` は `Show()` より先にタブを追加し，Araratは最後のタブを閉じると窓も閉じる．作成・終了中にタブ0件でキーを受け取る場合は未確認である．Little Windowは `openLittleWindow` がページを開くpopupで，Settingsは [SettingsWindow](../macos/Sources/AraratUI/SettingsWindow.swift) がキーを受け取る．

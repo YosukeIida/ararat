@@ -616,7 +616,7 @@ private func keptProfile(_ label: String, spaces: Int = 0, tabs: Int = 0, folder
 @Test @MainActor func onlyOnThisMacGroupsRowsAndCancelsSharing() throws {
     let data = """
     {"approval":"review","rows":[
-        {"key":{"kind":"item","schema":1,"id":"one"},"name":"Plan","kind":"Tab","url":"https://plan.test/","space":"a","group":"Work","kept":false},
+        {"key":{"kind":"item","schema":1,"id":"one"},"name":"Plan","kind":"Tab","url":"https://plan.test/","space":"a","group":"Work","kept":false,"replaces_name":"Draft","replaces_url":"https://draft.test/"},
         {"key":{"kind":"item","schema":1,"id":"two"},"name":"Notes","kind":"Folder","space":"a","group":"Work","kept":true},
         {"key":{"kind":"space","schema":1,"id":"b"},"name":"Home","kind":"Space","space":"b","group":"Home","kept":true}
     ]}
@@ -625,6 +625,8 @@ private func keptProfile(_ label: String, spaces: Int = 0, tabs: Int = 0, folder
     let list = LocalSyncList(rows: review.rows)
     #expect(list.groups.map { $0.map(\.label) } == [["Space · Home"], ["Tab · Plan", "Folder · Notes"]])
     #expect(review.sending.map(\.url) == ["https://plan.test/"])
+    #expect(review.sending.first?.replaces_name == "Draft")
+    #expect(review.sending.first?.replaces_url == "https://draft.test/")
     #expect(review.staying.map(\.name) == ["Notes", "Home"])
     var sends = 0
     for response in [NSApplication.ModalResponse.alertSecondButtonReturn, .alertFirstButtonReturn] {
@@ -636,4 +638,50 @@ private func keptProfile(_ label: String, spaces: Int = 0, tabs: Int = 0, folder
     }
     let message = "Items changed. Review them again before sharing."
     #expect(LocalSyncReview.failure(CoreError.Store(message: message)).informativeText == message)
+}
+
+@Test func syncDiagnosticsGiveAdviceWithoutInternalTerms() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    let review = try String(contentsOf: root.appendingPathComponent("docs/reviews/2026-12-28-sync-words.ja.md"), encoding: .utf8)
+    let terms = /(?i)\b(pins?|pinned|fence[ds]?|incarnations?|writers?|rosters?|epochs?|checkpoints?|manifests?|journals?|handoffs?|anchors?|lineages?)\b/
+    let diagnostics = Set(review.matches(of: /\| `([^`\n]+)` \| G[1-5] \|/).map { String($0.1) })
+    #expect(diagnostics.count >= 210)
+    for reason in diagnostics {
+        let store = try #require(CoreError.Store(message: reason).storeMessage)
+        let sync = try #require(CoreError.Sync(message: reason, kind: .other).storeMessage)
+        for text in [store, sync, SyncSettingsPane.statusMessage(reason), SyncSettingsPane.statusMessage(reason, pairing: true)] {
+            #expect(!text.isEmpty && text.firstMatch(of: terms) == nil, "\(reason) → \(text)")
+        }
+    }
+    let core = "core/ararat-core/src/"
+    let ffi = "core/ararat-ffi/src/"
+    var files = [core + "storage.rs", ffi + "lib.rs", ffi + "sync_actions.rs", "macos/Sources/AraratKit/WorkspaceSync.swift"]
+    for directory in [core + "sync/", ffi + "sync_actions/"] {
+        let paths = try FileManager.default.subpathsOfDirectory(atPath: root.appendingPathComponent(directory).path)
+        files += paths.filter { $0.hasSuffix(".rs") && !$0.contains("test") }.map { directory + $0 }
+    }
+    for file in files {
+        let source = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
+        for match in source.matches(of: /(?:invalid|StoreError(?:::new)?|Self|\.Store)\s*\(\s*(?:message: )?"([^"\n]+)"/) {
+            let shown = try #require(CoreError.Store(message: String(match.1)).storeMessage)
+            #expect(shown.firstMatch(of: terms) == nil, "\(file): \(shown)")
+        }
+    }
+    for (reason, advice) in [
+        ("Stale sync journal", "Reopen Sync settings"),
+        ("Missing pairing pin", "Create a new invitation"),
+        ("Missing recovery journal", "Check your recovery phrase"),
+        ("Different independent writer", "Check Devices on another Mac"),
+        ("Damaged sync journal", "contact support")
+    ] {
+        #expect(SyncSettingsPane.statusMessage(reason).contains(advice))
+    }
+    for advice in ["Restore the missing profile folder “Writer” in User Data, then click Retry.",
+                   "Items changed. Review them again before sharing.",
+                   "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check.",
+                   "This Mac could not open the group's recovery data. Update Ararat on all your Macs, then try again."] {
+        #expect(CoreError.Store(message: advice).storeMessage == advice)
+        #expect(SyncSettingsPane.statusMessage(advice) == advice)
+    }
 }

@@ -237,8 +237,15 @@ impl Image {
                 }
                 let parent = item.membership.parent.clone();
                 if current == *key {
-                    if !matches!(item.kind, records::ItemBodyKind::Tab { .. }) {
-                        break;
+                    let records::ItemBodyKind::Tab { url, .. } = &item.kind else { break };
+                    if reason == RestoreLoss::RemoteDeletion && self.deleted_elsewhere(key)
+                        && let Some((_, before)) = edits.get(key.id.as_str()).and_then(|ops| ops.first())
+                        && let Some(prior) = item_body(key, before.as_deref())?
+                        && let records::ItemBodyKind::Tab { url: old_url, .. } = &prior.kind
+                        && (prior.title != item.title || old_url != url)
+                    {
+                        self.notices.push(Notice::restore(key.clone(), Some(item), reason));
+                        continue 'deleted;
                     }
                     tab = Some(item);
                 }

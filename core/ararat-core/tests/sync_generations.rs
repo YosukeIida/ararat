@@ -223,7 +223,8 @@ fn delete_and_make_again(together: bool, rename: bool) {
     w.receive(0).unwrap();
     let purges = w.macs[0].workspace.history_purges.values();
     assert_eq!(purges.filter(|(_, id, _)| *id == t).count(), usize::from(!together));
-    assert!(w.macs[0].store().with_replica(|r| Ok(r.notices().is_empty())).unwrap());
+    let (_, notices) = w.macs[0].store().replica_notices().unwrap();
+    assert_eq!(notices.len(), usize::from(rename && !together));
     w.converge().unwrap();
     for m in &w.macs {
         assert_eq!(m.workspace.items[&t].title, None);

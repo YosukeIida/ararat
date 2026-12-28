@@ -1389,3 +1389,64 @@ fn changing_the_workspace_after_approval_requires_another_review() -> Result<()>
     }
     Ok(())
 }
+
+fn folders(count: usize) -> Workspace {
+    let mut base = workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    base.create_folder("folder", "Docs", "extra:pinned", 0, std::slice::from_ref(&tab)).unwrap();
+    for i in 1..count {
+        let mut folder = base.items["folder"].clone();
+        folder.id = format!("folder-{i:05}");
+        folder.membership.order = format!("V{i:08}z");
+        let mut child = base.items[&tab].clone();
+        child.id = format!("tab-{i:05}");
+        child.membership.parent = Some(folder.id.clone());
+        base.items.insert(folder.id.clone(), folder);
+        base.items.insert(child.id.clone(), child);
+    }
+    base
+}
+
+#[test]
+fn keeping_many_folders_reads_the_shared_items_once() -> Result<()> {
+    use super::super::send::FOLDER_ENTRY_VISITS;
+    let base = folders(32);
+    let (prior, remote) = states(&base, &retire(&base))?;
+    FOLDER_ENTRY_VISITS.set(0);
+    let review = replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior))?;
+    assert!(review.ready());
+    assert_eq!(FOLDER_ENTRY_VISITS.get(), remote.entries.len());
+    Ok(())
+}
+
+#[test]
+fn kept_trees_match_full_scan_batches_and_oversized_folders() -> Result<()> {
+    use super::super::send::FULL_SCAN;
+    use rand::{Rng, SeedableRng, rngs::StdRng};
+
+    let mut rng = StdRng::seed_from_u64(275);
+    for (count, nested, oversized) in [(18, 8, false), (250, 70, false), (300, 270, true)] {
+        let mut base = folders(count);
+        let mut parents = vec!["folder".to_owned()];
+        for i in 1..=nested {
+            let id = format!("folder-{i:05}");
+            let parent = &parents[rng.gen_range(0..parents.len())];
+            base.items.get_mut(&id).unwrap().membership.parent = Some(parent.clone());
+            parents.push(id);
+        }
+        base.check_tree().unwrap();
+        let (prior, remote) = states(&base, &retire(&base))?;
+        let preview = || replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior));
+        FULL_SCAN.set(true);
+        let expected = preview()?;
+        FULL_SCAN.set(false);
+        let actual = preview()?;
+        assert_eq!(actual.batches, expected.batches);
+        assert_eq!(actual.too_large, expected.too_large);
+        assert_eq!(!actual.too_large.is_empty(), oversized);
+        if count == 250 {
+            assert!(actual.batches.len() > 1);
+        }
+    }
+    Ok(())
+}
