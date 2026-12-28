@@ -442,6 +442,7 @@ impl WorkspaceStore {
                     &c.operator,
                     Path::new(&p.backup),
                     discard,
+                    p.credentials.as_ref().map(|saved| saved.epoch),
                     previous.as_ref(),
                     &mut retired,
                     |fingerprint| {
