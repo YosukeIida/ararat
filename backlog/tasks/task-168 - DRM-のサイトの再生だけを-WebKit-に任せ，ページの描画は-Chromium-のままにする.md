@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-28T22:49:43Z'
+updated_date: '2026-12-28T23:01:46Z'
 labels: []
 dependencies: []
 priority: medium
@@ -136,4 +136,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-29: 段階 4 の仕上げが届いた（protected-media-store-2，835f6cc64）．レビューの 4 件を直し，待つ上限（起動 5 秒，消去と削除 30 秒）を付けた．段階 5 と合わせて build と試験へ．残り: VM の vm-media-store.sh（ディスクに曲の区間が残るかを含む），直しの再レビュー，段階 5 のレビュー，画面の写し
 
 2026-12-29: 段階 4 の直しと段階 5 のレビュー（reports/protected-media-review-5-final.txt）: 消し残しを成功と見せる道，消しすぎる道，無効の人への影響は無し．止める指摘は画面の文の 2 件（プロキシの勧め，消した後の表示）→ protected-media-notices（Codex xhigh）
+
+2026-12-29: 画面の文と通知の直しが届き（7d54cead7），段階 4 と 5 が pstack/protected-media/work（ba0231e32，0.0.17 の束を含む）にそろった．エンジンの build と試験，Swift 全件を実行中．次: VM の vm-media-store.sh と画面の写し → owner に見せる
 <!-- SECTION:NOTES:END -->
