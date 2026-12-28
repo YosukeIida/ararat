@@ -4,7 +4,7 @@ title: 実行ファイルなどのダウンロードの情報を Google に送�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T13:30:09Z'
-updated_date: '2026-12-28T01:23:18Z'
+updated_date: '2026-12-28T08:04:47Z'
 labels: []
 dependencies: []
 priority: high
@@ -36,4 +36,6 @@ TASK-171 の調査で見つかった．キーが無いのに Safe Browsing の�
 ��Done にする前に，受け入れ条件ごとの証拠を確かめる
 
 2026-12-28: #1 の証拠は KeylessDownloadBrowserTest 2 件と DownloadProtectionServiceBrowserTest 6 件の合格（reports/engine-013-final.txt）．#2 の隔離の印と，#3 の通信の記録は，まだ直接の証拠を見ていない
+
+2026-12-28: #2 と #3 を，公開した 0.0.14 と，変更の前の 0.0.12 で VM の通信の記録を比べて確かめている（download-requests，Claude medium）
 <!-- SECTION:NOTES:END -->
