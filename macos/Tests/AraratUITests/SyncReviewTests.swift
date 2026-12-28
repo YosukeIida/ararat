@@ -616,7 +616,7 @@ private func keptProfile(_ label: String, spaces: Int = 0, tabs: Int = 0, folder
 @Test @MainActor func onlyOnThisMacGroupsRowsAndCancelsSharing() throws {
     let data = """
     {"approval":"review","rows":[
-        {"key":{"kind":"item","schema":1,"id":"one"},"name":"Plan","kind":"Tab","url":"https://plan.test/","space":"a","group":"Work","kept":false},
+        {"key":{"kind":"item","schema":1,"id":"one"},"name":"Plan","kind":"Tab","url":"https://plan.test/","space":"a","group":"Work","kept":false,"replaces_name":"Draft","replaces_url":"https://draft.test/"},
         {"key":{"kind":"item","schema":1,"id":"two"},"name":"Notes","kind":"Folder","space":"a","group":"Work","kept":true},
         {"key":{"kind":"space","schema":1,"id":"b"},"name":"Home","kind":"Space","space":"b","group":"Home","kept":true}
     ]}
@@ -625,6 +625,8 @@ private func keptProfile(_ label: String, spaces: Int = 0, tabs: Int = 0, folder
     let list = LocalSyncList(rows: review.rows)
     #expect(list.groups.map { $0.map(\.label) } == [["Space · Home"], ["Tab · Plan", "Folder · Notes"]])
     #expect(review.sending.map(\.url) == ["https://plan.test/"])
+    #expect(review.sending.first?.replaces_name == "Draft")
+    #expect(review.sending.first?.replaces_url == "https://draft.test/")
     #expect(review.staying.map(\.name) == ["Notes", "Home"])
     var sends = 0
     for response in [NSApplication.ModalResponse.alertSecondButtonReturn, .alertFirstButtonReturn] {

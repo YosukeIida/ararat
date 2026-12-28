@@ -45,3 +45,15 @@ Settings > Sync の Only on This Mac に，除外中の Space，フォルダ，�
 本人が送信前に削除した場合まで before を None にすると，削除後の値も None のため，変更なしとして送信待ちから消える．このため Create が残る場合にだけ before を None にする．本人の削除が両方の Mac に反映されることも試験で確認した．プロファイル変更と削除の参照，順序，送信単位については同じ試験が 3cb1df2a2 と修正版の両方で通った．
 
 cargo test --tests --no-fail-fast の結果は core が1392件成功，65件 ignored，FFI が217件成功，1131件 ignored で，失敗はともに0件だった．Swift の前提ビルドは build-core.sh の終了処理が今回禁止された rm -rf を使うため未実行である．親で onlyOnThisMacShowsConditionsBeyondTheNameLimit と onlyOnThisMacGroupsRowsAndCancelsSharing を実行し，一覧と確認画面で長い条件が折り返されることを確認する．
+
+## TASK-290，TASK-298　再参加と共有再開の確認
+
+再参加時に表示された 0.12 / 0.38 の元の値は 0.125 / 0.375 だった．分割の向きとペイン ID が一致し，各ペインの幅を合計に対する比に直した差が既存の分割試験の許容差 1e-9 未満なら，共有側の値を採用する．同じ比で両方の回答を試す試験を，質問なしで非共有のペインと共有側の幅が保たれる試験に変更した．比が異なる場合は質問を残す．
+
+Little Window の行き先を Most Recent に戻して同期対象の設定がすべて既定値になると，設定レコードは省略される．その場合も保存済みの除外キーから Settings を表示し，利用者が選択して確定したときに除外を解除する．既定値だけのレコードは新たに送らない．
+
+共有に戻す Space，フォルダ，タブの名前とタブの URL を，受信済みの共有内容に送信待ちの操作を適用した値と比較する．上書きされる値を確認画面と承認の判定に含める．確認後に受信した変更は確定時に再確認できる．確定後に届く変更はこの確認の対象外である．
+
+共有中のタブ 1 件を除外し，ほかの 2,999 件を一括保存した直後に，右クリックで同期呼び出しする Store::sync_kept_here を release ビルドで 5 回計測した．保存キューを経由すると 63.91〜161.40 ms（中央値 76.89 ms），SQLite の WAL を読み取り専用の別接続から参照すると 0.24〜0.39 ms（中央値 0.27 ms）だった．変更後の保存完了までは 88.77〜120.96 ms だった．メニューは直近の確定済み状態を使うため，保存中に除外が変化した場合は次に開いたときに反映される．Swift とメニュー描画の時間は含まない．
+
+Rust の ararat-core は 1,395 件成功，失敗 0 件，ignored 65 件．Swift は build-core.sh の終了処理に今回禁止された rm -rf があるため未実行．親で onlyOnThisMacGroupsRowsAndCancelsSharing と onlyOnThisMacShowsConditionsBeyondTheNameLimit を実行する．

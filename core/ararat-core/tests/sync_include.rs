@@ -355,3 +355,49 @@ fn deleting_a_returned_tab_before_sending_still_removes_it_on_both_macs() {
     world.settle().unwrap();
     assert!(world.macs.iter().all(|mac| !mac.workspace.items.contains_key(&tabs[0])));
 }
+
+#[test]
+fn default_little_window_destination_can_be_shared_again() {
+    let (mut world, _) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    hide(mac, "space", "private");
+    mac.edit(|w| w.create_space("w", "Private", "private").unwrap());
+    mac.edit(|w| w.set_little_window_open_in(LittleWindowOpenIn::Space("private".into())));
+    mac.edit(|w| w.set_little_window_open_in(LittleWindowOpenIn::MostRecent));
+    let key = Key::v1("settings", "workspace");
+    assert!(all(mac).contains(&key));
+    include(mac, BTreeSet::from([key.clone()]));
+    assert!(!mac.store().sync_kept_here(key.kind, key.id).unwrap());
+    mac.edit(|w| w.set_little_window_open_in(LittleWindowOpenIn::Space("home".into())));
+    world.settle().unwrap();
+    assert_eq!(world.macs[1].workspace.settings.little_window_open_in, LittleWindowOpenIn::Space("home".into()));
+}
+
+#[test]
+fn sharing_again_reviews_the_name_and_url_it_will_replace() {
+    let (mut world, tab) = World::with_shared_tab();
+    hide(&world.macs[0], "item", &tab);
+    world.macs[0].edit(|w| w.rename_tab(&tab, "Kept here").unwrap());
+    let selected = all(&world.macs[0]);
+    let first = world.macs[0].store().include_local(selected.clone(), None).unwrap();
+    world.macs[1].edit(|w| w.rename_tab(&tab, "Remote").unwrap());
+    world.macs[1].edit(|w| w.set_tab_url(&tab, "https://remote.test/").unwrap());
+    world.settle().unwrap();
+    let store = world.macs[0].store();
+    let review = store.include_local(selected.clone(), None).unwrap();
+    let row = &review["rows"][0];
+    assert_eq!(row["name"], "Kept here");
+    assert_eq!(row["replaces_name"], "Remote");
+    assert_eq!(row["replaces_url"], "https://remote.test/");
+    assert!(store.include_local(selected, Some(first["approval"].as_str().unwrap().into())).is_err());
+}
+
+#[test]
+fn sidebar_can_offer_sharing_during_a_save() {
+    let (world, tab) = World::with_shared_tab();
+    let mac = &world.macs[0];
+    hide(mac, "item", &tab);
+    let db = rusqlite::Connection::open(&mac.path).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(mac.store().sync_kept_here("item".into(), tab).unwrap());
+}

@@ -5,10 +5,13 @@ use serde_json::{Value as Json, json};
 
 impl Store {
     pub fn sync_kept_here(&self, kind: String, id: String) -> Result<bool> {
-        self.sync_transaction(move |tx| Ok(tx.query_row(
+        let Some(path) = &self.path else { return Ok(false) };
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(std::time::Duration::ZERO)?;
+        Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sync_local_key WHERE kind=?1 AND id=?2)",
             [kind, id], |row| row.get(0),
-        )?))
+        )?)
     }
 
     pub fn local_sync_rows(&self) -> Result<Json> {
@@ -45,7 +48,7 @@ impl Store {
                 let mut kept = private.clone();
                 for key in selected.intersection(&saved) {
                     if !matches!(key.kind.as_str(), "space" | "item" | "routing_rule" | "routing_default" | "settings")
-                        || !source.contains_key(key) || catalog.deleted_profile(key) { continue; }
+                        || (key.kind != "settings" && !source.contains_key(key)) || catalog.deleted_profile(key) { continue; }
                     kept.remove(key);
                     if key.kind == "item" {
                         kept.remove(&Key::v1("last_selected", &key.id));
@@ -62,7 +65,21 @@ impl Store {
                 if oversized.is_empty() { break (kept, batches); }
                 large.extend(oversized);
             };
-            let rows = catalog.local_rows(&saved, &kept, &large);
+            let mut rows = catalog.local_rows(&saved, &kept, &large);
+            for row in &mut rows {
+                if row["kept"] == true { continue; }
+                let key: Key = serde_json::from_value(row["key"].clone())?;
+                if !matches!(key.kind.as_str(), "space" | "item") { continue; }
+                let Some(raw) = previous.get(&key) else { continue };
+                let shared: Json = serde_json::from_slice(raw)?;
+                if let Some(name) = shared["title"].as_str().or(shared["kind"]["saved_title"].as_str())
+                    && row["name"] != name {
+                    row["replaces_name"] = json!(name);
+                }
+                if shared["kind"]["url"].is_string() && shared["kind"]["url"] != row["url"] {
+                    row["replaces_url"] = shared["kind"]["url"].clone();
+                }
+            }
             let token = hex(&digest(&pack(&(&rows, &batches))?));
             if let Some(approved) = approval {
                 if token != approved { return Err(invalid("Items changed. Review them again before sharing.")); }
