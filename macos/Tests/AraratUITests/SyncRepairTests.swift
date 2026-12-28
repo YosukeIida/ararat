@@ -342,7 +342,7 @@ private func forgedRepliesOfferNoRepair(_ message: String) async throws {
     mac.store.pollError = .Store(message: message)
     await mac.tick()
     #expect(mac.store.checks == 1 && mac.model.status.damage == nil && mac.shown("sync-repair") == nil)
-    #expect((mac.model.status.restoredWriter != nil) == (message == "Restored sync writer"))
+    #expect((mac.model.status.restoredWriter != nil) == (SyncIssue(message) == .restored))
     #expect(await mac.perform { try $0.repairSync(.position) } != nil)
     #expect(mac.log.events.isEmpty)
 }

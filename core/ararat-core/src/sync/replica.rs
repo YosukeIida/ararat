@@ -644,7 +644,7 @@ fn activate_locked(
     let saved = pins.read()?;
     if saved.as_deref() != Some(anchor) {
         if saved != *prior {
-            return Err(invalid("Restored sync writer"));
+            return Err(crate::sync::Error::restored_writer());
         }
         pins.compare_and_set(prior.as_deref(), &anchor)?;
     }
@@ -905,7 +905,7 @@ impl<'a> Replica<'a> {
             activate(db, pins, &image, &anchor, &prior, &refresh, runtime)?;
         }
         if !restoring && (pins.read()?.as_ref() != Some(&anchor) || image.restored_copy(db, pins)?) {
-            return Err(invalid("Restored sync writer"));
+            return Err(crate::sync::Error::restored_writer());
         }
         let mut replica = Self {
             db,

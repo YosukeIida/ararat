@@ -1262,13 +1262,14 @@ fn receipt_fork_and_unrecognized_local_commit_preserve_queue() {
     first.queue(vec![edit("fork")], vec![]).unwrap();
     assert_eq!(run(&mut first, &relay, A).unwrap(), Progress::Current);
     let original = relay.commits.borrow()[0].clone();
-    for (expected, pending) in [("Receipt fork", false), ("Restored sync writer", true), ("Restored sync writer", false)] {
+    use ararat_core::storage::StoreFailure::{Other, RestoredWriter};
+    for (expected, pending) in [(Other, false), (RestoredWriter, true), (RestoredWriter, false)] {
         let local = Connection::open_in_memory().unwrap();
         let saved = MemoryPins::default();
         start(&local, &saved, A);
         let mut mac = Replica::open(&local, &saved).unwrap();
         mac.queue(vec![edit("original")], vec![]).unwrap();
-        if expected == "Receipt fork" {
+        if expected == Other {
             relay.substitute.replace(relay.commits.borrow_mut().pop());
         } else if pending {
             let offline = LocalState::default();
@@ -1276,11 +1277,13 @@ fn receipt_fork_and_unrecognized_local_commit_preserve_queue() {
             assert_eq!(run(&mut mac, &offline, A).unwrap_err().0, "offline");
             relay.restarts.set(0);
         }
-        assert_eq!(run(&mut mac, &relay, A).unwrap_err().0, expected);
+        let error = run(&mut mac, &relay, A).unwrap_err();
+        assert_eq!(error.1, expected);
+        if expected == Other { assert_eq!(error.0, "Receipt fork"); }
         drop(mac);
-        if expected == "Restored sync writer" {
+        if expected == RestoredWriter {
             let reopened = Replica::open(&local, &saved).and_then(|mut m| run(&mut m, &relay, A));
-            assert_eq!(reopened.unwrap_err().0, expected);
+            assert_eq!(reopened.unwrap_err(), error);
             assert_eq!(&*relay.commits.borrow(), &[original.clone()]);
             let proof: Vec<u8> = local.query_row(
                 "DELETE FROM sync_restored_copy RETURNING proof", [], |r| r.get(0),
