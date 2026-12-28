@@ -37,6 +37,10 @@ class ProtectedMediaCdm;
 class ProtectedMediaPlayer;
 class ProtectedMediaRecord;
 
+std::string_view SpotifyPlaybackStatus(content::WebContents* contents);
+base::RepeatingCallbackList<void(content::WebContents*, std::string_view)>&
+SpotifyPlaybackChanges();
+
 class ProtectedMediaDocument
     : public content::DocumentUserData<ProtectedMediaDocument>,
       public content::WebContentsObserver,
@@ -47,6 +51,8 @@ class ProtectedMediaDocument
   using ReplyCallback = base::OnceCallback<void(bool done)>;
 
   ~ProtectedMediaDocument() override;
+  std::string_view playback_status() const { return playback_status_; }
+  void SetPlaybackStatus(std::string_view status);
 
   void Bind(mojo::PendingReceiver<mojom::ProtectedMediaHost> receiver);
   void BindFrame(
@@ -81,6 +87,7 @@ class ProtectedMediaDocument
   void OnPageReady() override;
   void OnPageMessage(std::string_view json) override;
   void OnPageGone() override;
+  void OnPageTerminated() override;
   void OnSegmentRequested(int task, int generation, size_t segment) override;
   void OnSegmentCancelled(int task) override;
 
@@ -117,6 +124,7 @@ class ProtectedMediaDocument
   ProtectedMediaRecord* Record();
   void AddPageLine(const std::string& line);
 
+  std::string playback_status_ = "player";
   mojo::ReceiverSet<mojom::ProtectedMediaHost> receivers_;
   mojo::ReceiverSet<mojom::ProtectedMediaFrameRecorder> frame_receivers_;
   std::unique_ptr<ProtectedMediaPage> page_;

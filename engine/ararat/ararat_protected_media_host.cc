@@ -26,6 +26,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "content/public/browser/back_forward_cache.h"
+#include "content/public/browser/browser_context.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
@@ -84,6 +85,31 @@ bool IsProtectedMediaAvailable() {
 }
 
 DOCUMENT_USER_DATA_KEY_IMPL(ProtectedMediaDocument);
+
+std::string_view SpotifyPlaybackStatus(content::WebContents* contents) {
+  if (!IsProtectedMediaAvailable()) return {};
+  auto* frame = contents->GetPrimaryMainFrame();
+  if (auto* doc = ProtectedMediaDocument::GetForCurrentDocument(frame))
+    return doc->playback_status();
+  if (contents->GetBrowserContext()->IsOffTheRecord() &&
+      IsProtectedMediaUrl(frame->GetLastCommittedURL()) &&
+      IsProtectedMediaOrigin(frame->GetLastCommittedOrigin()))
+    return "private";
+  return {};
+}
+
+base::RepeatingCallbackList<void(content::WebContents*, std::string_view)>&
+SpotifyPlaybackChanges() {
+  static base::NoDestructor<base::RepeatingCallbackList<
+      void(content::WebContents*, std::string_view)>> changes;
+  return *changes;
+}
+
+void ProtectedMediaDocument::SetPlaybackStatus(std::string_view status) {
+  if (!IsUsable() || playback_status_ == status) return;
+  playback_status_ = status;
+  SpotifyPlaybackChanges().Notify(web_contents(), status);
+}
 
 ProtectedMediaDocument::ProtectedMediaDocument(content::RenderFrameHost* rfh)
     : content::DocumentUserData<ProtectedMediaDocument>(rfh),
@@ -293,6 +319,7 @@ void ProtectedMediaDocument::CreatePlayer(
   auto* record = ProtectedMediaRecord::Get();
   if (!IsHlsDataUrl(playlist) ||
       playlist.spec().size() > kMaxProtectedMediaPlaylistUrl) {
+    SetPlaybackStatus("format");
     if (record) {
       record->Fail("playlist");
     }
@@ -305,6 +332,7 @@ void ProtectedMediaDocument::CreatePlayer(
     record->Add("playlist", {{"accepted", rebuilt.has_value()}});
   }
   if (!rebuilt) {
+    SetPlaybackStatus("format");
     if (record) {
       record->Fail("playlist");
     }
@@ -316,8 +344,10 @@ void ProtectedMediaDocument::CreatePlayer(
   EndGeneration();
   player_.reset();
   if (!IsUsable() || !EnsurePage()) {
+    SetPlaybackStatus("unavailable");
     return;
   }
+  SetPlaybackStatus("player");
   player_ = std::make_unique<ProtectedMediaPlayer>(
       *this, web_contents(), std::move(player), std::move(client),
       std::move(rebuilt->segments));
@@ -378,6 +408,8 @@ bool ProtectedMediaDocument::EnsurePage() {
 }
 
 void ProtectedMediaDocument::DestroyPage(std::string_view why) {
+  if (why == "page-late" || why == "page-message" || why == "page-queue")
+    SetPlaybackStatus("unavailable");
   page_timer_.Stop();
   page_ready_ = false;
   page_.reset();
@@ -474,12 +506,19 @@ void ProtectedMediaDocument::OnKeys(uint32_t key_request,
   }
   if (*usable) {
     player_->OnKeyUsable(key_request);
-  } else if (record) {
-    player_->End("key-error");
+  } else {
+    SetPlaybackStatus("refused");
+    if (record) player_->End("key-error");
   }
 }
 
 void ProtectedMediaDocument::OnPageGone() {
+  SetPlaybackStatus(page_ready_ ? "cleared" : "unavailable");
+  DestroyPage("webkit-ended");
+}
+
+void ProtectedMediaDocument::OnPageTerminated() {
+  SetPlaybackStatus("stopped");
   DestroyPage("webkit-ended");
 }
 

@@ -1,4 +1,5 @@
 #include "ararat/core/ararat_site_state.h"
+#include "ararat/core/ararat_protected_media_host.h"
 
 #include <optional>
 #include <string>
@@ -354,6 +355,7 @@ NSDictionary* SiteState::Snapshot() {
   return @{ @"document": [NSString stringWithFormat:@"%llu", (unsigned long long)generation_],
             @"origin": base::SysUTF8ToNSString(url::Origin::Create(site).Serialize()),
             @"security": level, @"certificateChain": chain,
+            @"spotifyPlayback": base::SysUTF8ToNSString(ararat::SpotifyPlaybackStatus(contents)),
             @"permissions": rows, @"blocked": @(blocked), @"internal": @NO };
 }
 

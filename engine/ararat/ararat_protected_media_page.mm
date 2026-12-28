@@ -259,7 +259,7 @@ NSString* const kNoNetwork =
 
 - (void)gone {
   if (_client) {
-    _client->OnPageGone();
+    _client->OnPageTerminated();
   }
 }
 
