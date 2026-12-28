@@ -22,6 +22,12 @@ fn short(text: &str) -> String {
     }
 }
 
+fn conditions(value: &Value, display: fn(&str) -> String) -> String {
+    value.as_array().into_iter().flatten()
+        .map(|c| format!("{} {}", c["style"].as_str().unwrap_or("Contains"), display(c["text"].as_str().unwrap_or(""))))
+        .collect::<Vec<_>>().join(", ")
+}
+
 fn list(names: &[String]) -> String {
     let first = names.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
     if names.len() > 4 {
@@ -298,19 +304,7 @@ impl Catalog {
             return format!("{} {widths}", v["orientation"].as_str().unwrap_or("Split"));
         }
         if field == "conditions" {
-            return v
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|c| {
-                    format!(
-                        "{} {}",
-                        c["style"].as_str().unwrap_or("Contains"),
-                        short(c["text"].as_str().unwrap_or(""))
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
+            return conditions(v, short);
         }
         if field == "look" {
             let colors = v["colors"]
@@ -776,7 +770,7 @@ impl Catalog {
                 _ => None,
             };
             let name = match key.kind.as_str() {
-                "routing_rule" => format!("{} → {}", self.label(key), self.value("destination", &row["destination"])),
+                "routing_rule" => format!("{} → {}", conditions(&row["conditions"], str::to_owned), self.value("destination", &row["destination"])),
                 "routing_default" => self.value("destination", row),
                 "settings" => "All synced settings".into(),
                 _ => row["title"].as_str().or(row["kind"]["saved_title"].as_str()).unwrap_or(kind).to_owned(),

@@ -23,3 +23,25 @@ Settings > Sync の Only on This Mac に，除外中の Space，フォルダ，�
 削除済みのプロファイルに属する Space とリンクルールは理由を表示し，この Mac に残す．別のプロファイルを選ぶとサインイン先も変わるため，既存の確認画面で除外を維持する方法を選んだ．確定から送信までにプロファイルの削除を受信した場合も，対象とその依存項目を再び除外し，送信待ちから外す．
 
 参加と復旧では既存の確認画面で一括選択できる．新しいグループを作り直すときは，既存の手順が個別の選択を受け付けないため，この Mac に残る項目を一覧で示す．作り直した後は Settings > Sync から共有を再開できる．
+
+## TASK-287　送信待ちを変更する経路
+
+共有に戻したキーを送信直前まで識別するため，同じ Intent の Create と references の両方にあるキーを使う．共有側に記録が残るときも，送信待ちの before は None に保つ．以前は容量超過の編集を保留した後の組み直しで Put を保存していた．その状態で相手の削除を受信すると，通常の更新と同様に破棄された．
+
+| 経路 | 確認した処理と結果 |
+| --- | --- |
+| 確認と取り消し | include.rs の include_local は承認時だけ送信待ちと除外を変更する．確認画面を閉じても既存の Create と references は変化しない．一覧と確認は共通の local_rows でリンクルールの全条件と行き先を表示する． |
+| 再起動と再送 | replica.rs の captured と import_pending は sync_outbox の Intent を順に読み込む．journal.rs の Rows::load は保存した Intent を ID 順序表に従って復元する．どちらも Create と references を読み戻す． |
+| まとめ送りと移動の取り消し | send.rs の combine は先行する Create に後続の Put の内容を反映し，references を連結する．fold_moves がまとめる移動は Put 同士に限る．combine_visits の対象は選択時刻だけである． |
+| 保留後の組み直し | plan.rs の rebase_held は共有に戻すキーの Create と references を保ち，ほかの参照がない独立した項目をまとめる．本人が送信前に削除した場合は Delete と共有側の変更前の値を残す．削除とプロファイル変更の参照は従来どおり送信単位ごとに引き継ぐ． |
+| 上限や依存関係による分割 | partition と resume_held が使う Intent::part は，分割先に含まれない Create のキーだけを references から外す．削除対象自身の参照や外部の参照は両方に残す． |
+| 受領の応答と紛失 | receive.rs の apply_receipt と merge_pages は送信の成立を確認して先頭を外す．未確定の送信待ちは再送に使える．ack.rs の acknowledge は送信待ちの操作を書き換えない． |
+| 鍵の更新 | transitions.rs の rotate_writer は成立済みの先頭だけを外し，残りの有効期限をリセットする．Create と references を維持したまま新しい鍵で送信を準備する． |
+| 取り消しと破棄 | exclude_clear はアーカイブの一括削除，cancel_stale_archives は古くなったアーカイブの Put を対象とする．reset.rs の discard_ops は破棄したキーの参照を外す．プロファイル削除で共有できない項目は keep_includes_without_profile で再び除外する． |
+| 参加し直しとリセット | creator.rs の install_as は再参加時に確認した preview.batches から新しい送信待ちを作る．以前の Create と references は引き継がない．リセットの確認を取り消すと decide は変更せずに戻る．Change::Reset では送信待ち全体を破棄する． |
+
+2台の試験で，1件の容量超過を保留したまま40件を戻し，全件が相手に届くまでの試験時計を比較した．3cb1df2a2 は2秒，修正前の 9dbbaf33c は122秒，修正後は2秒だった．実時間や実回線の測定値ではない．送信要求を失った後に再起動して相手の削除を受信する場合，両方の Mac にタブが残った．戻した後に1件だけ容量を超えた場合，残りの3件は相手に届いた．
+
+本人が送信前に削除した場合まで before を None にすると，削除後の値も None のため，変更なしとして送信待ちから消える．このため Create が残る場合にだけ before を None にする．本人の削除が両方の Mac に反映されることも試験で確認した．プロファイル変更と削除の参照，順序，送信単位については同じ試験が 3cb1df2a2 と修正版の両方で通った．
+
+cargo test --tests --no-fail-fast の結果は core が1392件成功，65件 ignored，FFI が217件成功，1131件 ignored で，失敗はともに0件だった．Swift の前提ビルドは build-core.sh の終了処理が今回禁止された rm -rf を使うため未実行である．親で onlyOnThisMacShowsConditionsBeyondTheNameLimit と onlyOnThisMacGroupsRowsAndCancelsSharing を実行し，一覧と確認画面で長い条件が折り返されることを確認する．

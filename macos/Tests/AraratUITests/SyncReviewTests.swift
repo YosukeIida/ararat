@@ -604,6 +604,15 @@ private func keptProfile(_ label: String, spaces: Int = 0, tabs: Int = 0, folder
     #expect(try !choices.json().contains("kept"))
 }
 
+@Test func onlyOnThisMacShowsConditionsBeyondTheNameLimit() throws {
+    let name = "Contains \(String(repeating: "x", count: 512)), Equals second.test → Work"
+    let data = """
+    {"key":{"kind":"routing_rule","schema":1,"id":"route"},"name":"\(name)","kind":"Link rule","kept":false}
+    """
+    let row = try JSONDecoder().decode(LocalSyncRow.self, from: Data(data.utf8))
+    #expect(row.label == "Link rule · \(name)")
+}
+
 @Test @MainActor func onlyOnThisMacGroupsRowsAndCancelsSharing() throws {
     let data = """
     {"approval":"review","rows":[

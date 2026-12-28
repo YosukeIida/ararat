@@ -12,7 +12,8 @@ struct LocalSyncRow: Decodable, Sendable {
     let reason: String?
     let oversized: OversizedRecord?
 
-    var label: String { "\(kind) · \(name.prefix(512))" }
+    var isRule: Bool { key.kind == "routing_rule" }
+    var label: String { "\(kind) · \(isRule ? name : String(name.prefix(512)))" }
 
     static func load(_ sync: WorkspaceSync) throws -> [Self] {
         try JSONDecoder().decode([Self].self, from: Data(sync.localSyncRows().utf8))
@@ -108,7 +109,8 @@ struct LocalSyncList: View {
                 ForEach(group, id: \.key) { row in
                     VStack(alignment: .leading) {
                         HStack {
-                            Text(verbatim: row.label).lineLimit(1)
+                            Text(verbatim: row.label).lineLimit(row.isRule ? nil : 1)
+                                .fixedSize(horizontal: false, vertical: true)
                             if let include {
                                 Button("Include Again…") { include([row.key]) }
                                     .accessibilityLabel(Text("Include \(row.label) Again"))
