@@ -4,7 +4,7 @@ title: 保護された音の再生が，長い時間と曲送りの繰り返し�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T19:52:16Z'
-updated_date: '2026-12-28T21:53:01Z'
+updated_date: '2026-12-28T22:57:42Z'
 labels: []
 dependencies: []
 priority: medium
@@ -19,7 +19,7 @@ owner の依頼（2026-12-29，t27t 経由）: Spotify が安定して再生で�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 1 時間の連続の再生で，意図しない停止が 0 回，時刻の差が 1 秒以内
+- [x] #1 1 時間の連続の再生で，意図しない停止が 0 回，時刻の差が 1 秒以内
 - [ ] #2 曲送りを 100 回続けても，最後の曲だけが鳴り，再生ページ，session，待っている要求が増え続けない
 - [ ] #3 browser，renderer，WebKit の process のメモリが，曲送りと時間に比例して増え続けない（値を記録する）
 - [x] #4 WebKit の異常終了と，区間の遅れや失敗を途中に入れても，利用者の 1 回の操作で再生に戻る
@@ -33,4 +33,6 @@ owner の依頼（2026-12-29，t27t 経由）: Spotify が安定して再生で�
 2026-12-29: 検査 7 件が届いた（48f1835e9．まだ build も実行もしていない）．60 分の再生，曲送り 100 回，鍵の交替 100 回（偽の再生ページ），遅れ・503・切断・異常終了からの復帰．メモリの傾きの暫定の合格値は 0.5 MiB/分と 0.3 MiB/回．0.0.16 の全検査の後に chromium-build-drm で流す
 
 2026-12-29: 手元の素材での結果（protected-media）: 遅れは自動で復帰，503・切断・WebKit の異常終了は読み込み直し 1 回で約 1.5 秒．曲送り 500 回は合格で，再生ページ，session，待っている要求は毎回元に戻る．**renderer のメモリが 1 回あたり約 0.09 MiB ずつ増え，500 回で 18 → 61 MB．落ち着いていない**（暫定の合格値 0.3 以下だが，増え続けるので合格にしない）．WebKit と GPU の process はほぼ一定．次: GC で戻るか，普通の Chromium の再生でも同じだけ増えるかを分ける．60 分の再生を実行中
+
+2026-12-29: **67 分の連続再生が合格**: 意図しない停止 0 回，報告の間隔は最大 0.26 秒，時刻の差は最大 0.36 秒．メモリは browser 75→76，renderer 18→19，GPU 15→19 MB，WebKit は 30 MB まで増えて 19 MB に戻った．残るのは，曲送りで renderer が 1 回 0.09 MiB ずつ増える件 → protected-media-memory（Codex xhigh）．記録: data/protected-stability/
 <!-- SECTION:NOTES:END -->
