@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "ararat/core/ararat_protected_media_fake_page.h"
-#include "ararat/core/ararat_protected_media_test.mojom.h"
+#include "ararat/core/ararat_protected_media_test.test-mojom.h"
 #include "ararat/core/ararat_protected_media_test_counts.h"
 #include "base/base64.h"
 #include "base/command_line.h"

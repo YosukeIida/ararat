@@ -207,7 +207,7 @@ test("protected_media_unittests") {
 
 mojom("protected_media_test_mojom") {
   testonly = true
-  sources = [ "ararat_protected_media_test.mojom" ]
+  sources = [ "ararat_protected_media_test.test-mojom" ]
 }
 
 source_set("protected_media_test_counts") {

@@ -2,7 +2,7 @@
 #include <utility>
 
 #include "ararat/core/ararat_protected_media_instances.h"
-#include "ararat/core/ararat_protected_media_test.mojom.h"
+#include "ararat/core/ararat_protected_media_test.test-mojom.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ref.h"
 #include "base/task/single_thread_task_runner.h"
