@@ -364,7 +364,7 @@ pub(super) fn admission_prior(db: &Connection, pins: &dyn PinStorage, retirement
     Ok(retired_for(db, pins, None, retirement, recovering)?.map(|(image, _)| image))
 }
 
-fn installed_image(db: &Connection) -> Result<(Image, Vec<u8>)> {
+pub(super) fn installed_image(db: &Connection) -> Result<(Image, Vec<u8>)> {
     let (raw, anchor): (Vec<u8>, Vec<u8>) = db.query_row(
         "SELECT image, anchor FROM sync_replica WHERE slot=0 AND NOT EXISTS (SELECT 1 FROM sync_replica WHERE slot=1)",
         [], |r| Ok((r.get(0)?, r.get(1)?)),
@@ -476,6 +476,12 @@ impl Image {
         Ok(same)
     }
 
+    pub(super) fn missing_keys_proof(&self, roster: &Roster, entries: &[Vec<u8>]) -> Result<Vec<u8>> {
+        let same = self.check_previous_group(roster)?;
+        if same && entries.is_empty() { return Err(invalid("Missing signed roster")); }
+        pack(&(roster.genesis_key, if same { entries } else { &[] }))
+    }
+
     fn older_or_conflicting(&self, group: Group, revision: u64, hash: Digest) -> Result<bool> {
         let prior = self.pin.manifest()?;
         Ok(fixed::<16>(&tuple::<6>(&prior.scope)?[2])? == group
@@ -546,9 +552,7 @@ impl Store {
             let tx = db.unchecked_transaction()?;
             let image = saved_image(&tx)?.0;
             if image.pin.stored.local != local || pins.read()?.is_some() { return Err(storage::StoreError::join_changed()); }
-            let same = image.check_previous_group(roster)?;
-            if same && entries.is_empty() { return Err(invalid("Missing signed roster")); }
-            let proof = pack(&(roster.genesis_key, if same { entries } else { &[] }))?;
+            let proof = image.missing_keys_proof(roster, entries)?;
             tx.execute("INSERT OR REPLACE INTO sync_retirement VALUES(1,?1,?2)", params![local, proof])?;
             retired(&tx, pins, None)?;
             tx.commit()?;

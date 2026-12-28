@@ -27,6 +27,7 @@ pub enum RecoveryStep {
 }
 
 pub struct Recovered {
+    revisions: Vec<Vec<u8>>,
     pub epoch: Epoch,
     pub secrets: EpochSecrets,
     pub not_removed: Vec<Device>,
@@ -37,6 +38,24 @@ pub struct Recovered {
 }
 
 struct Pending<'a>(&'a Connection, &'a dyn PinStorage, Option<creator::Retirement>);
+
+struct Restored<'a>(&'a Pending<'a>, &'a [u8], &'a Recovered);
+
+impl saved::Writer for Restored<'_> {
+    fn transaction(&self) -> Result<Transaction<'_>> {
+        let Restored(pending, expected, done) = self;
+        let tx = Transaction::new_unchecked(pending.0, TransactionBehavior::Immediate)?;
+        let (image, anchor) = creator::installed_image(&tx)?;
+        let local = image.pin.stored.local;
+        if anchor != *expected || local == done.device || pending.1.read()?.is_some() {
+            return Err(uncertain());
+        }
+        let proof = image.missing_keys_proof(done.epoch.roster(), &done.revisions)?;
+        tx.execute("INSERT INTO sync_retirement VALUES(1,?1,?2)", params![local, proof])?;
+        creator::admission_prior(&tx, pending.1, pending.2, true)?;
+        Ok(tx)
+    }
+}
 
 impl saved::Writer for Pending<'_> {
     fn transaction(&self) -> Result<Transaction<'_>> {
@@ -471,6 +490,7 @@ impl RecoveryPlan {
             .filter(|id| !self.keep.contains(id) && (self.lost.contains(id) || self.reviewed.contains(id)))
             .collect();
         Ok(Confirmation::Joined(Recovered {
+            revisions: bootstrap.revisions,
             epoch: Epoch::from_roster(Arc::new(roster), next, &secrets.content)?,
             secrets,
             device: self.device,
@@ -708,10 +728,16 @@ impl RecoveryPlan {
                 }
                 return Ok(RecoveryStep::Review);
             }
-            let rejoin = prior.is_ok_and(|r| r.is_some());
+            let restore = if saved_epoch.is_some() && prior.as_ref().is_err_and(|e| e.0 == "Recovery already installed")
+                && pins.read()?.is_none() && !db.query_row("SELECT EXISTS(SELECT 1 FROM sync_retirement)", [], |r| r.get::<_, bool>(0))? {
+                Some(creator::installed_image(db)?.1)
+            } else { None };
+            let rejoin = restore.is_some() || prior.is_ok_and(|r| r.is_some());
             let mut record = Record::recovery(db, rejoin)?;
             let client = &client.for_recovery_cancel();
-            if !record.pending() {
+            if restore.is_some() {
+                if record.pending() { return Err(uncertain()); }
+            } else if !record.pending() {
                 saved::Writer::transaction(&pending)?.rollback()?;
                 if !rejoin && !cancel {
                     let notice = client.verify_retirement(operator);
@@ -757,7 +783,11 @@ impl RecoveryPlan {
                                     job.expires = 0;
                                     job.body = array([bytes(admission.hash), Value::Null, Value::Null]);
                                 }
-                                record.save(&pending, &keys.signing, &job, true)?;
+                                if let Some(anchor) = restore {
+                                    record.save(&Restored(&pending, &anchor, &done), &keys.signing, &job, true)?;
+                                } else {
+                                    record.save(&pending, &keys.signing, &job, true)?;
+                                }
                                 done.approval = done.not_removed.is_empty().then_some(self.approval);
                                 return Ok(RecoveryStep::Joined(done));
                             }
@@ -1116,6 +1146,11 @@ fn recovery_requires_both_empty_before_install() -> Result<()> {
 }
 
 #[test]
+fn restored_member_requires_confirmed_join_before_rebuilding_recovery() -> Result<()> {
+    recovery_restart("restored_member")
+}
+
+#[test]
 fn reconfirmed_join_resumes_the_earlier_admission() -> Result<()> {
     recovery_restart("plan")
 }
@@ -1267,6 +1302,26 @@ fn recovery_restart(case: &str) -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let pins = Arc::new(Pins::default());
     let open = || Store::open_pinned(&dir.path().join("w.sqlite"), None, pins.clone());
+    if case == "restored_member" {
+        open().unwrap().0.with_replica_connection(|db, _| ack_test::install(db, &Pins::default()))?;
+        let resume = |epoch| plan.advance_with(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator),
+            dir.path(), false, Some(epoch), None, &mut false, |_| panic!());
+        let check = |joined| open().unwrap().0.with_replica_connection(|db, pins| {
+            assert!(pins.read()?.is_none());
+            assert_eq!(db.query_row("SELECT EXISTS(SELECT 1 FROM sync_retirement)", [], |r| r.get::<_, bool>(0))?, joined);
+            let record = Record::recovery(db, true)?;
+            assert_eq!(record.pending(), joined);
+            if joined { assert!(record.job(&candidate.sign)?.phase == Phase::Committed); }
+            Ok(())
+        });
+        assert!(resume(2).is_err());
+        check(false)?;
+        for _ in 0..2 {
+            assert!(matches!(resume(1)?, RecoveryStep::Joined(_)));
+            check(true)?;
+        }
+        return Ok(());
+    }
     let returned = matches!(case, "returned" | "cleared" | "matrix" | "newer" | "newer_cancel");
     let old = Pins::default();
     if returned {

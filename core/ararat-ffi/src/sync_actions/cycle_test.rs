@@ -10611,7 +10611,7 @@ fn retired_approval_after_add() { finish_after_corrupt(false, true); }
 #[ignore]
 fn retired_approval_after_rotation() { finish_after_corrupt(true, true); }
 
-fn finish_reopen_after_rewrite_case(rotate: bool, restore: bool) {
+fn finish_reopen_after_rewrite_case(rotate: bool, restore: bool, member: bool) {
     let (a, owner, dir, group) = creator();
     let mut ka = group.credential_bytes().unwrap();
     let lost = if rotate {
@@ -10626,6 +10626,15 @@ fn finish_reopen_after_rewrite_case(rotate: bool, restore: bool) {
     };
     let (b, mac) = second(&dir, "recover");
     let path = dir.join("recover.sqlite");
+    let (b, mac) = if member {
+        let peer = admit(&a, &owner, &group, &b, &mac, dir.join("original").display().to_string());
+        install(&peer, &mac).unwrap();
+        settle_copy(&b, &mac, &mut peer.1.credential_bytes().unwrap());
+        settle_copy(&a, &owner, &mut ka);
+        drop(b);
+        let empty = Arc::new(Mac::default());
+        (open(&path, empty.clone()), empty)
+    } else { (b, mac) };
     let before = tabs(&b);
     b.create_tab("w".into(), "https://reopen-unsent.test".into()).unwrap();
     let created = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
@@ -10700,19 +10709,23 @@ fn finish_reopen_after_rewrite_case(rotate: bool, restore: bool) {
 
 #[test]
 #[ignore]
-fn finish_reopen_after_rewrite() { finish_reopen_after_rewrite_case(false, false); }
+fn finish_reopen_after_rewrite() { finish_reopen_after_rewrite_case(false, false, false); }
 
 #[test]
 #[ignore]
-fn finish_rotate_reopen_after_rewrite() { finish_reopen_after_rewrite_case(true, false); }
+fn finish_rotate_reopen_after_rewrite() { finish_reopen_after_rewrite_case(true, false, false); }
 
 #[test]
 #[ignore]
-fn restored_approval_after_add() { finish_reopen_after_rewrite_case(false, true); }
+fn restored_approval_on_previous_member() { finish_reopen_after_rewrite_case(false, true, true); }
 
 #[test]
 #[ignore]
-fn restored_approval_after_rotation() { finish_reopen_after_rewrite_case(true, true); }
+fn restored_approval_after_add() { finish_reopen_after_rewrite_case(false, true, false); }
+
+#[test]
+#[ignore]
+fn restored_approval_after_rotation() { finish_reopen_after_rewrite_case(true, true, false); }
 
 fn removed_after_corrupt(rotate: bool) {
     let (a, owner, dir, group) = creator();
