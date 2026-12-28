@@ -1,10 +1,10 @@
 ---
 id: TASK-048
 title: 初回同期で項目を共有しない選択を，範囲が分かり，後から戻せる操作にする
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T16:08:23Z'
-updated_date: '2026-12-28T00:34:15Z'
+updated_date: '2026-12-28T10:57:46Z'
 labels: []
 dependencies: []
 priority: medium
@@ -20,12 +20,12 @@ ordinal: 54000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 同期から外れるものが，選ぶ前に名前の一覧で示される
-- [ ] #2 同期を有効にする前なら，選択を取り消して元に戻せる
-- [ ] #3 使われない core の処理が残っていない
-- [ ] #4 同期から外した space で新しいタブを開く，共有タブを移す，規則の行き先にする，のどれをしても，その Mac の送信が止まらない
-- [ ] #5 同期から外したフォルダと分割に新しいタブを作る，共有タブを移す，外したプロファイルに space を作る，のどれをしても，その Mac の送信が止まらない
-- [ ] #6 この Mac だけの space で開いたタブが，共有の Today に送られない
+- [x] #1 同期から外れるものが，選ぶ前に名前の一覧で示される
+- [x] #2 同期を有効にする前なら，選択を取り消して元に戻せる
+- [x] #3 使われない core の処理が残っていない
+- [x] #4 同期から外した space で新しいタブを開く，共有タブを移す，規則の行き先にする，のどれをしても，その Mac の送信が止まらない
+- [x] #5 同期から外したフォルダと分割に新しいタブを作る，共有タブを移す，外したプロファイルに space を作る，のどれをしても，その Mac の送信が止まらない
+- [x] #6 この Mac だけの space で開いたタブが，共有の Today に送られない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -66,4 +66,6 @@ TASK-041 の報告（syncstall-3.md）では，この Mac だけの space で開
 2026-12-28: 最後のレビューは止める指摘なし．大きさの検査の直しも入れ，core の全試験が合格．0.0.14 の束 = pstack/keep-local-review-4/work．残り: Swift と中継の全件，VM
 
 ��Done にする前に，受け入れ条件ごとの証拠を確かめる
+
+2026-12-28: 0.0.14（7a9f4e628）で公開済み．条件ごとの証拠: #1 と #2 は最初の確認の画面（SyncReview.swift）で，この Mac だけに残る物が名前の一覧で出て，同期を始める前なら Include … Again で戻せる．始めた後は Settings > Sync の Only on This Mac から戻せる（TASK-287）．中に物が入る大きすぎる記録は外せない（TASK-045）ので，押した結果で隠れて外れる物は無い．#3 は，外す計算（initial.rs の dependents）を参加と送信の両方が使い，使われない code の警告（全 24 件）のうち，この機能の code は 0 件（23 件は試験の sync_stall.rs，1 件は TASK-214 で消す merge.rs の advance_checkpoint）．#4〜#6 は keep_local_test.rs と sync_stall.rs の 6 件（898bb0c0c．直す前はどれも失敗）．限界: 実際の画面で，本番の中継を使った確認はしていない
 <!-- SECTION:NOTES:END -->

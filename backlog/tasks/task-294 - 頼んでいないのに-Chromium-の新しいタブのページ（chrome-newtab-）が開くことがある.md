@@ -1,10 +1,10 @@
 ---
 id: TASK-294
 title: 頼んでいないのに Chromium の新しいタブのページ（chrome://newtab/）が開くことがある
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T22:12:25Z'
-updated_date: '2026-12-28T01:07:50Z'
+updated_date: '2026-12-28T07:51:26Z'
 labels: []
 dependencies: []
 priority: medium
@@ -22,9 +22,9 @@ owner の報告（2026-12-28，画面の写しあり）: 新しいタブを開�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 どの経路（拡張機能の tabs.create，Dock からの再表示，タブが無い窓など）で出るかが分かっている
-- [ ] #2 Add Split View と，利用者がアドレスを入れた時を除いて，このページが勝手に出ない
-- [ ] #3 このページが出ている時は，対応する行がサイドバーにあり，選択されている
+- [x] #1 どの経路（拡張機能の tabs.create，Dock からの再表示，タブが無い窓など）で出るかが分かっている
+- [x] #2 Add Split View と，利用者がアドレスを入れた時を除いて，このページが勝手に出ない
+- [x] #3 このページが出ている時は，対応する行がサイドバーにあり，選択されている
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -41,4 +41,6 @@ owner の報告（2026-12-28，画面の写しあり）: 新しいタブを開�
 2026-12-28: 作り直した直しが届いた（0f4eb1758）．ページを隠す変更はやめ，渡し損ねた行の ID を再送する．新しいタブを置き換える拡張機能と，明示した URL は今までどおり．0.0.14 の束（batch-014）に入れた．残り: Swift，エンジンの build，VM（ext-windows の prepare-hidden ほか）
 
 2026-12-28: VM 27 の対象の項目（gate054，37 件）に合格．残り: 0.0.14 の全検査（27，26.4）
+
+2026-12-28: 0.0.14 を Stable に公開した（7a9f4e628）．Rust 1,612，Swift 1,668，中継 1,178，全 VM（27 と 26.4 が各 194．gate061）に合格
 <!-- SECTION:NOTES:END -->

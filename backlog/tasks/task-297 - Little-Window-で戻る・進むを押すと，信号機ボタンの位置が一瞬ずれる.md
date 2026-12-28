@@ -1,10 +1,10 @@
 ---
 id: TASK-297
 title: Little Window で戻る・進むを押すと，信号機ボタンの位置が一瞬ずれる
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T23:02:31Z'
-updated_date: '2026-12-28T01:22:45Z'
+updated_date: '2026-12-28T07:51:26Z'
 labels: []
 dependencies: []
 priority: medium
@@ -39,4 +39,6 @@ owner の報告（2026-12-28，MacBook，0.0.12）: Little Window（x.com）の�
 2026-12-28: VM 27（gate054）で，題の変更，戻る，進む，再読み込みの間は，描くたびの位置が動かないことを Little Window とプライベートのポップアップで確認．画像も正しい．残り: プライベートのポップアップを開いた直後の最初の記録だけ 11 ポイントずれた（0.138 秒後に 0）．描かれたかは未確認．lights-at-open（Codex medium）が調べている
 
 2026-12-28: VM 27（gate055）で，開いた最初の 1 コマからドラッグまで，Little Window とプライベートのポップアップを 3 回ずつ，描画の方式 2 通りで確認．描かれた位置は全部同じ．前の 11 ポイントは，描く前の配置の途中の値だった（試験で，配置の途中は 8 ずれ，描く時は 0）．残り: 0.0.14 の全検査
+
+2026-12-28: 0.0.14 を Stable に公開した（7a9f4e628）．Rust 1,612，Swift 1,668，中継 1,178，全 VM（27 と 26.4 が各 194．gate061）に合格
 <!-- SECTION:NOTES:END -->

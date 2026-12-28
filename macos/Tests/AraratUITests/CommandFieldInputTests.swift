@@ -50,12 +50,13 @@ struct CommandFieldInputTests {
         #expect(recorder.commands == [#selector(NSResponder.insertNewline(_:))])
     }
 
-    @Test func markedReturnAndArrowsStayWithTheInputMethod() {
+    @Test func forwardedCommandsStayWithTheInputMethodDuringConversion() {
         let controller = CommandBarController()
         controller.open(mode: .newTab, prefill: nil, store: nil)
         let coordinator = CommandTextField.Coordinator(controller: controller)
         let editor = CommandFieldEditor()
-        editor.setMarkedText("こん", selectedRange: NSRange(location: 2, length: 0),
+        let converted = NSAttributedString(string: "今", attributes: [.underlineStyle: NSUnderlineStyle.thick.rawValue])
+        editor.setMarkedText(converted, selectedRange: NSRange(location: 0, length: 1),
                              replacementRange: NSRange(location: NSNotFound, length: 0))
         for selector in [#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.moveUp(_:)),
                          #selector(NSResponder.moveDown(_:)), #selector(NSResponder.cancelOperation(_:))] {
