@@ -4,7 +4,7 @@ title: Ararat を開き直すたびに，期限の無い Cookie が消えて，�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T15:33:46Z'
-updated_date: '2026-12-28T15:36:05Z'
+updated_date: '2026-12-28T15:43:54Z'
 labels: []
 dependencies: []
 priority: medium
@@ -30,4 +30,6 @@ TASK-168 の調査（reports/protected-media-second-final.txt と docs/protected
 2026-12-29: Codex（session-cookies，medium）に出した．決定: Restore windows and tabs の時は残し，Open a new window の時とプライベートは残さない（Chrome に合わせる）．消したはずの Cookie が戻る道があれば止まる
 
 2026-12-29: 原因を確認: 起動の設定を DEFAULT に固定している（Chromium 自身の窓の復元を止めるため）ので，次の起動で消える．そのまま直すと，前の版で消えるはずだった Cookie が更新の直後にまとめて戻る．決定: 更新の後の最初の起動だけは今までどおり消し，次から設定に従う（プロファイルごとに Chromium の pref を 1 つ足す）．「今回だけ許可」などの一時的な権限は Chrome と同じにする
+
+2026-12-29: 直しが届いた（session-cookies，8ac1fb456）．Ararat の設定を，Chromium の復元の判定に渡す形．親が差分を読み，エンジンの build と browser test 8 件を流している．レビュー中（session-cookies-review，Claude medium）．限界: 前の版に戻してから更新し直すと，前の版の Cookie が戻りうる
 <!-- SECTION:NOTES:END -->
