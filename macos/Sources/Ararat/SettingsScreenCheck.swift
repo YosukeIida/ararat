@@ -217,6 +217,7 @@ final class SettingsScreenCheck {
     var littleSpaceTitle = ""
     var littlePageLive = ""
     var littleOpening: LittleWindowController?
+    var closeAfterWaits = 0
     // U27w: the Websites check's fixture origins, profile and the values its phases carry over.
     var websiteSecureBase = ""
     var websitePlainBase = ""
