@@ -12,6 +12,7 @@ inline constexpr char kMediaStores[] = "ararat.protected_media";
 bool HasMediaStores();
 void PrepareMediaStores(NSString* pending);
 void AfterMediaRecovery(dispatch_block_t ready);
+void ClearPlaybackData(void (^done)(bool));
 void DeleteProfileMedia(const base::FilePath& path, bool finish, void (^done)(bool));
 std::unique_ptr<ProtectedMediaPage> OpenMediaPage(content::BrowserContext* context,
                                                   ProtectedMediaPage::Client* client);

@@ -347,6 +347,8 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (void)windowHost:(id<ARWindowHostAPI>)host discardQuitTab:(id<ARTabAPI>)tab;
 - (void)peekStateChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)siteStateChangedForWindowHost:(id<ARWindowHostAPI>)host;
+- (void)windowHost:(id<ARWindowHostAPI>)host spotifyPlayback:(NSString*)status forTab:(id<ARTabAPI>)tab
+    NS_SWIFT_NAME(windowHost(_:spotifyPlayback:forTab:));
 - (void)mediaSessionsChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)extensionActionsChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host downloadsChanged:(NSArray<NSDictionary<NSString*, id>*>*)items newDownload:(nullable NSString*)identifier flight:(BOOL)flight;
@@ -585,6 +587,8 @@ BOOL AraratSetSiteException(NSString* profile, NSString* origin, NSString* kind,
 // not a count, and is always called.
 __attribute__((visibility("default")))
 void AraratClearSiteData(NSString* profile, NSString* origin, void (^completion)(uint64_t failedDataTypes));
+__attribute__((visibility("default")))
+void AraratClearPlaybackData(void (^completion)(bool));
 // Replies on the UI thread with rows {id: sync GUID, name, selected}. An uncreated regular
 // profile gets unselected built-in choices. The list is empty for invalid, guest or system
 // profiles, or when no search service or choices are available.

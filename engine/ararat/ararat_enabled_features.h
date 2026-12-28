@@ -8,7 +8,8 @@
 namespace ararat {
 
 std::string MergeEnabledFeatures(std::string_view features,
-                                 std::vector<const char*>& arguments);
+                                 std::vector<const char*>& arguments,
+                                 bool spotify_playback);
 
 }  // namespace ararat
 

@@ -28,6 +28,42 @@ struct SettingsWebsitesSection: View {
 
     var body: some View {
         VStack(spacing: SettingsMetrics.cardGap) {
+            SettingsGroupCard(heading: "Spotify") {
+                SettingsCardRow(first: true, hit: model.highlighted == SettingsModel.spotifyID,
+                                marker: SettingsModel.rowMarker(SettingsModel.spotifyID)) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(SettingsModel.spotifyTitle)
+                        Text(SettingsModel.spotifyDetail).font(.caption).foregroundStyle(.secondary)
+                            .background(SettingsMarker(id: "spotify-explanation"))
+                    }.frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    Toggle(SettingsModel.spotifyTitle, isOn: Binding(
+                        get: { model.spotifyPlayback }, set: model.setSpotifyPlayback
+                    )).labelsHidden().toggleStyle(.switch).fixedSize()
+                        .background(SettingsMarker(id: "spotify-switch"))
+                }.id(SettingsModel.spotifyID)
+                SettingsCardRow(hit: model.highlighted == SettingsModel.playbackClearID,
+                                marker: SettingsModel.rowMarker(SettingsModel.playbackClearID)) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(SettingsModel.playbackClearTitle)
+                        Group {
+                            switch model.playbackClear {
+                            case .idle: Text("Playback data stays in your Mac’s Library even if you delete Ararat.")
+                            case .clearing: Text("Clearing playback data…")
+                            case .failed: Text("Some playback data couldn’t be cleared. Try again.")
+                            case .cleared:
+                                if case .failed(_, _, true) = model.profileDeletionState {
+                                    Text("Playback data cleared. Click Retry in Profiles.")
+                                } else {
+                                    Text("Playback data cleared.")
+                                }
+                            }
+                        }.font(.caption).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    Button(role: .destructive) { model.clearPlaybackData() } label: {
+                        Text(model.playbackClear == .failed ? "Try Again…" : "Clear…").foregroundStyle(SettingsColor.destructive)
+                    }.fixedSize().disabled(model.playbackClear == .clearing)
+                }.id(SettingsModel.playbackClearID)
+            }
             SettingsGroupCard(heading: "For every site", marker: SettingsModel.rowMarker(SettingsModel.websitesDefaultsCardID)) {
                 ForEach(Array(SitePermissionKind.allCases.enumerated()), id: \.offset) { index, kind in
                     SettingsCardRow(first: index == 0,

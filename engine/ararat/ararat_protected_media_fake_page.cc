@@ -86,7 +86,7 @@ void FakeProtectedMediaPages::MakeReady() {
 }
 
 void FakeProtectedMediaPages::Crash() {
-  page_->Later(&ProtectedMediaPage::Client::OnPageGone);
+  page_->Later(&ProtectedMediaPage::Client::OnPageTerminated);
 }
 
 void FakeProtectedMediaPages::Send(base::DictValue message) {

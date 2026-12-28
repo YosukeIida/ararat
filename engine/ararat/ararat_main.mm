@@ -697,10 +697,14 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   bool reverse = false;
   bool webstore_fixture = false;
   bool webstore_live = false;
+  bool spotify_playback = g_ararat_callbacks.spotify_playback;
   for (int i = 1; i < argc; ++i) {
     if (!argv[i]) continue;
     if (strcmp(argv[i], "--") == 0) break;
     if (strcmp(argv[i], "--ararat-check=profiles") == 0) profiles = true;
+    if (ararat::MediaStoreCheckEnabled() &&
+        strcmp(argv[i], "--enable-features=AraratProtectedMedia") == 0)
+      spotify_playback = true;
     if (strcmp(argv[i], "--ararat-check=webstore-fixture") == 0) webstore_fixture = true;
     if (strcmp(argv[i], "--ararat-check=webstore-live") == 0) webstore_live = true;
     if (strncmp(argv[i], "--ararat-cross-window-reverse-check=", 36) == 0) reverse = true;
@@ -798,7 +802,7 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   // The feature list is inserted before any `--` terminator so Chrome reads it as a switch.
   const std::string enabled_features = ararat::MergeEnabledFeatures(
       "UniversalOptOut,UniversalOptOutSettings,GlobalPrivacyControlApi,DocumentPipStandaloneWindow,BrowserInitiatedAutomaticPictureInPicture",
-      browser_args);
+      browser_args, spotify_playback);
   browser_args.insert(browser_args.begin() + 1, enabled_features.c_str());
   bool has_no_startup_window = false;
   for (const char* arg : browser_args) {

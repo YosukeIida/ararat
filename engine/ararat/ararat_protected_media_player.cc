@@ -52,7 +52,7 @@ constexpr net::NetworkTrafficAnnotationTag kTraffic =
       }
       policy {
         cookies_allowed: NO
-        setting: "Off unless --enable-features=AraratProtectedMedia is given."
+        setting: "Play Spotify with the macOS player in Settings > Websites."
         policy_exception_justification: "Off by default."
       })");
 
@@ -100,6 +100,11 @@ void ProtectedMediaPlayer::End(std::string_view why) {
     return;
   }
   const bool waited_for_key = waits_for_key();
+  if (document_->playback_status() == "player") {
+    if (why == "key-late" || why == "segment")
+      document_->SetPlaybackStatus("network");
+    if (why == "webkit-error") document_->SetPlaybackStatus("stopped");
+  }
   client_->OnError();
   client_.reset();
   page_rate_ = 0;
@@ -215,6 +220,15 @@ void ProtectedMediaPlayer::OnFetched(int task,
   }
   if (whole) {
     fetch.bytes = std::move(bytes);
+  } else if (const auto& status = fetch.loader->CompletionStatus();
+             client_ && status && status->cors_error_status &&
+             status->cors_error_status->cors_error ==
+                 network::mojom::CorsError::kInvalidLocalNetworkAccess &&
+             status->cors_error_status->inconsistent_address_space ==
+                 network::mojom::IPAddressSpace::kPublic &&
+             status->cors_error_status->resource_address_space ==
+                 network::mojom::IPAddressSpace::kUnknown) {
+    document_->SetPlaybackStatus("proxy");
   }
   document_->FinishRequest(fetch.request, whole);
 }

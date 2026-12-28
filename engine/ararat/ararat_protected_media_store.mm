@@ -430,6 +430,84 @@ void AfterMediaRecovery(dispatch_block_t ready) {
   });
 }
 
+void ClearPlaybackData(Result done) {
+  const auto* command = base::CommandLine::ForCurrentProcess();
+  if ((command->HasSwitch("ararat-check") || command->HasSwitch("ararat-screen")) &&
+      !MediaStoreCheckEnabled())
+    return done(false);
+  Enqueue(^{
+    auto complete = ^(bool ok) {
+      done(ok);
+      Next();
+    };
+    if (@available(macOS 14.0, *)) {
+      Class stores = WebKit();
+      if (!stores || Bundle().empty()) return complete(false);
+      auto pending = Stores().Clone();
+      auto kept = std::make_shared<Records>();
+      for (auto [key, value] : pending) {
+        if (!Valid(key, value)) continue;
+        if (Field(value.GetDict(), "owner") == Bundle())
+          value.GetDict().Set("pending", true);
+        else
+          kept->Set(key, value.Clone());
+      }
+      pending.Set("lost", true);
+      auto original = std::make_shared<Records>(Stores().Clone());
+      Save(std::move(pending), ^(bool saved) {
+        if (!saved) {
+          State()->SetDict(kMediaStores, std::move(*original));
+          return complete(false);
+        }
+        g_ararat_clear_media_licenses = &Clear;
+        while (!Pages().empty()) (*Pages().begin()->second.begin())->Stop();
+        __block bool waiting = true;
+        auto active = ^{
+          return waiting && g_browser_process && !g_browser_process->IsShuttingDown();
+        };
+        auto finish = ^(bool empty) {
+          if (!active()) return;
+          waiting = false;
+          if (!empty) return complete(false);
+          auto before = std::make_shared<Records>(Stores().Clone());
+          Save(std::move(*kept), ^(bool ok) {
+            if (!ok) State()->SetDict(kMediaStores, std::move(*before));
+            complete(ok);
+          });
+        };
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(),
+                       ^{ finish(false); });
+        auto matches = ^(NSUUID* uuid) {
+          return [uuid.UUIDString characterAtIndex:14] == (MediaStoreCheckEnabled() ? '8' : '4');
+        };
+        [stores fetchAllDataStoreIdentifiers:^(NSArray<NSUUID*>* identifiers) {
+          if (!active()) return;
+          if (!identifiers) return finish(false);
+          dispatch_group_t removals = dispatch_group_create();
+          for (NSUUID* uuid in identifiers) {
+            if (!matches(uuid)) continue;
+            dispatch_group_enter(removals);
+            [stores removeDataStoreForIdentifier:uuid completionHandler:^(NSError*) {
+              dispatch_group_leave(removals);
+            }];
+          }
+          dispatch_group_notify(removals, dispatch_get_main_queue(), ^{
+            if (!active()) return;
+            [stores fetchAllDataStoreIdentifiers:^(NSArray<NSUUID*>* remaining) {
+              for (NSUUID* uuid in remaining) {
+                if (matches(uuid)) return finish(false);
+              }
+              finish(remaining != nil);
+            }];
+          });
+        }];
+      });
+    } else {
+      complete(false);
+    }
+  });
+}
+
 void DeleteProfileMedia(const base::FilePath& path, bool finish, Result done) {
   if (!HasMediaStores()) return done(true);
   const auto name = path.BaseName().value();

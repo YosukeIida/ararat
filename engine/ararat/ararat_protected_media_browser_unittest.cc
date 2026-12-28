@@ -675,6 +675,7 @@ TEST_F(ProtectedMediaBrowserTest, OneUsableKeyDoesNotAnswerForAnother) {
   EXPECT_EQ(player->errors, 0);
   task_environment()->FastForwardBy(base::Seconds(2));
   EXPECT_EQ(player->errors, 1);
+  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "network");
   EXPECT_EQ(pages_.Count("stop"), 1);
 }
 
@@ -705,10 +706,31 @@ TEST_F(ProtectedMediaBrowserTest, ASessionWithoutAKeyIsAnErrorEvenIfClosed) {
       "usable", false));
   Settle();
   EXPECT_TRUE(cdm->Close(session)->success);
+  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "refused");
   task_environment()->FastForwardBy(base::Seconds(14));
   EXPECT_EQ(player->errors, 0);
   task_environment()->FastForwardBy(base::Seconds(2));
   EXPECT_EQ(player->errors, 1);
+  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "refused");
+}
+
+TEST_F(ProtectedMediaBrowserTest, ClearingAnOpenPlayerLeavesAReasonUntilTheNextLoad) {
+  auto player = Load();
+  std::vector<std::string> changes;
+  auto subscription = SpotifyPlaybackChanges().Add(base::BindLambdaForTesting(
+      [&](content::WebContents* contents, std::string_view status) {
+        EXPECT_EQ(contents, web_contents());
+        changes.emplace_back(status);
+      }));
+  document()->OnPageGone();
+  Settle();
+  EXPECT_EQ(player->errors, 1);
+  task_environment()->FastForwardBy(base::Seconds(6));
+  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "cleared");
+  auto next = Load();
+  EXPECT_TRUE(next->remote.is_connected());
+  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "player");
+  EXPECT_EQ(changes, (std::vector<std::string>{"cleared", "player"}));
 }
 
 TEST_F(ProtectedMediaBrowserTest, ANewLoadHasDeadlinesOfItsOwn) {
@@ -731,6 +753,7 @@ TEST_F(ProtectedMediaBrowserTest, APageThatIsNeverReadyIsAnError) {
   task_environment()->FastForwardBy(base::Seconds(2));
   EXPECT_EQ(player->errors, 1);
   EXPECT_FALSE(pages_.alive());
+  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "unavailable");
 
   auto again = Load();
   pages_.MakeReady();
@@ -748,6 +771,7 @@ TEST_F(ProtectedMediaBrowserTest, PlaylistsThatAreNotHlsDataOrTooLongAreRefused)
         Playlist(kMegabyte + 1)}) {
     auto player = Load(url);
     EXPECT_FALSE(player->remote.is_connected());
+    EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "format");
   }
   EXPECT_EQ(pages_.created(), 0);
   EXPECT_TRUE(Load(Playlist(kMegabyte))->remote.is_connected());

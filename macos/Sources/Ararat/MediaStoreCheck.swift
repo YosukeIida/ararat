@@ -26,6 +26,11 @@ enum MediaStoreCheck {
                 engine.checkMediaStore(step) { done.resume(returning: $0) }
             }
         }
+        func clearPlayback() async -> Bool {
+            await withCheckedContinuation { done in
+                EngineSiteSettingsHost.shared.clearPlaybackData { done.resume(returning: $0) }
+            }
+        }
         func clear(_ name: String, _ range: ClearBrowsingRange = .allTime,
                    _ types: ClearBrowsingTypes = .cookies) async -> UInt64 {
             await withCheckedContinuation { done in
@@ -67,8 +72,11 @@ enum MediaStoreCheck {
             guard await probe.clearConfirmedSiteData(origin: site, profile: target) == "Some data could not be cleared." else { return false }
             if scenario == "failure" {
                 guard await check("retained"),
-                      await probe.clearConfirmedSiteData(origin: site, profile: target) == nil else { return false }
-                return await check("removed")
+                      await probe.clearConfirmedSiteData(origin: site, profile: target) == nil,
+                      await check("removed"), await check("playing"),
+                      await clearPlayback() == false, await check("retry"),
+                      await clearPlayback() else { return false }
+                return await check("reset")
             }
             probe.openPrivacyPane()
             probe.openClearSheet()
@@ -89,9 +97,13 @@ enum MediaStoreCheck {
         while case .running = deletion.state { try await Task.sleep(for: .milliseconds(50)) }
         if scenario == "lost" {
             guard case .failed(target, let message) = deletion.state,
-                  message.contains("Some data could not be cleared."),
-                  deletion.pending?.directory == target else { return false }
-            return await check("unchanged")
+                  message.contains("Spotify playback data"), message.contains("Settings › Websites"),
+                  deletion.pending?.directory == target, await check("unchanged") else { return false }
+            guard await clearPlayback(), await check("reset") else { return false }
+            try deletion.retry()
+            while case .running = deletion.state { try await Task.sleep(for: .milliseconds(50)) }
+            guard case .deleted(target, _) = deletion.state else { return false }
+            return deletion.pending == nil
         }
         guard case .deleted(target, _) = deletion.state, deletion.pending == nil else { return false }
         if scenario == "unused" { return await check("empty") }

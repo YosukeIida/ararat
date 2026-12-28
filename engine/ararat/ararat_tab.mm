@@ -1,4 +1,5 @@
 #include "ararat/core/ararat_tab.h"
+#include "ararat/core/ararat_protected_media_host.h"
 #include "ararat/core/ararat_site_state.h"
 
 #include <algorithm>
@@ -326,8 +327,20 @@ class TabContentsObserver : public content::WebContentsObserver,
     AraratObservePasswordOffer(contents, base::BindRepeating(^{
       [[weak_tab ownerHost] queuePasswordOfferChanged];
     }));
+    if (ararat::IsProtectedMediaAvailable()) {
+      playback_ = ararat::SpotifyPlaybackChanges().Add(base::BindRepeating(
+          &TabContentsObserver::PlaybackChanged, base::Unretained(this)));
+    }
+  }
+  void PlaybackChanged(content::WebContents* contents, std::string_view status) {
+    if (contents != web_contents()) return;
+    ARTab* tab = tab_;
+    ARWindowHost* host = [tab ownerHost];
+    if ([host.delegate respondsToSelector:@selector(windowHost:spotifyPlayback:forTab:)])
+      [host.delegate windowHost:host spotifyPlayback:base::SysUTF8ToNSString(status) forTab:tab];
   }
   void Stop() {
+    playback_ = {};
     ResetMedia();
     language_observation_.Reset();
     favicon_observation_.Reset();
@@ -548,6 +561,9 @@ class TabContentsObserver : public content::WebContentsObserver,
         [tab_ reserveSwitcherThumbnail];
     }
     if (navigation->HasCommitted() && navigation->IsInPrimaryMainFrame()) {
+      if (!navigation->IsSameDocument() && !navigation->IsErrorPage() &&
+          ararat::SpotifyPlaybackStatus(web_contents()) == "private")
+        PlaybackChanged(web_contents(), "private");
       if (HasBlankSwitcherURL(web_contents()))
         [tab_ invalidateSwitcherThumbnail];
       const auto error = navigation->GetNetErrorCode();
@@ -669,6 +685,7 @@ class TabContentsObserver : public content::WebContentsObserver,
   base::ScopedObservation<translate::TranslateDriver, translate::TranslateDriver::LanguageDetectionObserver>
       language_observation_{this};
   __weak ARTab* tab_;
+  base::CallbackListSubscription playback_;
   raw_ptr<content::NavigationHandle> thumbnail_navigation_ = nullptr;
   base::ScopedObservation<favicon::FaviconDriver, favicon::FaviconDriverObserver>
       favicon_observation_{this};

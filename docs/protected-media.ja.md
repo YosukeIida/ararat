@@ -460,7 +460,7 @@ Local Stateに，data storeごとの記録を持つ．プロファイルのデ�
 
 開くのは，持ち主の3つが今のprocessと一致する記録だけである．消すのは，削除待ちが真で，bundle IDとユーザーデータのディレクトリが一致する記録だけである．一致しない記録と，同一性を取得できない記録は，ほかの持ち主の物として扱い，開かず，消さず，書き換えない．その時の再生は，新しいUUIDの記録から始める．こうするのは，ユーザーデータのディレクトリを複製した時（記録とUUIDも複製される）と，同じディレクトリを別の版で開いた時（StableとPreviewはbundle IDが違う．`macos/scripts/release-version.sh:12-21`）に，元のdata storeを消さないためである．
 
-削除待ちを作るのは，閲覧データの消去，プロファイルの削除の確定，起動時の再開（下の表）の3つだけである．同一性の不一致からは作らない．プロファイルのディレクトリがAraratの外で消された時は，data storeが残る（4.3節）．削除待ちにした後の次の再生は，新しいUUIDの記録から始める．削除に失敗したdata storeがあっても，再生は止めない．識別子の一覧は，不在の確認にだけ使い，一覧にある未知の識別子を自動で消す事はしない．
+プロファイル単位で削除待ちを作るのは，閲覧データの消去，プロファイルの削除の確定，起動時の再開（下の表）の3つである．同一性の不一致からは作らない．プロファイルのディレクトリがAraratの外で消された時は，data storeが残る（4.3節）．削除待ちにした後の次の再生は，新しいUUIDの記録から始める．削除に失敗したdata storeがあっても，再生は止めない．一覧にある未知の識別子を消すのは，利用者が全プロファイルの消去を確認した時に限る（3.9節）．
 
 Local Stateが壊れていると，Chromiumは空の設定で起動を続ける（`components/prefs/json_pref_store.cc` 159:83-94）．その起動（`PrefService::GetInitializationStatus`で分かる）と，形を読めない記録がある時は，所有の記録を失った状態として，Local Stateに書く．この状態で，識別子の一覧に，記録に無い識別子が1つも無ければ，消し残したdata storeは無いので，状態を解く．あれば，持ち主の分からないdata storeがあるので，プロファイルの削除と，Spotifyを含むメディアのライセンスの消去を，失敗として返す．利用者が設定の画面で，このアプリの再生用のデータを全部消す操作を選ぶと，一覧の識別子を全部削除して，状態を解く．この操作は，同じアプリの，ほかのユーザーデータのディレクトリの分も消すので，その事を画面に書く．
 
@@ -519,26 +519,46 @@ Compassには，WebKitが自分で止まった時の処理が無い．メディ�
 
 ### 3.9 Swiftの画面と文
 
-エンジンからアプリへの通知は1つだけ加える．タブと理由の2つを渡す．原因を確定できない場合の文は，原因を断定しない．
+Settings › Websitesの「Play Spotify with the macOS player」は既定で無効である．説明は「Spotify sees Ararat as Safari on open.spotify.com. Restart Ararat after changing this setting.」とする．有効にする時も無効にする時も，Araratを再起動すると反映される．起動時にbrowserとrendererで同じ機能を有効にするためである．
+
+この設定はMacごとに利用者が選ぶ．このMacのプレイヤーを使い，SpotifyにSafariと伝える範囲は再生ページに限る（5.1節）．サイトごとの例外と同様に同期の対象外とし（`docs/sync-protocol.md`），このアプリの`UserDefaults`に保存する．同期する8種類のサイトの既定値には加えない．
+
+#### 通知とSite controls
+
+エンジンはタブと理由をアプリに渡す．表示中のタブで再生できなかった時は，その窓に5秒間，次の文を表示する．Site controlsには通知が消えた後も同じ文が残る．次の読み込みで再生を再開する時と，別のページに移動した時に理由を消す．
 
 | 理由 | 起きる時 | 英語の文 | 日本語の文 |
 | --- | --- | --- | --- |
-| 利用できない | 再生ページを作成できない | Spotify can’t play in Ararat on this Mac. | このMacのAraratでは，Spotifyを再生できません． |
-| 鍵が拒否された | WebKitが鍵のエラーを報告した | Spotify playback couldn’t start in Ararat. Open Spotify in Safari or the Spotify app. | AraratでSpotifyの再生を開始できませんでした．SafariかSpotifyのアプリで開いてください． |
-| 時間切れ | 鍵の要求から15秒たっても鍵が使える状態にならない．または区間を取得できない | Ararat couldn’t get the data Spotify needs to play. | 再生に必要なデータを取得できませんでした． |
-| WebKitが終了した | 再生中にWebKitのprocessが終了した | Playback stopped. Reload the page if it doesn’t resume. | 再生が止まりました．再開しない時は，ページを読み込み直してください． |
-| プロキシ | 区間の取得が，プロキシを経由する接続になった | Spotify can’t play in Ararat while this profile uses a proxy. | このプロファイルはプロキシを使っているため，AraratではSpotifyを再生できません． |
-| 想定していない形式 | プレイリストが，4.1節の構文か許可するホストに合わない | Spotify playback was blocked: unexpected media format. | 想定していない形式のデータが含まれていたため，Spotifyの再生を止めました． |
-| 消去した | 再生中に，閲覧データの消去かプロファイルの削除がdata storeを削除待ちにした | Playback stopped because its data was cleared. | データを消去したため，再生を止めました． |
+| 利用できない | 再生ページを作成できないか，準備が完了しない | Spotify can’t play in Ararat on this Mac. Open Spotify in Safari. | このMacのAraratでは，Spotifyを再生できません．SafariでSpotifyを開いてください． |
+| 鍵が拒否された | WebKitが鍵のエラーを報告した | Spotify playback couldn’t start in Ararat. Open Spotify in Safari. | AraratでSpotifyの再生を開始できませんでした．SafariでSpotifyを開いてください． |
+| 時間切れ，通信の失敗 | 鍵の要求から15秒たっても鍵が使えないか，区間を取得できない | Ararat couldn’t get the data Spotify needs to play. Try again. | 再生に必要なデータを取得できませんでした．もう一度お試しください． |
+| WebKitが終了した | 再生中にWebKitが終了したか，再生が止まった | Playback stopped. Reload the page if it doesn’t resume. | 再生が止まりました．再開しない時は，ページを読み込み直してください． |
+| プロキシ | 区間の取得がプロキシを経由する接続になった | Spotify can’t play while this profile uses a proxy. Use a profile without a proxy. | プロキシを使うプロファイルではSpotifyを再生できません．プロキシを使わないプロファイルを選んでください． |
+| プライベートウィンドウ | プライベートウィンドウで再生ページを開いた | Spotify can’t play in a private window. Open Spotify in a regular window. | プライベートウィンドウではSpotifyを再生できません．通常の窓でSpotifyを開いてください． |
+| 想定していない形式 | プレイリストが4.1節の構文か許可するホストに合わない | Ararat can’t play this Spotify audio format. Open Spotify in Safari. | Araratではこの音声形式を再生できません．SafariでSpotifyを開いてください． |
+| 消去した | 再生中のdata storeが削除待ちになった | Playback stopped because its data was cleared. Reload the page. | データを消去したため，再生を止めました．ページを読み込み直してください． |
 
-「WebKitが終了した」の文は，再生ボタンで回復する事を確認するまで，読み込み直しを案内する（1.3節）．
+再生ページのSite controlsには「Spotify sees Ararat as Safari on this page. Turn off the macOS player in Settings › Websites and restart Ararat.」と表示する．プロキシの判定には区間を取得した時のChromiumの応答を使い，手元のアドレスへの接続を拒否した場合と区別する．
 
-表示は2か所である．
+#### 全プロファイルの再生用のデータを消す
 
-- そのタブを表示している窓のtoast．既存の`SidebarContainerView.showToast`（`macos/Sources/AraratUI/SidebarContainerView.swift:533`）は2秒なので，5秒の表示を使う．
-- Site controlsに1行．状態は「macOSのプレイヤーで再生している」「再生できなかった（理由）」の2つである．toastが消えた後も理由を確認できる．
+所有の記録を失うと，削除を確定したプロファイルが保留になり，ほかのプロファイルも削除できない．この状態から復旧できるよう，Previewの前に，設定が無効でも使える「Clear Spotify playback data」をSettings › Websitesに置く．
 
-設定には，Settings › Websitesに切り替えを1つ置く．名前は「Play Spotify with the macOS player」とし，説明に「Spotify sees Ararat as Safari on open.spotify.com.」と書く．既定値はownerが決める（末尾）．
+確認画面の既定は「Cancel」である．「Clear All」を選ぶと，このアプリのほかのユーザーデータのディレクトリの分も消え，次の再生でSpotifyがこのMacを新しい端末として登録する可能性があると伝える．Araratは削除待ちの記録を保存して読み戻し，再生を止める．WebKitの一覧にある再生用のdata storeを削除し，同じ一覧を再取得して対象が残っていない事を確認する．その後，現在のLocal Stateからこのアプリの所有の記録と`lost`を消し，ディスクから読み戻す．別のbundle IDの有効な記録は残す．
+
+WebKitの応答は一覧の取得と削除を合わせて30秒まで待つ．失敗した時は「Try Again…」で再試行できる．全件の消去が完了したら，Profilesの「Retry」で保留中の削除を再開する．
+
+#### 段階5の検査
+
+通常の起動引数でも有効にできる事を前提にした`EnabledFeaturesTest.WhatIsPassedAtLaunchJoinsWhatAraratNeeds`は，`TheOldSwitchCannotOptIntoSpotifyPlayback`に書き換えた．使い捨てのVMで起動条件を検査する`media-store`だけが検査用の指定を使う．`ProtectedMediaElsewhereTest.PRE_IsTheSameAsWithoutIt`は機能が無効の時に，手元のサーバーの再生ページと対象外のページで，要求ヘッダーとページから見える値が一致する事を確認する．
+
+| 画面の検査 | 画面の写しの名前 |
+| --- | --- |
+| `--ararat-screen=settings-websites` | `settings-websites-websites`，`settings-websites-spotify-on`，`settings-websites-playback-clear-confirmation`，`settings-websites-playback-clear-retry` |
+| `--ararat-screen=toasts` | `toasts-playback` |
+| `--ararat-screen=site-controls` | `site-controls-spotify`，`site-controls-spotify-failure` |
+
+画面の検査では検査用のタブに理由を渡し，WebKitのデータの消去を拒否する．実際の消去は使い捨てのVMの`vm-media-store.sh`で検査する．`failure`では2プロファイルで再生中に一部の削除を失敗させ，再試行で全件消える事を確認する．`lost`では所有の記録を失った後に全件を消去し，保留中のプロファイルの削除を完了できる事を確認する．
 
 ### 3.10 段階1と段階2の実装で変えた所
 
@@ -1132,7 +1152,7 @@ agentが，普段のAraratとデータの場所を分けた，確認用のArarat
 
 記録を付けた起動は，前の窓とタブを復元せず，空の窓を1つ開く．前のタブはサイドバーに残るが，押すまで読み込まれない．
 
-確認用のAraratは，次の命令で開く．`T`は，この確認だけに使う空のディレクトリである．
+段階3では次の命令で確認用のAraratを開いた．`T`は，この確認だけに使う空のディレクトリである．段階5以降は起動引数だけでは有効にならない．再生の設定と再起動の手順は3.9節に従う．
 
 ```sh
 T="$PWD/.scratch/protected-media"; mkdir -p "$T/home"

@@ -261,6 +261,7 @@ class WatchedPage : public ProtectedMediaPage,
     client_->OnPageMessage(json);
   }
   void OnPageGone() override { client_->OnPageGone(); }
+  void OnPageTerminated() override { client_->OnPageTerminated(); }
   void OnSegmentRequested(int task, int generation, size_t segment) override {
     client_->OnSegmentRequested(task, generation, segment);
   }
@@ -957,6 +958,7 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaLocalAddressTest,
   GetProtectedMediaSources().public_addresses_only = true;
   Start(Playlist(2));
   EXPECT_TRUE(WaitForError());
+  EXPECT_EQ(SpotifyPlaybackStatus(tab()), "network");
   EXPECT_EQ(AskedOutsideThePlayer(), before);
 }
 
@@ -1055,6 +1057,7 @@ class ProtectedMediaProxyTest : public ProtectedMediaWebKitTest {
     Start(Playlist(2));
     EXPECT_TRUE(WaitForError());
     EXPECT_GT(tunnel_->media(), connected);
+    EXPECT_EQ(SpotifyPlaybackStatus(tab()), "proxy");
     EXPECT_EQ(AskedOutsideThePlayer(), before);
   }
 

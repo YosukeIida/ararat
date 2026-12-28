@@ -612,6 +612,11 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
     littleWindow.showAnnouncedToast(message)
     return true
   }
+  func windowHost(_ host: any ARWindowHostAPI, spotifyPlayback status: String, forTab tab: any ARTabAPI) {
+    guard let notice = SpotifyPlayback(rawValue: status)?.notice, let view = tab.view,
+          view.window === host.window(), !view.isHiddenOrHasHiddenAncestor else { return }
+    littleWindow?.showAnnouncedToast(notice, seconds: 5)
+  }
   func windowHost(_ host: any ARWindowHostAPI, showProfile profile: String) {}
   func siteStateChanged(forWindowHost host: any ARWindowHostAPI) { updateBar(host) }
   func extensionActionsChanged(forWindowHost host: any ARWindowHostAPI) {
@@ -1990,6 +1995,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       host?.setExtensionAnchor(rect)
     }
     adapter.onSiteStateChanged = { [weak self] in self?.refreshSiteState() }
+    adapter.onPlaybackNotice = { [weak container] in container?.showPlaybackNotice($0) }
     adapter.onSwitcherThumbnailsChanged = { [weak self] items in
       self?.tabSwitcher?.refreshImages(items)
     }
@@ -3869,7 +3875,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let rows = state.permissions.map { row in
       "\(row.type)=\(row.setting?.title ?? "-")/\(row.mutable ? 1 : 0)/\(row.allowed.count)"
     }
-    return "\(state.document)|\(state.security)|\(state.blocked)|\(state.isInternal)|\(rows.joined(separator: ","))"
+    return "\(state.document)|\(state.security)|\(state.blocked)|\(state.isInternal)|\(state.spotifyPlayback?.rawValue ?? "")|\(rows.joined(separator: ","))"
   }
 
   func showSiteControls(_ windowRect: NSRect, in container: SidebarContainerView) {
@@ -12188,6 +12194,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
 }
 
 var callbacks = AraratCallbacks(
+  spotify_playback: MainActor.assumeIsolated { EngineSiteSettingsHost.shared.spotifyPlayback },
   prepare_profiles: { _, raw, directory in
     launchTrace?.mark("prepare-profiles")
     MainActor.assumeIsolated {

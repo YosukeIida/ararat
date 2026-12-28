@@ -396,6 +396,7 @@ using ProtectedMediaPlaybackTest = ProtectedMediaBrowserTestBase;
 IN_PROC_BROWSER_TEST_F(ProtectedMediaPlaybackTest, SaysSafariAndMakesACdm) {
   Open(kPlayer);
   ASSERT_TRUE(IsProtected());
+  EXPECT_EQ(SpotifyPlaybackStatus(tab()), "player");
   EXPECT_EQ(Run("return navigator.userAgent"), kSafariUserAgent);
   ASSERT_EQ(To(kPlayer).size(), 1u);
   EXPECT_EQ(To(kPlayer)[0].user_agent, kSafariUserAgent);
@@ -418,6 +419,16 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaPlaybackTest, SaysSafariAndMakesACdm) {
 
   pages_.Uninstall();
   EXPECT_NE(Run(kMakeKeys), "MediaKeys");
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaPlaybackTest, PrivatePlaybackExplainsWhyOnlyOnThePlayerPage) {
+  auto* window = CreateIncognitoBrowser();
+  Open(kPlayer, window);
+  EXPECT_EQ(SpotifyPlaybackStatus(tab(window)), "private");
+  EXPECT_NE(content::EvalJs(tab(window), "navigator.userAgent"), kSafariUserAgent);
+  EXPECT_EQ(content::EvalJs(tab(window), "typeof window.WebKitMediaKeys"), "undefined");
+  Open(kLogin, window);
+  EXPECT_TRUE(SpotifyPlaybackStatus(tab(window)).empty());
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaPlaybackTest, OffersFairPlayAsSafariDoes) {
@@ -675,6 +686,7 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, KeysAreRemovedAndExchanged) {
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, WebKitEndsAndTheTrackReloads) {
   pages_.Crash();
+  ASSERT_TRUE(base::test::RunUntil([&] { return SpotifyPlaybackStatus(tab()) == "stopped"; }));
   EXPECT_EQ(Run(R"(
     if (!element.error) await next(element, 'error');
     first.update(bytes('late'));
@@ -684,6 +696,7 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, WebKitEndsAndTheTrackReloads) {
     return [...first.seen, ...again.seen, element.error].join();
   )"), "message:spc-1,error,message:spc-2,");
   EXPECT_EQ(pages_.created(), 2);
+  EXPECT_EQ(SpotifyPlaybackStatus(tab()), "player");
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, ACrashedTabHasNoPage) {
@@ -1193,6 +1206,12 @@ class ProtectedMediaElsewhereTest : public ProtectedMediaBrowserTestBase {
 
     Open(kPlayer);
     EXPECT_EQ(IsProtected(), enabled_);
+    if (!enabled_) {
+      EXPECT_TRUE(SpotifyPlaybackStatus(tab()).empty());
+      EXPECT_EQ(Look(tab(), kPlayer), places.FindDict("another site")->Clone());
+      EXPECT_EQ(Run("return typeof window.WebKitMediaKeys"), "undefined");
+      EXPECT_EQ(pages_.created(), 0);
+    }
     EXPECT_TRUE(content::ExecJs(tab(), content::JsReplace(R"((async () => {
       const frame = document.createElement('iframe');
       frame.allow = 'encrypted-media';
@@ -1222,6 +1241,7 @@ class ProtectedMediaElsewhereTest : public ProtectedMediaBrowserTestBase {
 
     BrowserWindowInterface* private_window = CreateIncognitoBrowser();
     Open(kPlayer, private_window);
+    EXPECT_EQ(SpotifyPlaybackStatus(tab(private_window)), enabled_ ? "private" : "");
     places.Set("the player in a private window",
                Look(tab(private_window), kPlayer));
     return places;

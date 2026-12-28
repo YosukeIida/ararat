@@ -307,6 +307,10 @@ BOOL AraratSetSiteException(NSString* profile, NSString* origin, NSString* kind,
   return YES;
 }
 
+void AraratClearPlaybackData(void (^completion)(bool)) {
+  ararat::ClearPlaybackData(completion);
+}
+
 void AraratClearSiteData(NSString* profile, NSString* origin, void (^completion)(uint64_t failed)) {
   void (^report)(uint64_t) = [completion copy];
   Profile* target = ProfileForDirectory(profile);

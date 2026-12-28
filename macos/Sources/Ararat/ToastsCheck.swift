@@ -5,8 +5,10 @@ import AraratUI
 
 @MainActor
 final class ToastsCheck {
-  static let common = ["seed", "storage_pressure", "url_copy", "row_copy", "command_copy", "pasteboard", "replacement", "expiry", "geometry", "window_isolation", "failure_two_windows", "profile_isolation", "retry_clears", "dismiss", "dismiss_tracks", "dismiss_retry_silent", "new_failure", "toast_announcement", "banner_announcement", "clear_undo", "clear_undo_menu", "clear_replacement", "link_click_through", "clear_click_through", "undo_hit", "split_undo"]
-  static let screens = ["capture_toast", "capture_banner", "capture_banner_retrying", "capture_retry_success"]
+  static let common = ["seed", "storage_pressure", "url_copy", "row_copy", "command_copy", "pasteboard", "replacement", "expiry", "geometry", "window_isolation", "failure_two_windows", "profile_isolation", "retry_clears", "dismiss", "dismiss_tracks", "dismiss_retry_silent", "new_failure", "toast_announcement", "banner_announcement", "clear_undo", "clear_undo_menu", "clear_replacement", "link_click_through", "clear_click_through", "undo_hit", "split_undo",
+                       "playback_notice", "playback_expired"]
+  static let screens = ["capture_toast", "capture_banner", "capture_banner_retrying", "capture_retry_success", "capture_playback"]
+  var playbackStart: TimeInterval = 0
   var conditions: [String: Bool] = [:]
   var images: [String: String] = [:]
   var capturing = false
@@ -341,6 +343,22 @@ extension Runtime {
     case 24:
       guard snapshot.selectedId == "close-split-a", host.activeItemId() == "close-split-a", splitCheckPagesPresented(host) else { wait("split pages after undo"); return }
       check.mark("split_undo")
+      guard let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == "close-split-a" }) else {
+        fail("missing playback notice tab"); return
+      }
+      adapter?.windowHost(host, spotifyPlayback: "proxy", forTab: tab)
+      check.playbackStart = ProcessInfo.processInfo.systemUptime
+      browserCheckPhase = 25
+    case 25:
+      guard ProcessInfo.processInfo.systemUptime - check.playbackStart >= 3 else { return }
+      let state = container.checkToastState
+      check.mark("playback_notice", state.visible && state.message == SpotifyPlayback.proxy.notice &&
+                 state.page.contains(state.frame) && container.checkPlaybackNoticeFits)
+      if screen { check.mark("capture_playback", capture("playback")) }
+      browserCheckPhase = 26
+    case 26:
+      guard ProcessInfo.processInfo.systemUptime - check.playbackStart >= 5.5 else { return }
+      check.mark("playback_expired", !container.checkToastState.visible)
       let result = check.diagnostics(screen: screen)
       finishBrowserCheck(ok: (result["failed_conditions"] as? [String] ?? ["invalid"]).isEmpty, values: result)
     default: break

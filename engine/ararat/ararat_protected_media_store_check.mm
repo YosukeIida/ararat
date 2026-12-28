@@ -236,6 +236,16 @@ bool CheckMediaStore(NSString* step) {
   static base::NoDestructor<PlayingPage> active;
   static base::NoDestructor<PlayingPage> other;
   static WKWebView* busy;
+  auto holdOpen = [](NSUUID* uuid) {
+    if (@available(macOS 14.0, *)) {
+      WKWebViewConfiguration* config = [[NSClassFromString(@"WKWebViewConfiguration") alloc] init];
+      config.websiteDataStore =
+          [NSClassFromString(@"WKWebsiteDataStore") dataStoreForIdentifier:uuid];
+      busy = [[NSClassFromString(@"WKWebView") alloc] initWithFrame:NSZeroRect
+                                                      configuration:config];
+    }
+    return busy != nil;
+  };
   static NSSet<NSUUID*>* before;
   auto saved = [&] {
     base::ScopedAllowBlockingForTesting allow;
@@ -271,7 +281,29 @@ bool CheckMediaStore(NSString* step) {
     auto* existing = Existing();
     return [existing containsObject:original] && [existing containsObject:kept];
   }
+  if ([step isEqual:@"playing"]) {
+    auto* first = manager->GetProfileByPath(root.Append("Default"));
+    auto* second = manager->GetProfileByPath(root.Append("Profile 1"));
+    return first && second && other->Start(first) && active->Start(second) && holdOpen(kept);
+  }
+  if ([step isEqual:@"retry"]) {
+    busy = nil;
+    return active->closed() && other->closed() && [Existing() containsObject:kept] &&
+           [survivor() isEqual:kept] && CheckMediaStore(@"lost");
+  }
   if ([step isEqual:@"lost"]) return records().FindBool("lost").value_or(false);
+  if ([step isEqual:@"reset"]) {
+    auto disk = [&] {
+      base::ScopedAllowBlockingForTesting allow;
+      return AraratReadLocalState(root);
+    }();
+    auto* existing = Existing();
+    for (NSUUID* uuid in existing) {
+      if ([uuid.UUIDString characterAtIndex:14] == '8') return false;
+    }
+    return existing && records().empty() && disk && !disk->FindByDottedPath(kMediaStores) &&
+           active->closed() && other->closed();
+  }
   if ([step isEqual:@"empty"]) {
     if (target() || survivor() || !active->closed()) return false;
     auto* existing = Existing();
@@ -326,16 +358,7 @@ bool CheckMediaStore(NSString* step) {
     return ![target() isEqual:original] && [Existing() containsObject:target()];
   if (![target() isEqual:original] || ![survivor() isEqual:kept]) return false;
   if (scenario == "clear") return ClearExceptSpotify(second) && !active->closed();
-  if (scenario == "failure") {
-    if (@available(macOS 14.0, *)) {
-      WKWebViewConfiguration* config = [[NSClassFromString(@"WKWebViewConfiguration") alloc] init];
-      config.websiteDataStore =
-          [NSClassFromString(@"WKWebsiteDataStore") dataStoreForIdentifier:original];
-      busy = [[NSClassFromString(@"WKWebView") alloc] initWithFrame:NSZeroRect
-                                                      configuration:config];
-    }
-    if (!busy) return false;
-  }
+  if (scenario == "failure") return holdOpen(original);
   return true;
 }
 

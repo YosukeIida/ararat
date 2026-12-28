@@ -97,7 +97,8 @@ final class SettingsScreenCheck {
             case .websites: ["rows", "defaults_write", "defaults_reopen", "notification_denied", "camera_prompt",
                              "popover_exception", "pane_site_row", "all_site_settings", "site_page_rows",
                              "clear_cancel_default", "clear_cancel_keeps_data", "clear_site_data",
-                             "other_origin_kept", "reset_removes"]
+                             "other_origin_kept", "reset_removes", "spotify_off", "spotify_on",
+                             "playback_cancel_default", "playback_retry"]
             case .general: ["rows", "make_default_called", "startup_write", "startup_reopen",
                             "folder_choose_writes_pref", "ask_where_writes_pref",
                             "folder_clear_restores_default"]
@@ -608,7 +609,7 @@ extension Runtime {
                 settingsWebsitesTick(probe, check: check, note: note, trace: trace, step: step,
                                      end: end, finish: finish,
                                      capture: capture,
-                                     captureConfirmation: { captureImage("site-clear-confirmation", true, overlay: $0) })
+                                     captureConfirmation: { captureImage($0, true, overlay: $1) })
                 return
             }
             if mode == .privacy {
@@ -1347,7 +1348,7 @@ extension Runtime {
                                       note: (String) -> Void, trace: (String) -> Void,
                                       step: (Int) -> Void, end: (String, Bool) -> Void,
                                       finish: () -> Void, capture: (String) -> Bool,
-                                      captureConfirmation: (NSWindow) -> Bool) {
+                                      captureConfirmation: (String, NSWindow) -> Bool) {
         let owner = root ?? self
         if let ports = siteFixturePorts, check.websiteSecureBase.isEmpty {
             check.websiteSecureBase = "https://127.0.0.1:\(ports.secure)"
@@ -1400,6 +1401,25 @@ extension Runtime {
             let empty = probe.siteRows.isEmpty && probe.marker(SettingsModel.websitesEmptyMarker) != nil
             check.report("rows", ordered && values == expected && menusSized && empty)
             guard capture("websites") else { end("capture", false); return }
+            check.report("spotify_off", !probe.spotifyPlayback)
+            probe.setSpotifyPlayback(true)
+            step(25)
+        case 25:
+            check.report("spotify_on", probe.spotifyPlayback)
+            guard capture("spotify-on") else { end("capture", false); return }
+            probe.setSpotifyPlayback(false)
+            probe.clearPlaybackData()
+            step(26)
+        case 26:
+            guard let window = owner.settings?.window, let sheet = window.attachedSheet, sheet.isVisible else { return }
+            check.report("playback_cancel_default", sheet.defaultButtonCell?.title == "Cancel")
+            guard captureConfirmation("playback-clear-confirmation", sheet) else { end("capture", false); return }
+            window.endSheet(sheet, returnCode: .alertSecondButtonReturn)
+            step(27)
+        case 27:
+            guard probe.playbackClearFailed else { note("waiting for the screen check to refuse playback removal"); return }
+            check.report("playback_retry", !probe.spotifyPlayback)
+            guard capture("playback-clear-retry") else { end("capture", false); return }
             trace("writing notifications block")
             probe.setSiteDefault(.notifications, .block)
             step(3)
@@ -1556,7 +1576,7 @@ extension Runtime {
                 note("waiting for the site data confirmation"); return
             }
             check.report("clear_cancel_default", sheet.defaultButtonCell?.title == "Cancel")
-            guard captureConfirmation(sheet) else { end("capture", false); return }
+            guard captureConfirmation("site-clear-confirmation", sheet) else { end("capture", false); return }
             window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
             openTab("/websites?do=read&after=cancel")
             step(18)
