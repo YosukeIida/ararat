@@ -498,6 +498,17 @@ public final class SettingsCheckProbe: NSObject {
         model.clearSiteData(origin: origin, profile: profile, completion: completion)
     }
 
+    package func clearConfirmedSiteData(origin: String, profile: String) async -> String? {
+        model.navigate(.site(origin, profile))
+        let confirm = model.confirmSiteDataRemoval
+        defer { model.confirmSiteDataRemoval = confirm }
+        model.confirmSiteDataRemoval = { _, clear in clear() }
+        await withCheckedContinuation { done in
+            clearSiteData(origin: origin, profile: profile) { done.resume() }
+        }
+        return model.error
+    }
+
     // MARK: U27x, the Extensions pane
 
     /// The chooser, its list and the same setters the pane's switch, Review…, … menu and rows call.
@@ -605,6 +616,8 @@ public final class SettingsCheckProbe: NSObject {
     public var clearRange: ClearBrowsingRange { model.clearRange }
     public var clearTypes: ClearBrowsingTypes { model.clearTypes }
     public var clearing: Bool { model.clearing }
+    package var clearError: String? { model.error }
+    package func openPrivacyPane() { model.navigate(.privacy) }
     public func openClearSheet() { model.openClearSheet() }
     public func cancelClearSheet() { model.cancelClearSheet() }
     public func confirmClearSheet() { model.confirmClearSheet() }

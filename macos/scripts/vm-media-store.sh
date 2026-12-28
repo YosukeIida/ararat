@@ -1,0 +1,68 @@
+#!/bin/bash
+set -euo pipefail
+
+if [[ $# != 1 || ! -x "$1/Contents/MacOS/Ararat" ||
+      $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null) != 1 || $(id -un) != lume ]]; then
+    echo "Usage in the disposable VM: vm-media-store.sh APP" >&2
+    exit 2
+fi
+app="$1/Contents/MacOS/Ararat"
+export TMPDIR="$(cd "$TMPDIR" && pwd -P)/"
+
+run_case() {
+    local step=$1 profile=${2:-profile} status
+    set +e
+    "$app" --ararat-check=media-store "--ararat-media-case=$step" \
+        "--user-data-dir=$root/$profile" "--ararat-db=$root/workspace.sqlite" \
+        --use-mock-keychain --disable-features=SystemNotifications,AsyncDns \
+        --disable-background-networking --enable-features=AraratProtectedMedia 2>&1 |
+        grep -E '^\{"check":"media-store","case":"[a-z]+","ok":(true|false)\}$|^ararat-trace: media-store checkpoint=[a-z]+$' > "$root/$step.out"
+    status=${PIPESTATUS[0]}
+    set -e
+    case "$step" in
+        intent|pending|marked|removed)
+            [[ $status == 137 ]]
+            grep -Fxq "ararat-trace: media-store checkpoint=$step" "$root/$step.out" ;;
+        *)
+            [[ $status == 0 ]]
+            grep -Fxq "{\"check\":\"media-store\",\"case\":\"$step\",\"ok\":true}" "$root/$step.out" ;;
+    esac
+    echo "media-store $step passed"
+}
+
+fixture() {
+    root=$(mktemp -d "${TMPDIR}ararat-media-store.XXXXXXXX")
+    mkdir "$root/profile"
+}
+
+fixture
+run_case unused
+for scenario in clear failure live reuse lost intent pending marked removed; do
+    fixture
+    run_case seed
+    cp "$root/profile/Local State" "$root/Local State"
+    case "$scenario" in
+        clear)
+            cp -R "$root/profile" "$root/copy"
+            run_case copy copy ;;
+        reuse)
+            mv "$root/profile/Profile 1" "$root/retired"
+            mkdir "$root/profile/Profile 1" ;;
+        lost)
+            printf '{' > "$root/profile/Local State" ;;
+    esac
+    run_case "$scenario"
+    if [[ $scenario == pending ]]; then
+        origin=$root
+        fixture
+        cp "$origin/Local State" "$root/Local State"
+        cp -R "$origin/profile" "$root/copy"
+        run_case copy copy
+        root=$origin
+    fi
+    case "$scenario" in
+        intent|pending|marked|removed)
+            cp "$root/profile/Local State" "$root/Local State"
+            run_case verify ;;
+    esac
+done

@@ -130,7 +130,8 @@ struct ProfileDeleteFixtureTests {
             [], ["--disable-features=SystemNotifications"], ["--disable-features=AsyncDns"],
             ["--disable-features=SystemNotifications", "--disable-features=AsyncDns"],
             [required, required], [required + ",Other"], ["--disable-features=AsyncDns,SystemNotifications"],
-            ["--enable-features=SystemNotifications,AsyncDns"], [required, "--enable-features=AsyncDns"]
+            ["--enable-features=SystemNotifications,AsyncDns"], [required, "--enable-features=AsyncDns"],
+            [required, "--enable-features=AraratProtectedMedia"]
         ] {
             #expect(throws: ProfileDeleteFixture.Failure.self) {
                 try ProfileDeleteFixture(arguments: args + flags)

@@ -48,6 +48,9 @@ final class ProfileDeletion: ObservableObject {
         if !exists && errno != ENOENT {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
+        if arguments.contains("--ararat-check=media-store") {
+            session.store = try WorkspaceStore.openBrowser(path: path, enableInitialShortcut: false)
+        }
         if exists {
             CheckLaunch.current?.mark("store-open")
             let store = try session.openRegularStore(path: path)
