@@ -97,7 +97,7 @@ enum MediaStoreCheck {
         while case .running = deletion.state { try await Task.sleep(for: .milliseconds(50)) }
         if scenario == "lost" {
             guard case .failed(target, let message) = deletion.state,
-                  message.contains("Some data could not be cleared."),
+                  message.contains("Spotify playback data"), message.contains("Settings › Websites"),
                   deletion.pending?.directory == target, await check("unchanged") else { return false }
             guard await clearPlayback(), await check("reset") else { return false }
             try deletion.retry()

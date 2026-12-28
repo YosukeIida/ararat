@@ -496,7 +496,9 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
 - (void)completeDeletion {
   ararat::DeleteProfileMedia(target_, true, ^(bool removed) {
     if (removed) [self finish:nil result:ARProfileDeletionResultCompleted];
-    else [self finish:@"Some data could not be cleared." result:ARProfileDeletionResultFailed];
+    else [self finish:@"Some Spotify playback data couldn’t be cleared. If Retry fails, you can "
+                       "clear playback data for all profiles in Settings › Websites."
+                result:ARProfileDeletionResultFailed];
   });
 }
 

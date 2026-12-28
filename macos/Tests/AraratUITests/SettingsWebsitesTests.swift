@@ -128,6 +128,33 @@ func clearingPlaybackDataWhileOffRequiresConfirmationAndAllowsRetry() throws {
     #expect(!host.spotifyPlayback && host.clears.isEmpty)
 }
 
+@Test @MainActor
+func spotifyRestartExplanationWrapsBesideTheSwitchAtNarrowWidths() async throws {
+    _ = NSApplication.shared
+    let model = websitesModel(websitesSnapshot(), WorkspaceAdapter(windowID: "playback-width"))
+    model.navigate(.websites)
+    let controller = SettingsWindowController(model: model)
+    let window = try #require(controller.window)
+    defer { window.contentViewController = nil }
+    let probe = try #require(controller.checkProbe())
+    for width: CGFloat in [640, 760, 980] {
+        window.setContentSize(NSSize(width: width, height: 600))
+        try await waitUntil {
+            probe.layout()
+            return probe.marker("spotify-explanation") != nil && probe.marker("spotify-switch") != nil
+        }
+        let explanation = try #require(probe.marker("spotify-explanation"))
+        let toggle = try #require(probe.marker("spotify-switch"))
+        let clear = try #require(probe.marker(SettingsModel.rowMarker(SettingsModel.playbackClearID)))
+        #expect(explanation.maxX < toggle.minX && explanation.maxY <= clear.minY)
+        let font = NSFont.preferredFont(forTextStyle: .caption1)
+        let required = (SettingsModel.spotifyDetail as NSString).boundingRect(
+            with: NSSize(width: explanation.width, height: .greatestFiniteMagnitude),
+            options: .usesLineFragmentOrigin, attributes: [.font: font])
+        #expect(explanation.height + 1 >= required.height)
+    }
+}
+
 // W2: the rows are the union of the engine's exceptions across regular profiles, one per site and
 // profile, kinds in the board's order, and the summary names the profile only when the workspace
 // has more than one.

@@ -34,10 +34,12 @@ struct SettingsWebsitesSection: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(SettingsModel.spotifyTitle)
                         Text(SettingsModel.spotifyDetail).font(.caption).foregroundStyle(.secondary)
+                            .background(SettingsMarker(id: "spotify-explanation"))
                     }.frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                     Toggle(SettingsModel.spotifyTitle, isOn: Binding(
                         get: { model.spotifyPlayback }, set: model.setSpotifyPlayback
-                    )).labelsHidden().toggleStyle(.switch)
+                    )).labelsHidden().toggleStyle(.switch).fixedSize()
+                        .background(SettingsMarker(id: "spotify-switch"))
                 }.id(SettingsModel.spotifyID)
                 SettingsCardRow(hit: model.highlighted == SettingsModel.playbackClearID,
                                 marker: SettingsModel.rowMarker(SettingsModel.playbackClearID)) {
@@ -45,12 +47,12 @@ struct SettingsWebsitesSection: View {
                         Text(SettingsModel.playbackClearTitle)
                         Group {
                             switch model.playbackClear {
-                            case .idle: Text("All profiles on this Mac")
+                            case .idle: Text("Playback data stays in your Mac’s Library even if you delete Ararat.")
                             case .clearing: Text("Clearing playback data…")
                             case .failed: Text("Some playback data couldn’t be cleared. Try again.")
                             case .cleared:
                                 if case .failed(_, _, true) = model.profileDeletionState {
-                                    Text("Playback data cleared. Retry the deletion in Profiles.")
+                                    Text("Playback data cleared. Click Retry in Profiles.")
                                 } else {
                                     Text("Playback data cleared.")
                                 }
