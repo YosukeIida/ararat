@@ -638,9 +638,9 @@ sequenceDiagram
    | CORS | `kCors` | CDNが文書のoriginに許可した応答だけを受け取る．許可が無ければ失敗にする |
    | 認証情報 | `kOmitBug_775438_Workaround` | Cookie，HTTPの認証，TLSのクライアント証明書を送らない．`kOmit`は，159では証明書を止めない（`services/network/url_loader_util.cc` 159:139-150） |
    | 名乗り | `User-Agent`は，文書と同じSafariの値．種類（`destination`）は`audio`，`resource_type`は`kMedia` | 文書のほかの通信と食い違わせない．拡張機能は，メディアの要求として扱う |
-   | 転送 | `kError` | 転送先に要求を出さない |
+   | 転送 | `kError`．加えて，`SimpleURLLoader`への転送の通知を受けたら，取得を取り消す | 転送先に要求を出さない．サーバーの転送は前者が，拡張機能の転送は後者が止める．拡張機能の転送は，Chromiumのネットワークに届く前に作られるので，`kError`では止まらない（`extensions/browser/api/web_request/web_request_proxying_url_loader_factory.cc` 159:747-820） |
    | キャッシュ | `LOAD_DISABLE_CACHE` | 区間を，プロファイルのHTTPキャッシュから読まず，書かない（`net/base/load_flags_list.h` 159:41-44） |
-   | 接続先 | `kURLLoadOptionBlockLocalRequest`と，`required_ip_address_space`に公開のアドレス空間 | 接続先が公開のアドレスでなければ，HTTPの要求を送る前に失敗にする．接続（TCPとTLS）までは行われる．プロキシを経由する接続は，アドレス空間が不明になるので，同じ所で失敗にする（`services/network/local_network_access_checker.cc` 159:100-132，`services/network/public/cpp/ip_address_space_util.cc` 159:379-388，`net/url_request/url_request.h` 159:141-157） |
+   | 接続先 | `kURLLoadOptionBlockLocalRequest`と，`required_ip_address_space`に公開のアドレス空間 | 接続先が公開のアドレスでなければ，HTTPの要求を送る前に失敗にする．接続（TCPとTLS）までは行われる．プロキシを経由する接続は，どの設定（固定，PAC，システム，プロファイル，拡張機能）から来た物でも，アドレス空間が不明になるので，同じ所で失敗にする．この検査はChromiumの機能の切り替え（`LocalNetworkAccessChecks`）で外れるので，応答の側でも，接続がプロキシを経由していれば捨てる（`URLResponseHead`の`proxy_chain`）（`services/network/local_network_access_checker.cc` 159:100-132，`services/network/public/cpp/ip_address_space_util.cc` 159:379-388，`net/url_request/url_request.h` 159:141-157） |
    | 応答 | 範囲のある行は，206で，`Content-Range`と長さが表の範囲と一致する物だけ．範囲の無い行は，200だけ | 範囲を無視した全体の応答と，長さの違う応答を，WebKitに渡さない．大きさの上限は4.5節 |
 7. 再生ページには，`^https?://`を遮断するcontent rule listを付ける．付けられない時は，ページを読み込まない．ruleのコンパイルの結果は，既定の保存先（`~/Library/WebKit`）を使わず，一時ディレクトリに書き，コンパイルの直後に消す．1から6に誤りがあっても，WebKitが自分で接続しないようにするためである．navigationは全部止め，JavaScriptからの窓の作成を無効にする．再生ページには，サイトのスクリプトも内容も入らない．
 

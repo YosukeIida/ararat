@@ -55,7 +55,9 @@ constexpr net::NetworkTrafficAnnotationTag kTraffic =
 bool IsWhole(const ProtectedMediaSegment& segment,
              const network::mojom::URLResponseHead* head,
              size_t size) {
-  if (!head || !head->headers || size == 0) {
+  if (!head || !head->headers || size == 0 ||
+      (GetProtectedMediaSources().public_addresses_only &&
+       !head->proxy_chain.is_direct())) {
     return false;
   }
   if (!segment.range) {
@@ -169,6 +171,13 @@ void ProtectedMediaPlayer::StartFetch(int task, Fetch& fetch) {
     fetch.loader->SetURLLoaderFactoryOptions(
         network::mojom::kURLLoadOptionBlockLocalRequest);
   }
+  fetch.loader->SetOnRedirectCallback(base::BindRepeating(
+      [](ProtectedMediaDocument* document, int request, const GURL&,
+         const net::RedirectInfo&, const network::mojom::URLResponseHead&,
+         std::vector<std::string>*) {
+        document->FinishRequest(request, false);
+      },
+      base::Unretained(&*document_), fetch.request));
   fetch.loader->SetTimeoutDuration(kSegmentTimeout);
   fetch.loader->DownloadToString(
       network_.get(),

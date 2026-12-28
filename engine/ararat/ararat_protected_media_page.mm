@@ -2,7 +2,8 @@
 // Derived from Compass 647cb87e, media/webkit/browser/webkit_player_page.{h,mm}.
 // Changes: no private API; a non-persistent data store and a window that is never shown;
 // WebKit is loaded when the first page is made; http and https are blocked, and the
-// browser answers for the media segments.
+// browser answers for the media segments; the view shows one page, opens no window,
+// downloads nothing, and only that page's own script is heard.
 
 #include "ararat/core/ararat_protected_media_page.h"
 
@@ -30,7 +31,8 @@ NSString* const kNoNetwork =
 }  // namespace
 
 @interface ARProtectedMediaPage
-    : NSObject <WKNavigationDelegate, WKScriptMessageHandler, WKURLSchemeHandler>
+    : NSObject <WKNavigationDelegate, WKScriptMessageHandler, WKUIDelegate,
+                WKURLSchemeHandler>
 - (instancetype)initWithClient:(ararat::ProtectedMediaPage::Client*)client;
 - (void)close;
 - (void)post:(NSString*)json;
@@ -96,6 +98,7 @@ NSString* const kNoNetwork =
   _view = [[NSClassFromString(@"WKWebView") alloc] initWithFrame:frame
                                                    configuration:configuration];
   _view.navigationDelegate = self;
+  _view.UIDelegate = self;
   _window = [[NSWindow alloc] initWithContentRect:frame
                                         styleMask:NSWindowStyleMaskBorderless
                                           backing:NSBackingStoreBuffered
@@ -115,6 +118,7 @@ NSString* const kNoNetwork =
   [_view.configuration.userContentController
       removeScriptMessageHandlerForName:@"ararat"];
   _view.navigationDelegate = nil;
+  _view.UIDelegate = nil;
   [_view removeFromSuperview];
   [_window close];
   _view = nil;
@@ -189,9 +193,16 @@ NSString* const kNoNetwork =
   }
 }
 
+- (BOOL)isPlayer:(WKFrameInfo*)frame {
+  return frame.mainFrame &&
+         [frame.request.URL.absoluteString isEqualToString:kPlayerUrl];
+}
+
 - (void)userContentController:(WKUserContentController*)controller
       didReceiveScriptMessage:(WKScriptMessage*)message {
-  if (_client && [message.body isKindOfClass:NSString.class]) {
+  if (_client && message.webView == _view && [self isPlayer:message.frameInfo] &&
+      [message.world isEqual:[NSClassFromString(@"WKContentWorld") pageWorld]] &&
+      [message.body isKindOfClass:NSString.class]) {
     _client->OnPageMessage(base::SysNSStringToUTF8(message.body));
   }
 }
@@ -200,10 +211,28 @@ NSString* const kNoNetwork =
     decidePolicyForNavigationAction:(WKNavigationAction*)action
                     decisionHandler:
                         (void (^)(WKNavigationActionPolicy))decisionHandler {
-  const BOOL first = !_opened;
-  _opened = YES;
-  decisionHandler(first ? WKNavigationActionPolicyAllow
-                        : WKNavigationActionPolicyCancel);
+  const BOOL allowed =
+      !_opened && action.targetFrame.mainFrame && !action.shouldPerformDownload &&
+      [action.request.URL.absoluteString isEqualToString:kPlayerUrl];
+  _opened = _opened || allowed;
+  decisionHandler(allowed ? WKNavigationActionPolicyAllow
+                          : WKNavigationActionPolicyCancel);
+}
+
+- (void)webView:(WKWebView*)view
+    decidePolicyForNavigationResponse:(WKNavigationResponse*)response
+                      decisionHandler:(void (^)(WKNavigationResponsePolicy))
+                                          decisionHandler {
+  decisionHandler(response.forMainFrame && response.canShowMIMEType
+                      ? WKNavigationResponsePolicyAllow
+                      : WKNavigationResponsePolicyCancel);
+}
+
+- (WKWebView*)webView:(WKWebView*)view
+    createWebViewWithConfiguration:(WKWebViewConfiguration*)configuration
+               forNavigationAction:(WKNavigationAction*)action
+                    windowFeatures:(WKWindowFeatures*)features {
+  return nil;
 }
 
 - (void)webView:(WKWebView*)view didFinishNavigation:(WKNavigation*)navigation {

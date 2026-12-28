@@ -226,6 +226,8 @@ test("protected_media_browser_tests") {
     "//chrome/test:test_support",
     "//chrome/test:test_support_ui",
     "//chrome/test/base:browser_tests_runner",
+    "//components/prefs",
+    "//components/proxy_config",
     "//components/sessions",
     "//components/ukm:test_support",
     "//content/public/browser",

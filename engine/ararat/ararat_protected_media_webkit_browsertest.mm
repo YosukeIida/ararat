@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <memory>
 #include <optional>
@@ -49,12 +50,17 @@
 #include "base/timer/elapsed_timer.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/headless/headless_mode_init.h"
+#include "chrome/browser/net/profile_network_context_service.h"
+#include "chrome/browser/net/profile_network_context_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/prefs/pref_service.h"
+#include "components/proxy_config/proxy_config_dictionary.h"
+#include "components/proxy_config/proxy_config_pref_names.h"
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -69,6 +75,7 @@
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "services/media_session/public/mojom/media_session.mojom.h"
+#include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "ui/gfx/switches.h"
 #include "url/gurl.h"
@@ -674,6 +681,37 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, WebKitOpensNoConnection) {
   EXPECT_TRUE(Wait(10, [&] { return seen() > 0; }));
 }
 
+IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, ThePageHearsOnlyItself) {
+  const auto heard = [&](std::string_view op) {
+    return std::ranges::any_of(wire_.reported, [op](const auto& message) {
+      return *message.FindString("op") == op;
+    });
+  };
+  Start(Playlist(6));
+  ASSERT_TRUE(WaitForTime(1));
+  EXPECT_EQ(InPage(R"(
+    const frame = document.createElement('iframe');
+    document.documentElement.append(frame);
+    for (const [from, op] of [[frame.contentWindow, 'framed'],
+                              [window, 'own']]) {
+      from.webkit.messageHandlers.ararat.postMessage(
+          JSON.stringify({op, generation: 0}));
+    }
+    const link = document.createElement('a');
+    link.href = 'data:text/plain,x';
+    link.download = 'x';
+    link.click();
+    location.href = 'about:blank';
+    window.open('about:blank') ? 1 : 0)"), 0);
+  EXPECT_TRUE(Wait(5, [&] { return heard("own"); }));
+  Pass(1);
+  EXPECT_FALSE(heard("framed"));
+  EXPECT_EQ(base::SysNSStringToUTF8(View().URL.absoluteString),
+            "https://player.ararat.invalid/");
+  EXPECT_TRUE(WaitForTime(Time() + 1));
+  EXPECT_EQ(Seen(), "playing");
+}
+
 IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, RefusesWhatItCannotVouchFor) {
   const struct {
     std::string_view name;
@@ -743,7 +781,9 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaLocalAddressTest,
 
 class Tunnel {
  public:
-  explicit Tunnel(int target) : listener_(socket(AF_INET, SOCK_STREAM, 0)) {
+  explicit Tunnel(int target)
+      : media_(std::make_shared<std::atomic<int>>(0)),
+        listener_(socket(AF_INET, SOCK_STREAM, 0)) {
     sockaddr_in address = Loopback(0);
     socklen_t length = sizeof(address);
     PCHECK(bind(listener_, reinterpret_cast<sockaddr*>(&address), length) == 0);
@@ -752,10 +792,11 @@ class Tunnel {
                        &length) == 0);
     port_ = ntohs(address.sin_port);
     const int listener = listener_;
+    const auto media = media_;
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
       for (int client; (client = accept(listener, nullptr, nullptr)) >= 0;) {
         dispatch_async(dispatch_get_global_queue(0, 0), ^{
-          Serve(client, target);
+          Serve(client, target, *media);
         });
       }
     });
@@ -763,6 +804,10 @@ class Tunnel {
   ~Tunnel() { close(listener_); }
 
   int port() const { return port_; }
+  std::string address() const {
+    return "127.0.0.1:" + base::NumberToString(port_);
+  }
+  int media() const { return *media_; }
 
  private:
   static sockaddr_in Loopback(int port) {
@@ -783,11 +828,12 @@ class Tunnel {
     shutdown(to, SHUT_WR);
   }
 
-  static void Serve(int client, int target) {
+  static void Serve(int client, int target, std::atomic<int>& media) {
     std::string request;
     for (char c; !request.ends_with("\r\n\r\n") && read(client, &c, 1) == 1;) {
       request += c;
     }
+    media += request.starts_with("CONNECT media.example:443 ");
     const int server = socket(AF_INET, SOCK_STREAM, 0);
     const sockaddr_in address = Loopback(target);
     constexpr int kOn = 1;
@@ -809,6 +855,7 @@ class Tunnel {
     close(server);
   }
 
+  const std::shared_ptr<std::atomic<int>> media_;
   const int listener_;
   int port_ = 0;
 };
@@ -817,48 +864,150 @@ class ProtectedMediaProxyTest : public ProtectedMediaWebKitTest {
  protected:
   void RouteHosts(base::CommandLine* command_line) override {
     tunnel_ = std::make_unique<Tunnel>(server_.port());
-    command_line->AppendSwitchASCII(
-        "proxy-server",
-        "127.0.0.1:" + base::NumberToString(tunnel_->port()));
+    command_line->AppendSwitchASCII("proxy-server", tunnel_->address());
   }
 
- private:
+  void ExpectNothingThroughTheProxy() {
+    const size_t before = AskedOutsideThePlayer();
+    const int connected = tunnel_->media();
+    GetProtectedMediaSources().public_addresses_only = true;
+    Start(Playlist(2));
+    EXPECT_TRUE(WaitForError());
+    EXPECT_GT(tunnel_->media(), connected);
+    EXPECT_EQ(AskedOutsideThePlayer(), before);
+  }
+
   std::unique_ptr<Tunnel> tunnel_;
 };
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaProxyTest, AsksNothingThroughAProxy) {
   Start(Playlist(2));
   ASSERT_TRUE(WaitForTime(1));
-  const size_t before = AskedOutsideThePlayer();
-  ASSERT_GT(before, 0u);
+  ASSERT_GT(AskedOutsideThePlayer(), 0u);
+  ExpectNothingThroughTheProxy();
+}
+
+class ProtectedMediaProxyScriptTest : public ProtectedMediaProxyTest {
+ protected:
+  void RouteHosts(base::CommandLine* command_line) override {
+    tunnel_ = std::make_unique<Tunnel>(server_.port());
+    command_line->AppendSwitchASCII(
+        "proxy-pac-url",
+        base::StrCat({"data:application/x-ns-proxy-autoconfig;base64,",
+                      base::Base64Encode(base::StrCat(
+                          {"function FindProxyForURL(url, host) { return "
+                           "'PROXY ",
+                           tunnel_->address(), "'; }"}))}));
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaProxyScriptTest, AsksNothingThroughAProxy) {
+  ExpectNothingThroughTheProxy();
+}
+
+class ProtectedMediaLateProxyTest : public ProtectedMediaProxyTest {
+ protected:
+  void RouteHosts(base::CommandLine* command_line) override {
+    ProtectedMediaWebKitTest::RouteHosts(command_line);
+    tunnel_ = std::make_unique<Tunnel>(server_.port());
+  }
+
+  void UseTheProxy() {
+    ProfileNetworkContextServiceFactory::GetForContext(
+        tab()->GetBrowserContext())
+        ->FlushProxyConfigMonitorForTesting();
+    Open(kPlayer);
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaLateProxyTest,
+                       AsksNothingThroughTheProfilesProxy) {
+  GetProfile()->GetPrefs()->SetDict(
+      proxy_config::prefs::kProxy,
+      ProxyConfigDictionary::CreateFixedServers(tunnel_->address(), ""));
+  UseTheProxy();
+  ExpectNothingThroughTheProxy();
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaLateProxyTest,
+                       AsksNothingThroughAnExtensionsProxy) {
+  extensions::TestExtensionDir folder;
+  folder.WriteManifest(R"({
+    "name": "proxy", "version": "1", "manifest_version": 3,
+    "permissions": ["proxy"], "background": {"service_worker": "set.js"}
+  })");
+  folder.WriteFile("set.js", content::JsReplace(R"(
+    chrome.proxy.settings.set({value: {mode: 'fixed_servers', rules: {
+      singleProxy: {host: '127.0.0.1', port: $1}}}});)", tunnel_->port()));
+  ASSERT_TRUE(extensions::ChromeTestExtensionLoader(GetProfile())
+                  .LoadExtension(folder.UnpackedPath()));
+  ASSERT_TRUE(Wait(10, [&] {
+    return GetProfile()
+        ->GetPrefs()
+        ->FindPreference(proxy_config::prefs::kProxy)
+        ->IsExtensionControlled();
+  }));
+  UseTheProxy();
+  ExpectNothingThroughTheProxy();
+}
+
+class ProtectedMediaProxiedAnswerTest : public ProtectedMediaProxyTest {
+ public:
+  ProtectedMediaProxiedAnswerTest() {
+    unchecked_.InitAndDisableFeature(
+        network::features::kLocalNetworkAccessChecks);
+  }
+
+ private:
+  base::test::ScopedFeatureList unchecked_;
+};
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaProxiedAnswerTest,
+                       DropsWhatCameThroughAProxy) {
   GetProtectedMediaSources().public_addresses_only = true;
+  Start(Playlist(2));
+  EXPECT_TRUE(WaitForError());
+  EXPECT_GT(AskedOutsideThePlayer(), 0u);
+}
+
+class ProtectedMediaExtensionTest : public ProtectedMediaWebKitTest {
+ protected:
+  void LoadRule(std::string_view action) {
+    folder_.WriteManifest(R"({
+      "name": "rule", "version": "1", "manifest_version": 3,
+      "permissions": ["declarativeNetRequest"],
+      "host_permissions": ["<all_urls>"],
+      "declarative_net_request": {"rule_resources": [
+        {"id": "rules", "enabled": true, "path": "rules.json"}]}
+    })");
+    folder_.WriteFile("rules.json", base::StrCat({R"([{"id": 1, "action": )",
+                                                  action, R"(, "condition": {
+      "urlFilter": "||media.example^", "resourceTypes": ["media"]}}])"}));
+    ASSERT_TRUE(extensions::ChromeTestExtensionLoader(GetProfile())
+                    .LoadExtension(folder_.UnpackedPath()));
+    Open(kPlayer);
+  }
+
+ private:
+  extensions::TestExtensionDir folder_;
+};
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaExtensionTest, CanBlockTheAudio) {
+  Start(Playlist(2));
+  ASSERT_TRUE(WaitForTime(1));
+  const size_t before = AskedOutsideThePlayer();
+  LoadRule(R"({"type": "block"})");
   Start(Playlist(2));
   EXPECT_TRUE(WaitForError());
   EXPECT_EQ(AskedOutsideThePlayer(), before);
 }
 
-IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, AnExtensionCanBlockTheAudio) {
-  Start(Playlist(2));
-  ASSERT_TRUE(WaitForTime(1));
-  const size_t before = AskedOutsideThePlayer();
-  extensions::TestExtensionDir folder;
-  folder.WriteManifest(R"({
-    "name": "blocker", "version": "1", "manifest_version": 3,
-    "permissions": ["declarativeNetRequest"],
-    "declarative_net_request": {"rule_resources": [
-      {"id": "rules", "enabled": true, "path": "rules.json"}]}
-  })");
-  folder.WriteFile("rules.json", R"([{
-    "id": 1, "action": {"type": "block"},
-    "condition": {"urlFilter": "||media.example^", "resourceTypes": ["media"]}
-  }])");
-  ASSERT_TRUE(extensions::ChromeTestExtensionLoader(
-                  tab()->GetBrowserContext())
-                  .LoadExtension(folder.UnpackedPath()));
-  Open(kPlayer);
+IN_PROC_BROWSER_TEST_F(ProtectedMediaExtensionTest, CannotSendTheAudioElsewhere) {
+  LoadRule(R"({"type": "redirect",
+               "redirect": {"url": "https://other.example/media.mp4"}})");
   Start(Playlist(2));
   EXPECT_TRUE(WaitForError());
-  EXPECT_EQ(AskedOutsideThePlayer(), before);
+  EXPECT_EQ(AskedOutsideThePlayer(), 0u);
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, FollowsWebKitWhenItStopsItself) {
