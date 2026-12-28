@@ -1,10 +1,10 @@
 ---
 id: TASK-301
 title: 戻った鍵の記録が保存済みの物より新しい時，フレーズの復旧を続けも取り消しもできない
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-28T03:24:58Z'
-updated_date: '2026-12-28T10:55:26Z'
+updated_date: '2026-12-28T10:56:25Z'
 labels: []
 dependencies:
   - TASK-284
@@ -27,4 +27,6 @@ TASK-284 のレビュー（reports/recovery-pin-review-final.txt）で見つか�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-28: TASK-284 の確認（reports/recovery-cancel-check-final.txt）から足す: 鍵の無い移行先で復旧を始めた後，(1) 退役の通知なしで中継の世代が変わった時，(2) 中継が通知なしで消えた時は，取り消せない．どちらもまれ．0.0.14 までは取り消せたが，確定済みの候補を取り消した事にする道があった
+
+2026-12-28: owner の承認で Medium．Codex（recovery-newer-pin，medium）に出した．統合の前に別の系統のレビューを付ける．0.0.15 には入れない
 <!-- SECTION:NOTES:END -->
