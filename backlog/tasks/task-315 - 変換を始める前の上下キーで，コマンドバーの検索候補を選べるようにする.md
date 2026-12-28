@@ -4,7 +4,7 @@ title: 変換を始める前の上下キーで，コマンドバーの検索候�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T19:38:38Z'
-updated_date: '2026-12-28T19:39:31Z'
+updated_date: '2026-12-28T19:44:47Z'
 labels:
   - command-bar
 dependencies: []
@@ -54,4 +54,6 @@ Return，Esc，左右キー，修飾キーつきの上下キーは変えない�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-29: 着手（ime-arrows，Codex medium）．先に，実際の日本語入力が渡す値を記録する小さい道具を作り，VM で確かめてから見分け方を決める．0.0.17 向け
+
+2026-12-29: 実装の案が届いた（ime-arrows，321fa6f8c）．「末尾に入力位置があり，全体が同じ細い下線で，文節の分割が無い」時だけを変換前とする仮説で，まだ測っていない．ime-probe（Claude medium）が，公開前の検査の後に VM の実際の日本語入力で測る
 <!-- SECTION:NOTES:END -->
