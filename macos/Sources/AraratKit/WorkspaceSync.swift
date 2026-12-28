@@ -1494,7 +1494,13 @@ public final class WorkspaceSync: @unchecked Sendable {
             recoverySelection = selection
             initial = next.initial
         } else {
-            initial = try store.previewRecoveredMerge(backup: currentRecoveryBackup(), choices: choices, platform: platform)
+            guard let preview = try store.previewRecoveredMerge(backup: currentRecoveryBackup(), choices: choices, platform: platform) else {
+                closePreview()
+                status.recovery = .retired
+                publishRecovery()
+                return
+            }
+            initial = preview
         }
         showPreview(initial, answers: answers)
     }

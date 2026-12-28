@@ -55,6 +55,9 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     var recoveryRetries = 0
     var cancellable = true
     override func canCancelReplicaRecovery(platform: SyncPlatform) throws -> Bool { cancellable }
+    override func previewRecoveredMerge(backup: String, choices: String, platform: SyncPlatform) throws -> SyncInitialPreview? {
+        nil
+    }
     override func canCancelReplicaRotation(bytes: Data) throws -> Bool { cancellable }
     override func advanceReplicaRecovery(approval: SyncInitialApproval?, platform: SyncPlatform) throws -> SyncReplicaRecoveryStep {
         recoveryCalls += 1
@@ -3316,6 +3319,24 @@ func recoveryPrecedesRejoinAndReplacement() async throws {
 }
 
 @Test @MainActor
+func retiredGroupWhileReviewingMergeOffersCancellation() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    let initial = SyncInitialPreview(approval: Data(count: 32), readiness: true, previewJson: "{}")
+    store.recoverySteps = [.success(.needsApproval(initial: initial, notRemoved: []))]
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.recoveryAction == .reviewMerge }
+    try sync.resumePreview()
+    try await waitUntil { model.status.recovery == .retired }
+    #expect(model.status.canCancelRecovery && model.status.recoveryAction == nil)
+}
+
+@Test @MainActor
 func retiredRecoveryOffersCancellationAfterRestart() async throws {
     let (path, platform, store, slot) = try statusParts()
     platform.recoverySlot = slot
@@ -3500,6 +3521,8 @@ func uncertainRecoveryStaysPendingUntilResumed() async throws {
     locked.error = "Ararat can’t verify the old sync group. Your edits stay on this Mac. Resume recovery to check again. If this continues, ask your sync server operator whether the group was retired. For the Ararat sync server, open an issue at github.com/YosukeIida/ararat/issues."
     #expect(!locked.offerNewPhrase)
     #expect(syncErrorText(locked) == locked.error)
+    locked.error = "This sync group has been retired. Ararat can’t match the saved recovery record to this plan. Your edits stay on this Mac. Keep a backup of this Mac and report the problem at github.com/YosukeIida/ararat/issues. Don’t include your recovery phrase."
+    #expect(!locked.offerNewPhrase && syncErrorText(locked) == locked.error)
     model.rootMode = .newPhrase
     model.run { _ -> Void in throw CoreError.Store(message: "Wrong phrase") }
     try await waitUntil { model.error == "Wrong phrase" }

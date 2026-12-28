@@ -314,6 +314,10 @@ fn unavailable_group() -> StoreError {
     invalid("Ararat can’t verify the old sync group. Your edits stay on this Mac. Resume recovery to check again. If this continues, ask your sync server operator whether the group was retired. For the Ararat sync server, open an issue at github.com/YosukeIida/ararat/issues.")
 }
 
+fn retired_mismatch() -> StoreError {
+    invalid("This sync group has been retired. Ararat can’t match the saved recovery record to this plan. Your edits stay on this Mac. Keep a backup of this Mac and report the problem at github.com/YosukeIida/ararat/issues. Don’t include your recovery phrase.")
+}
+
 fn check_failure(error: StoreError) -> StoreError {
     match error.1 {
         Http(401 | 404, _) => uncertain(),
@@ -594,13 +598,16 @@ impl RecoveryPlan {
         })?;
         store.with_replica_connection(|db, pins| {
             let pending = Pending(db, pins, store.retirement());
-            let rejoin = creator::admission_prior(db, pins, store.retirement(), true)?.is_some();
-            let record = Record::recovery(db, rejoin)?;
+            let prior = creator::admission_prior(db, pins, store.retirement(), true)?;
+            if prior.as_ref().is_some_and(|image| image.pin.stored.local == self.device) {
+                return Err(invalid("Recovery already installed"));
+            }
+            let record = Record::recovery(db, prior.is_some())?;
             if record.pending() {
                 let candidate = keys.candidate()?;
-                let job = record.job(&candidate.sign)?;
-                if !self.late_add(&job, candidate.seal) && !self.matches_confirmation(&job, candidate.seal)? {
-                    return Err(invalid("Recovery confirmation changed"));
+                let job = record.job(&candidate.sign).map_err(|_| retired_mismatch())?;
+                if !self.late_add(&job, candidate.seal) && !self.matches_confirmation(&job, candidate.seal).unwrap_or(false) {
+                    return Err(retired_mismatch());
                 }
                 record.clear(&pending, RotationStep::Review)?;
             }
@@ -616,7 +623,7 @@ impl RecoveryPlan {
         operator: &Device,
         backup: &Path,
     ) -> Result<RecoveryStep> {
-        self.advance_with(store, client, keys, operator, backup, false, None, Some(&mut false), |_| Ok(()))
+        self.advance_with(store, client, keys, operator, backup, false, None, &mut false, |_| Ok(()))
     }
 
     pub fn advance_with(
@@ -628,7 +635,7 @@ impl RecoveryPlan {
         backup: &Path,
         cancel: bool,
         previous: Option<&Client<'_>>,
-        mut retired: Option<&mut bool>,
+        retired: &mut bool,
         mut removed: impl FnMut(Digest) -> Result<()>,
     ) -> Result<RecoveryStep> {
         self.check(client, keys)?;
@@ -641,9 +648,7 @@ impl RecoveryPlan {
             if !record.pending() {
                 saved::Writer::transaction(&pending)?.rollback()?;
                 if !rejoin && !cancel {
-                    if let Some(retired) = retired.as_deref_mut() {
-                        *retired = client.verify_retirement(operator).is_ok();
-                    }
+                    *retired = client.verify_retirement(operator).is_ok();
                     return Ok(RecoveryStep::Review);
                 }
             }
@@ -707,6 +712,9 @@ impl RecoveryPlan {
             let (_, _, revision, tip) = self.auth.scope();
             let late_add = !cancel && self.late_add(&job, candidate.seal);
             if !late_add && !self.matches_confirmation(&job, candidate.seal)? {
+                if client.verify_retirement(operator).is_ok() {
+                    return Err(retired_mismatch());
+                }
                 return Ok(RecoveryStep::Review);
             }
             if job.phase == Phase::Committed && installed(db)? && !rejoin {
@@ -888,7 +896,6 @@ impl RecoveryPlan {
             }
         }).or_else(|error| match error.1 {
             crate::storage::StoreFailure::RelayGenerationChanged | Http(403, _) => {
-                let Some(retired) = retired else { return Err(unavailable_group()); };
                 self.review_retirement(store, client, keys, operator)?;
                 *retired = true;
                 Ok(RecoveryStep::Review)
@@ -1053,6 +1060,16 @@ fn newer_pin_preserves_recovery_and_explains_how_to_get_help() -> Result<()> {
 }
 
 #[test]
+fn retired_recovery_with_another_key_preserves_the_record() -> Result<()> {
+    recovery_restart("other_key")
+}
+
+#[test]
+fn retired_recovery_with_an_older_plan_preserves_the_record() -> Result<()> {
+    recovery_restart("old_plan")
+}
+
+#[test]
 fn retirement_on_a_mac_without_sync_data() -> Result<()> {
     recovery_restart("fresh")
 }
@@ -1200,7 +1217,7 @@ fn recovery_restart(case: &str) -> Result<()> {
         }
         return Ok(());
     }
-    if matches!(case, "matrix" | "fresh") {
+    if matches!(case, "matrix" | "fresh" | "other_key" | "old_plan") {
         let rejoin = returned;
         use crate::sync::membership::{OperatorAction, OperatorStatement};
         struct Changed(&'static str, Value, std::cell::Cell<bool>);
@@ -1230,6 +1247,29 @@ fn recovery_restart(case: &str) -> Result<()> {
         job.approval = Some(plan.approval);
         let public = crypto::public_key(&operator);
         let another = DeviceKeys::generate()?;
+        if matches!(case, "other_key" | "old_plan") {
+            job.tip = [9; 32];
+            let signer = if case == "other_key" { &another.signing } else { &keys.signing };
+            open().unwrap().0.with_replica_connection(|db, pins| {
+                Record::recovery(db, false)?.save(&Pending(db, pins, None), signer, &job, true)
+            })?;
+            let notice = OperatorStatement {
+                kind: OperatorAction::Retire, origin: origin.into(), generation, group: epoch.group(), roster: None,
+            };
+            let changed = Changed("retired", array([notice.value(), bytes(notice.sign(&operator))]), false.into());
+            let client = Client::new(&changed, origin, epoch.group(), generation, keys.signing.clone())?;
+            for _ in 0..2 {
+                let store = open().unwrap().0;
+                let step = plan.advance(&store, &client, &keys, &public, dir.path());
+                assert!(matches!(step, Err(ref e) if e.0.contains("This sync group has been retired.") && e.0.contains("github.com/YosukeIida/ararat/issues")), "{:?}", step.err());
+                assert!(!plan.can_cancel(&store, &keys));
+                store.with_replica_connection(|db, _| {
+                    assert!(Record::recovery(db, false)?.pending());
+                    Ok(())
+                })?;
+            }
+            return Ok(());
+        }
         let add = Proposal::add(&epoch, &g.secrets, another.admit(&AdmissionTarget::current(&epoch), None)?, None)?;
         let provision = g.request.provision_tuple(&g.request.sign(&operator));
         let advanced = Relay(array([
@@ -1299,12 +1339,8 @@ fn recovery_restart(case: &str) -> Result<()> {
                         "phrase_joined" => Some(&joined),
                         _ => returned.then_some(&advanced),
                     };
-                    if phase == "committed" && case == "published" {
-                        assert!(plan.advance_with(&store, check, &keys, &public, dir.path(), false, previous, None, |_| panic!()).is_err());
-                        assert!(!plan.can_cancel(&open().unwrap().0, &keys));
-                    }
                     let mut retired = false;
-                    let step = plan.advance_with(&store, check, &keys, &public, dir.path(), early, previous, Some(&mut retired), |_| panic!());
+                    let step = plan.advance_with(&store, check, &keys, &public, dir.path(), early, previous, &mut retired, |_| panic!());
                     if case == "joined" {
                         assert!(matches!(step, Ok(RecoveryStep::Joined(_))));
                     } else if matches!(case, "retired" | "missing" | "different" | "published" | "live")
@@ -1315,9 +1351,9 @@ fn recovery_restart(case: &str) -> Result<()> {
                             assert!(retired);
                             let reopened = open().unwrap().0;
                             let mut verified = false;
-                            let resumed = plan.advance_with(&reopened, check, &keys, &public, dir.path(), false, previous, Some(&mut verified), |_| panic!())?;
+                            let resumed = plan.advance_with(&reopened, check, &keys, &public, dir.path(), false, previous, &mut verified, |_| panic!())?;
                             assert!(verified && matches!(resumed, RecoveryStep::Review), "{phase} {case}");
-                            let cancel = plan.advance_with(&reopened, check, &keys, &public, dir.path(), true, previous, Some(&mut false), |_| panic!())?;
+                            let cancel = plan.advance_with(&reopened, check, &keys, &public, dir.path(), true, previous, &mut false, |_| panic!())?;
                             assert!(matches!(cancel, RecoveryStep::Review));
                         }
                         store.with_replica_connection(|db, _| {
@@ -1329,7 +1365,7 @@ fn recovery_restart(case: &str) -> Result<()> {
                         if case == "phrase404" && !returned {
                             assert_eq!(step.err().unwrap().0, uncertain().0);
                         } else if matches!(case, "absent" | "gone" | "group404" | "forged" | "blocked" | "other" | "origin" | "provision" | "older") {
-                            let retry = plan.advance_with(&open().unwrap().0, check, &keys, &public, dir.path(), early, previous, Some(&mut false), |_| panic!());
+                            let retry = plan.advance_with(&open().unwrap().0, check, &keys, &public, dir.path(), early, previous, &mut false, |_| panic!());
                             for result in [step, retry] {
                                 let message = result.err().unwrap().0;
                                 if !message.contains("sync server operator") || !message.contains("Resume recovery") {
@@ -1383,16 +1419,16 @@ fn recovery_restart(case: &str) -> Result<()> {
                 assert!(open().unwrap().0.moved_pairing()?);
                 assert!(plan.can_cancel(&open().unwrap().0, &keys));
                 assert!(plan.advance_with(&open().unwrap().0, &failing, &keys, &crypto::public_key(&operator),
-                    dir.path(), true, None, Some(&mut false), |_| panic!()).is_err());
+                    dir.path(), true, None, &mut false, |_| panic!()).is_err());
                 let step = plan.advance_with(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator),
-                    dir.path(), true, None, Some(&mut false), |_| panic!())?;
+                    dir.path(), true, None, &mut false, |_| panic!())?;
                 assert!(matches!(step, RecoveryStep::Joined(_)));
                 assert!(!plan.can_cancel(&open().unwrap().0, &keys));
                 assert_eq!(pins.read()?, old.read()?);
                 return Ok(());
             }
             let step = plan.advance_with(&open().unwrap().0, &failing, &keys, &crypto::public_key(&operator),
-                dir.path(), true, None, Some(&mut false), |_| panic!());
+                dir.path(), true, None, &mut false, |_| panic!());
             assert!(step.is_err());
             let pending = open().unwrap().0.with_replica_connection(|db, _| {
                 Ok(Record::recovery(db, false)?.pending())
@@ -1522,7 +1558,7 @@ fn recovery_restart(case: &str) -> Result<()> {
         }
         for cancel in [matches!(case, "cancel" | "upload"), false] {
             let step = plan.advance_with(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator),
-                dir.path(), cancel, None, Some(&mut false), |_| panic!())?;
+                dir.path(), cancel, None, &mut false, |_| panic!())?;
             let RecoveryStep::Joined(done) = step else { panic!() };
             assert!(done.approval.is_none());
             assert_eq!(done.not_removed, plan.lost);
