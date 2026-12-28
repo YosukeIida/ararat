@@ -204,8 +204,7 @@ void ProtectedMediaDocument::IsProtectedDocument(
   std::move(callback).Run(usable);
 }
 
-void ProtectedMediaDocument::RecordSource(mojom::ProtectedMediaSource source,
-                                          int32_t players) {
+void ProtectedMediaDocument::RecordSource(mojom::ProtectedMediaSource source) {
   constexpr auto kNames =
       base::MakeFixedFlatMap<mojom::ProtectedMediaSource, std::string_view>(
           {{mojom::ProtectedMediaSource::kHlsData, "source hls-data"},
@@ -214,7 +213,8 @@ void ProtectedMediaDocument::RecordSource(mojom::ProtectedMediaSource source,
            {mojom::ProtectedMediaSource::kHttp, "source http"},
            {mojom::ProtectedMediaSource::kOther, "source other"}});
   if (auto* record = ProtectedMediaRecord::Get()) {
-    record->Add(kNames.at(source), {{"other-players", players}});
+    record->Add(kNames.at(source),
+                {{"while-playing", player_ && player_->playing()}});
   }
 }
 

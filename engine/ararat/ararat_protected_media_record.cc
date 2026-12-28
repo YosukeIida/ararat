@@ -4,6 +4,8 @@
 #include <map>
 #include <optional>
 
+#include "ararat/core/ararat_protected_media_host.h"
+#include "ararat/core/ararat_protected_media_sites.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/containers/span.h"
 #include "base/files/file.h"
@@ -25,7 +27,25 @@ namespace {
 
 constexpr int kMaxLines = 2000;
 constexpr int kMaxSessions = 3;
-constexpr size_t kMaxHosts = 8;
+constexpr size_t kMaxNumberedHosts = 8;
+
+constexpr auto kSharedHosts = base::MakeFixedFlatSet<std::string_view>({
+    "audio-ak-spotify-com.akamaized.net",
+    "audio-ak.spotifycdn.com",
+    "audio-akp-spotify-com.akamaized.net",
+    "audio-akp.spotifycdn.com",
+    "audio-cf.spotifycdn.com",
+    "audio-fa-tls13.spotifycdn.com",
+    "audio-fa.scdn.co",
+    "audio-fa.spotifycdn.com",
+    "audio-gc.scdn.co",
+    "audio4-ak-spotify-com.akamaized.net",
+    "audio4-fa.scdn.co",
+    "heads-ak-spotify-com.akamaized.net",
+    "heads-fa-tls13.spotifycdn.com",
+    "heads-fa.scdn.co",
+    "heads4-ak-spotify-com.akamaized.net",
+});
 
 std::unique_ptr<ProtectedMediaRecord>& Current() {
   static base::NoDestructor<std::unique_ptr<ProtectedMediaRecord>> record;
@@ -44,108 +64,121 @@ std::string_view SchemeOf(std::string_view uri) {
                         : "relative";
 }
 
-std::string_view RangeOf(std::string_view range) {
-  static const re2::LazyRE2 kLength = {R"(\d{1,18})"};
-  static const re2::LazyRE2 kBoth = {R"(\d{1,18}@\d{1,18})"};
-  return re2::RE2::FullMatch(range, *kLength) ? "length"
-         : re2::RE2::FullMatch(range, *kBoth) ? "length@offset"
-                                              : "other";
+std::string_view RangeOf(std::string_view range, int64_t& largest) {
+  static const re2::LazyRE2 kRange = {R"((\d{1,18})(@\d{1,18})?)"};
+  int64_t length = 0;
+  std::string_view offset;
+  if (!re2::RE2::FullMatch(range, *kRange, &length, &offset)) {
+    return "other";
+  }
+  largest = std::max(largest, length);
+  return offset.empty() ? "length" : "length@offset";
 }
 
-std::string ShapeOfAttributes(std::string_view attributes) {
+struct Line {
+  std::string shape;
+  std::string_view segment;
+  int64_t range = 0;
+};
+
+Line DescribeAttributes(std::string_view tag, std::string_view attributes) {
   static const re2::LazyRE2 kAttribute = {
       R"re(([A-Z0-9-]+)=(?:"([^"]*)"|([^",]*))(?:,|$))re"};
-  std::string shape;
+  Line line = {std::string(tag)};
   std::string_view name, quoted, plain;
   while (re2::RE2::Consume(&attributes, *kAttribute, &name, &quoted, &plain)) {
     const std::string_view value = quoted.empty() ? plain : quoted;
     if (name == "METHOD") {
-      base::StrAppend(&shape, {" METHOD=", Known(value, {"NONE", "AES-128",
-                                                         "SAMPLE-AES",
-                                                         "SAMPLE-AES-CTR"})});
+      base::StrAppend(
+          &line.shape,
+          {" METHOD=",
+           Known(value, {"NONE", "AES-128", "SAMPLE-AES", "SAMPLE-AES-CTR"})});
     } else if (name == "URI") {
-      base::StrAppend(&shape, {" URI=", SchemeOf(value)});
+      base::StrAppend(&line.shape, {" URI=", SchemeOf(value)});
+      if (tag == "EXT-X-MAP") {
+        line.segment = value;
+      }
     } else if (name == "KEYFORMAT") {
-      base::StrAppend(&shape,
-                      {" KEYFORMAT=",
-                       Known(value, {"com.apple.streamingkeydelivery",
-                                     "identity"})});
+      base::StrAppend(
+          &line.shape,
+          {" KEYFORMAT=",
+           Known(value, {"com.apple.streamingkeydelivery", "identity"})});
     } else if (name == "KEYFORMATVERSIONS") {
-      base::StrAppend(&shape, {" KEYFORMATVERSIONS=", Known(value, {"1"})});
-    } else if (name == "BYTERANGE") {
-      base::StrAppend(&shape, {" BYTERANGE=", RangeOf(value)});
+      base::StrAppend(&line.shape,
+                      {" KEYFORMATVERSIONS=", Known(value, {"1"})});
+    } else if (name == "BYTERANGE" && tag == "EXT-X-MAP") {
+      base::StrAppend(&line.shape, {" BYTERANGE=", RangeOf(value, line.range)});
     } else {
-      base::StrAppend(&shape, {name == "IV" ? " IV" : " other-attribute"});
+      base::StrAppend(&line.shape, {name == "IV" ? " IV" : " other-attribute"});
     }
   }
-  return attributes.empty() ? shape : shape + " unreadable";
+  if (!attributes.empty()) {
+    line.shape += " unreadable";
+  }
+  return line;
 }
 
-std::string ShapeOf(std::string_view line) {
-  if (!line.starts_with('#')) {
-    return base::StrCat({"uri ", SchemeOf(line)});
+Line DescribeLine(std::string_view text) {
+  if (!text.starts_with('#')) {
+    return {base::StrCat({"uri ", SchemeOf(text)}), text};
   }
-  if (!line.starts_with("#EXT")) {
-    return "comment";
+  if (!text.starts_with("#EXT")) {
+    return {"comment"};
   }
-  const size_t colon = line.find(':');
+  const size_t colon = text.find(':');
   const std::optional<media::hls::TagName> tag =
-      media::hls::ParseTagName(line.substr(1, colon - 1));
+      media::hls::ParseTagName(text.substr(1, colon - 1));
   if (!tag) {
-    return "unknown-tag";
+    return {"unknown-tag"};
   }
   const std::string_view name = media::hls::TagNameToString(*tag);
   const std::string_view value =
-      colon == std::string_view::npos ? "" : line.substr(colon + 1);
+      colon == std::string_view::npos ? "" : text.substr(colon + 1);
   if (name == "EXT-X-KEY" || name == "EXT-X-MAP") {
-    return base::StrCat({name, ShapeOfAttributes(value)});
+    return DescribeAttributes(name, value);
   }
+  Line line = {std::string(name)};
   if (name == "EXT-X-BYTERANGE") {
-    return base::StrCat({name, " ", RangeOf(value)});
+    base::StrAppend(&line.shape, {" ", RangeOf(value, line.range)});
+  } else if (name == "EXT-X-PLAYLIST-TYPE") {
+    base::StrAppend(&line.shape, {" ", Known(value, {"VOD", "EVENT"})});
   }
-  if (name == "EXT-X-PLAYLIST-TYPE") {
-    return base::StrCat({name, " ", Known(value, {"VOD", "EVENT"})});
-  }
-  return std::string(name);
+  return line;
 }
 
-std::string HostOf(std::string_view uri) {
-  static const re2::LazyRE2 kHost = {R"([a-z0-9.-]{1,253})"};
-  const GURL url(uri);
-  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
-    return std::string();
-  }
-  const std::string host(url.host());
-  return re2::RE2::FullMatch(host, *kHost) ? host : "other";
+bool IsSharedHost(std::string_view host) {
+  return kSharedHosts.contains(host) ||
+         GetProtectedMediaSources().hosts.contains(host);
 }
 
 }  // namespace
 
 std::vector<std::string> DescribeProtectedMediaPlaylist(const GURL& data_url) {
-  static const re2::LazyRE2 kLength = {R"(BYTERANGE[:=]"?(\d{1,18}))"};
-  static const re2::LazyRE2 kUri = {R"re(URI="([^"]*)")re"};
   std::string mime_type, charset, source;
   if (!net::DataURL::Parse(data_url, &mime_type, &charset, &source)) {
     return {"playlist undecodable"};
   }
   std::map<std::string, int> shapes;
+  std::map<std::string, size_t> numbers;
   std::map<std::string, int> hosts;
   int64_t largest = 0;
   int count = 0;
-  for (std::string_view line : base::SplitStringPiece(
+  for (std::string_view text : base::SplitStringPiece(
            source, "\r\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
+    const Line line = DescribeLine(text);
     ++count;
-    ++shapes[ShapeOf(line)];
-    int64_t length = 0;
-    if (re2::RE2::PartialMatch(line, *kLength, &length)) {
-      largest = std::max(largest, length);
-    }
-    std::string_view uri = line;
-    if (!line.starts_with('#') || re2::RE2::PartialMatch(line, *kUri, &uri)) {
-      if (std::string host = HostOf(uri); !host.empty()) {
-        ++hosts[hosts.contains(host) || hosts.size() < kMaxHosts ? host
-                                                                 : "more"];
+    ++shapes[line.shape];
+    largest = std::max(largest, line.range);
+    if (const GURL url(line.segment); url.SchemeIsHTTPOrHTTPS()) {
+      std::string host(url.host());
+      if (!IsSharedHost(host)) {
+        const size_t number =
+            numbers.try_emplace(host, numbers.size() + 1).first->second;
+        host = number > kMaxNumberedHosts
+                   ? "more-hosts"
+                   : "other-host-" + base::NumberToString(number);
       }
+      ++hosts[host];
     }
   }
   std::vector<std::string> lines = {base::StrCat(

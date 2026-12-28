@@ -68,8 +68,7 @@ class ProtectedMediaDocument
       mojo::PendingReceiver<mojom::ProtectedMediaPlayer> player,
       mojo::PendingRemote<mojom::ProtectedMediaPlayerClient> client,
       const GURL& playlist) override;
-  void RecordSource(mojom::ProtectedMediaSource source,
-                    int32_t players) override;
+  void RecordSource(mojom::ProtectedMediaSource source) override;
   void CreateCdm(CreateCdmCallback callback) override;
 
   void OnPageReady() override;

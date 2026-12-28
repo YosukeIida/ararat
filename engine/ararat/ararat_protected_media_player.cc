@@ -103,6 +103,7 @@ void ProtectedMediaPlayer::End(std::string_view why) {
   }
   client_->OnError();
   client_.reset();
+  page_rate_ = 0;
   key_timers_.clear();
   audible_.RunAndReset();
   document_->Post(base::DictValue().Set("op", "stop"));

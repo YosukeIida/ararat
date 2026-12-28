@@ -263,12 +263,7 @@ using DemuxerSlot =
 class ProtectedMediaRendererFactory : public media::RendererFactory {
  public:
   explicit ProtectedMediaRendererFactory(scoped_refptr<DemuxerSlot> demuxer)
-      : demuxer_(std::move(demuxer)) {
-    ++players;
-  }
-  ~ProtectedMediaRendererFactory() override { --players; }
-
-  static inline int players = 0;
+      : demuxer_(std::move(demuxer)) {}
 
   std::unique_ptr<media::Renderer> CreateRenderer(
       const scoped_refptr<base::SequencedTaskRunner>& media_task_runner,
@@ -324,7 +319,7 @@ void AddRendererFactory(content::RenderFrame* frame,
     return;
   }
   if (records) {
-    host->RecordSource(SourceOf(url), ProtectedMediaRendererFactory::players);
+    host->RecordSource(SourceOf(url));
   }
   if (!IsHlsDataUrl(url)) {
     return;

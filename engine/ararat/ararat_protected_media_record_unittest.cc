@@ -56,8 +56,66 @@ TEST(ProtectedMediaRecordTest, NamesTheShapeOfAPlaylist) {
                   "playlist-line count=2 EXTINF",
                   "playlist-line count=1 EXTM3U",
                   "playlist-line count=2 uri https",
-                  "playlist-host count=2 a.example",
-                  "playlist-host count=1 b.example"));
+                  "playlist-host count=2 other-host-1",
+                  "playlist-host count=1 other-host-2"));
+}
+
+std::string DescribeAll(std::string_view playlist) {
+  return base::JoinString(DescribeProtectedMediaPlaylist(GURL(base::StrCat(
+                              {"data:application/vnd.apple.mpegurl;base64,",
+                               base::Base64Encode(playlist)}))),
+                          "\n");
+}
+
+TEST(ProtectedMediaRecordTest, NamesOnlyTheHostsEveryoneShares) {
+  const std::string text = DescribeAll(
+      "#EXT-X-MAP:URI=\"https://audio-fa.scdn.co/i\"\n"
+      "https://audio-ak.spotifycdn.com/1\n"
+      "https://acct-42.cdn.example/2\n"
+      "https://acct-42.audio-fa.scdn.co/3\n"
+      "https://audio-fa.scdn.co.acct-42.example/4\n"
+      "https://192.0.2.42/5\n"
+      "https://[2001:db8::42]/6\n");
+  EXPECT_FALSE(text.contains("42")) << text;
+  EXPECT_TRUE(
+      text.ends_with("playlist-host count=1 audio-ak.spotifycdn.com\n"
+                     "playlist-host count=1 audio-fa.scdn.co\n"
+                     "playlist-host count=1 other-host-1\n"
+                     "playlist-host count=1 other-host-2\n"
+                     "playlist-host count=1 other-host-3\n"
+                     "playlist-host count=1 other-host-4\n"
+                     "playlist-host count=1 other-host-5"))
+      << text;
+}
+
+TEST(ProtectedMediaRecordTest, TakesNoHostFromAKeyACommentOrAnUnknownTag) {
+  const std::string text = DescribeAll(
+      "#EXT-X-KEY:METHOD=AES-128,URI=\"https://audio-fa.scdn.co/k\"\n"
+      "#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"https://audio-fa.scdn.co/k\"\n"
+      "# URI=\"https://audio-fa.scdn.co/\"\n"
+      "#EXT-X-UNHEARD-OF:URI=\"https://audio-fa.scdn.co/\"\n"
+      "skd://audio-fa.scdn.co/k\n");
+  EXPECT_FALSE(text.contains("host")) << text;
+  EXPECT_FALSE(text.contains("scdn")) << text;
+}
+
+TEST(ProtectedMediaRecordTest, TakesNumbersOnlyFromTheTagThatHoldsThem) {
+  for (std::string_view line :
+       {"https://audio-fa.scdn.co/1?BYTERANGE=739021",
+        "#EXT-X-MAP:URI=\"https://a.example/?BYTERANGE=739021\"",
+        "#EXT-X-KEY:METHOD=AES-128,URI=\"https://a.example/\","
+        "BYTERANGE=\"739021@0\"",
+        "#EXT-X-UNHEARD-OF:BYTERANGE=\"739021@0\"", "# BYTERANGE=739021",
+        "#EXTINF:739021,BYTERANGE=739021"}) {
+    const std::string text = DescribeAll(line);
+    EXPECT_FALSE(text.contains("739021")) << text;
+    EXPECT_TRUE(text.contains(" largest-range=0\n")) << text;
+  }
+  for (std::string_view line :
+       {"#EXT-X-BYTERANGE:739021@700", "#EXT-X-BYTERANGE:739021",
+        "#EXT-X-MAP:URI=\"https://a.example/i\",BYTERANGE=\"739021@0\""}) {
+    EXPECT_TRUE(DescribeAll(line).contains(" largest-range=739021\n")) << line;
+  }
 }
 
 TEST(ProtectedMediaRecordTest, TurnsWhatItDoesNotKnowIntoAFixedWord) {
@@ -104,14 +162,15 @@ TEST(ProtectedMediaRecordTest, SaysWhenAPlaylistCannotBeDecoded) {
               ElementsAre("playlist undecodable"));
 }
 
-TEST(ProtectedMediaRecordTest, ListsAFewHosts) {
+TEST(ProtectedMediaRecordTest, NumbersAFewHosts) {
   std::string playlist;
   for (int i = 0; i < 40; ++i) {
     base::StrAppend(&playlist, {"https://h", std::string(i + 1, 'x'),
                                 ".example/\n"});
   }
   EXPECT_EQ(Describe(playlist).size(), 1u + 8u + 1u);
-  EXPECT_EQ(Describe(playlist).back(), "playlist-host count=32 more");
+  EXPECT_THAT(Describe(playlist),
+              ::testing::Contains("playlist-host count=32 more-hosts"));
 }
 
 class ProtectedMediaRecordFileTest : public testing::Test {

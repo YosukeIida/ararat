@@ -47,6 +47,9 @@ class ProtectedMediaPlayer : public mojom::ProtectedMediaPlayer {
       std::vector<ProtectedMediaSegment> segments);
   ~ProtectedMediaPlayer() override;
 
+  bool playing() const { return page_rate_ != 0; }
+  bool waits_for_key() const { return !key_timers_.empty(); }
+
   void End(std::string_view why);
   void OnKeyRequest(uint32_t number, const std::vector<uint8_t>& init_data);
   void OnKeyUsable(uint32_t number);

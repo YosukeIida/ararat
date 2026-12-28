@@ -1034,8 +1034,8 @@ TEST_F(ProtectedMediaRecordedTest, FollowsATrackFromItsPlaylistToItsSound) {
   base::test::TestFuture<bool> is_protected;
   host_->IsProtectedDocument(is_protected.GetCallback());
   EXPECT_TRUE(is_protected.Get());
-  host_->RecordSource(mojom::ProtectedMediaSource::kBlob, 0);
-  host_->RecordSource(mojom::ProtectedMediaSource::kHlsData, 1);
+  host_->RecordSource(mojom::ProtectedMediaSource::kBlob);
+  host_->RecordSource(mojom::ProtectedMediaSource::kHlsData);
   auto cdm = CreateCdm();
   auto player = Load();
   const std::string session =
@@ -1048,12 +1048,14 @@ TEST_F(ProtectedMediaRecordedTest, FollowsATrackFromItsPlaylistToItsSound) {
   pages_.Send(base::DictValue().Set("op", "state").Set("time", 13.5).Set(
       "rate", 1.0).Set("enough", true));
   Settle();
+  host_->RecordSource(mojom::ProtectedMediaSource::kHlsData);
+  Settle();
   player.reset();
   EXPECT_EQ(Recorded(),
             "started engine=engine\n"
             "document\n"
-            "source blob other-players=0\n"
-            "source hls-data other-players=1\n"
+            "source blob while-playing=0\n"
+            "source hls-data while-playing=0\n"
             "playlist characters=" +
                 base::NumberToString(GURL(Playlist()).spec().size()) +
                 " lines=5 largest-range=0\n"
@@ -1071,6 +1073,7 @@ TEST_F(ProtectedMediaRecordedTest, FollowsATrackFromItsPlaylistToItsSound) {
                 "key key-request=1 usable=1 code=0 system=0\n"
                 "state playing=1 second=0\n"
                 "state playing=1 second=12\n"
+                "source hls-data while-playing=1\n"
                 "ended closed\n");
 }
 

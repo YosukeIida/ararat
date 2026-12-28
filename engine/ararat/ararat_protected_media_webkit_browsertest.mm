@@ -1476,19 +1476,24 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, SaysHowThePagePlays) {
                        URL.createObjectURL(new MediaSource())]) {
       (window.others ||= []).push(Object.assign(new Audio(), {src}));
     })"));
-  EXPECT_TRUE(WaitForRecord(" source other-data other-players=0\n"));
-  EXPECT_TRUE(WaitForRecord(" source blob other-players=0\n"));
-  EXPECT_TRUE(WaitForRecord(" source http other-players=0\n"));
+  EXPECT_TRUE(WaitForRecord(" source other-data while-playing=0\n"));
+  EXPECT_TRUE(WaitForRecord(" source blob while-playing=0\n"));
+  EXPECT_TRUE(WaitForRecord(" source http while-playing=0\n"));
   Start(Playlist(6));
-  EXPECT_TRUE(WaitForRecord(" source hls-data other-players=0\n"));
+  EXPECT_TRUE(WaitForRecord(" source hls-data while-playing=0\n"));
   EXPECT_TRUE(WaitForRecord(" playlist-host count=7 media.example\n"));
   EXPECT_TRUE(WaitForRecord(" segment whole=1 net=0 http=206 bytes="));
   EXPECT_TRUE(WaitForRecord(" state playing=1 second=0\n"));
   EXPECT_TRUE(content::ExecJs(tab(), "window.before = element"));
+  GetProtectedMediaSources().hosts = {};
   Start(Playlist(6, "https://other.example/ARARAT-MARKER.mp4"));
-  EXPECT_TRUE(WaitForRecord(" source hls-data other-players=1\n"));
+  EXPECT_TRUE(WaitForRecord(" source hls-data while-playing=1\n"));
+  EXPECT_TRUE(WaitForRecord(" playlist-host count=7 other-host-1\n"));
   EXPECT_TRUE(WaitForRecord(" playlist accepted=0\n"));
   EXPECT_FALSE(Recorded().contains("MARKER"));
+  EXPECT_FALSE(Recorded().contains("other.example"));
+  EXPECT_FALSE(Recorded().contains("stopped"));
+  EXPECT_TRUE(WaitForTime(Time()));
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, StopsAtTheFirstRefusal) {

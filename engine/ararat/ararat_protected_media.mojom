@@ -45,7 +45,7 @@ interface ProtectedMediaHost {
   CreatePlayer(pending_receiver<ProtectedMediaPlayer> player,
                pending_remote<ProtectedMediaPlayerClient> client,
                url.mojom.Url playlist);
-  RecordSource(ProtectedMediaSource source, int32 players);
+  RecordSource(ProtectedMediaSource source);
   CreateCdm() => (pending_remote<media.mojom.ContentDecryptionModule>? cdm,
                   media.mojom.CdmContext? cdm_context);
 };
