@@ -249,7 +249,7 @@ impl<'a> Client<'a> {
         }
         let (seconds, generation, time) = self.relay_time()?;
         if generation != self.generation {
-            return Err(invalid("Relay generation changed"));
+            return Err(crate::storage::StoreError("Relay generation changed".into(), crate::storage::StoreFailure::RelayGenerationChanged));
         }
         if let Some(time) = time && let Some((clock, _)) = self.transport.relay_clock() {
             clock.0.lock().unwrap().insert(key, RelaySample { time, after_401 });
@@ -269,7 +269,7 @@ impl<'a> Client<'a> {
         Ok((seconds, generation, Some(time)))
     }
 
-    pub fn verify_retirement(&self, operator: &Device) -> Result<()> {
+    pub fn verify_retirement(&self, operator: &Device) -> Result<Option<Digest>> {
         let path = format!("/v1/retired/{}", base64url(&self.group));
         let raw = self.execute(Method::Get, &path, Vec::new(), 4096, None)?;
         let proof = decode(&raw, 4096)?;
@@ -280,7 +280,8 @@ impl<'a> Client<'a> {
         {
             return Err(invalid("The retirement notice is for a different sync group."));
         }
-        notice.verify(operator, &fixed(signature)?)
+        notice.verify(operator, &fixed(signature)?)?;
+        Ok(notice.roster)
     }
 
     pub fn create_replica(

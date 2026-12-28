@@ -329,18 +329,18 @@ impl WorkspaceStore {
     }
 
     pub fn retry_replica_recovery(&self, platform: Arc<dyn SyncPlatform>) -> Result<SyncReplicaRecoveryStep, CoreError> {
-        self.resume_recovery(None, None, true, false, platform)
+        self.resume_recovery(None, None, true, false, None, platform)
     }
 
     pub fn preview_recovered_merge(&self, backup: String, choices: String, platform: Arc<dyn SyncPlatform>) -> Result<SyncInitialPreview, CoreError> {
-        match self.resume_recovery(None, Some((backup, choices)), false, false, platform)? {
+        match self.resume_recovery(None, Some((backup, choices)), false, false, None, platform)? {
             SyncReplicaRecoveryStep::NeedsApproval { initial, .. } => Ok(initial),
             _ => Err(invalid("Recovery changed.")),
         }
     }
 
-    pub fn cancel_replica_recovery(&self, platform: Arc<dyn SyncPlatform>) -> Result<SyncReplicaRecoveryStep, CoreError> {
-        self.resume_recovery(None, None, false, true, platform)
+    pub fn cancel_replica_recovery(&self, previous: Option<Vec<u8>>, platform: Arc<dyn SyncPlatform>) -> Result<SyncReplicaRecoveryStep, CoreError> {
+        self.resume_recovery(None, None, false, true, previous, platform)
     }
 
     pub fn advance_replica_recovery(
@@ -348,14 +348,14 @@ impl WorkspaceStore {
         approval: Option<SyncInitialApproval>,
         platform: Arc<dyn SyncPlatform>,
     ) -> Result<SyncReplicaRecoveryStep, CoreError> {
-        self.resume_recovery(approval, None, false, false, platform)
+        self.resume_recovery(approval, None, false, false, None, platform)
     }
 }
 
 impl WorkspaceStore {
     fn resume_recovery(
         &self, approval: Option<SyncInitialApproval>, preview: Option<(String, String)>,
-        retry: bool, cancel: bool, platform: Arc<dyn SyncPlatform>,
+        retry: bool, cancel: bool, previous: Option<Vec<u8>>, platform: Arc<dyn SyncPlatform>,
     ) -> Result<SyncReplicaRecoveryStep, CoreError> {
         self.admit(true)?;
         let mut bytes = Zeroizing::new(
@@ -416,6 +416,10 @@ impl WorkspaceStore {
                 }
             }
             let mut removed = None;
+            let previous = previous.map(Credentials::read).transpose()?
+                .filter(|old| c.check_group(&old.origin, old.generation, old.operator, old.group, old.genesis).is_ok())
+                .map(|old| Client::new(&adapter, &c.origin, c.group, c.generation, Zeroizing::new(old.signing)))
+                .transpose()?;
             let done = match p
                 .plan
                 .advance_with(
@@ -425,6 +429,7 @@ impl WorkspaceStore {
                     &c.operator,
                     Path::new(&p.backup),
                     discard,
+                    previous.as_ref(),
                     |fingerprint| {
                         removed = Some(update(&bytes, platform.as_ref(), |saved| saved.removed = Some(fingerprint))?);
                         Ok(())

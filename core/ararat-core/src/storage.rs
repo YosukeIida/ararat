@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS journal (
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreFailure {
+    RelayGenerationChanged,
     TemporaryNetwork,
     Http(u16, Option<u64>),
     DatabaseBusy,

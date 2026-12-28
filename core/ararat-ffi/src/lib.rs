@@ -92,7 +92,7 @@ impl From<StoreError> for CoreError {
             StoreFailure::Http(429, retry_after) => SyncFailureKind::RelayBusy { retry_after },
             StoreFailure::SyncReview => SyncFailureKind::ReviewRequired,
             StoreFailure::SyncDatabaseBusy => SyncFailureKind::TemporaryDatabase,
-            StoreFailure::HistoryLimit(_) | StoreFailure::GroupKeyChanged | StoreFailure::DatabaseBusy | StoreFailure::LocalStorage | StoreFailure::Http(..) | StoreFailure::Other => return Self::Store { message: error.0 },
+            StoreFailure::HistoryLimit(_) | StoreFailure::GroupKeyChanged | StoreFailure::DatabaseBusy | StoreFailure::LocalStorage | StoreFailure::Http(..) | StoreFailure::RelayGenerationChanged | StoreFailure::Other => return Self::Store { message: error.0 },
         };
         Self::Sync { message: error.0, kind }
     }

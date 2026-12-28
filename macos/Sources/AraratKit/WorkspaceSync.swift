@@ -1352,25 +1352,32 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             status.canCancelRecovery = false
             emit(.status(status))
-            let previous = try !cancel && keysMissing() ? store.missingKeyWriter() : nil
+            var previous = try keysMissing() ? store.missingKeyWriter() : nil
+            var returned: Data?
             if let record = try slot.recoveryRecord() {
                 let current = try slot.read(.group)
                 if record.previous == current {
                     _ = try? resumeRetirement()
-                } else if record.previous == nil, let current, try store.movedPairing() {
+                }
+                if let current, try store.movedPairing() {
                     let saved = try JSONDecoder().decode(SavedGroup.self, from: current)
-                    guard saved.replica == true,
-                          try store.missingKeyWriter() == syncCredentialDevice(bytes: saved.credentials)
+                    let id = try syncCredentialDevice(bytes: saved.credentials)
+                    guard saved.replica == true, record.previous == nil || record.previous == current,
+                          try store.missingKeyWriter() == id
                             || store.replicaInstalled(bytes: saved.credentials) else {
                         throw invalid("Sync credentials changed.")
                     }
-                    let updated = RecoveryRecord(previous: current, plan: record.plan)
-                    try slot.save(JSONEncoder().encode(updated), as: .replicaRecovery)
+                    previous = id
+                    returned = saved.credentials
+                    if record.previous == nil {
+                        let updated = RecoveryRecord(previous: current, plan: record.plan)
+                        try slot.save(JSONEncoder().encode(updated), as: .replicaRecovery)
+                    }
                 }
             }
             let earlier = cancel ? nil : earlierEntry()
             let step: SyncReplicaRecoveryStep
-            if cancel { step = try store.cancelReplicaRecovery(platform: platform) }
+            if cancel { step = try store.cancelReplicaRecovery(previous: returned, platform: platform) }
             else if retry { step = try store.retryReplicaRecovery(platform: platform) }
             else { step = try store.advanceReplicaRecovery(approval: approval, platform: platform) }
             switch step {
