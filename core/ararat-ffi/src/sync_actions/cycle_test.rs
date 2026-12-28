@@ -9291,7 +9291,7 @@ fn moved_workspace(case: &str) {
                 use ararat_core::sync::membership::{OperatorAction, OperatorStatement};
                 let notice = OperatorStatement {
                     kind: OperatorAction::Retire, origin: loopback().into(), generation: GENERATION,
-                    group: now.epoch.group(), roster: Some(now.epoch.roster_tip()),
+                    group: now.epoch.group(), roster: None,
                 };
                 let body = array([notice.value(), bytes(notice.sign(&OPERATOR))]);
                 *mac.reply.lock().unwrap() = Some(Box::new(move |q| {

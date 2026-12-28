@@ -365,7 +365,7 @@ impl RecoveryPlan {
                 let lookup = client.lookup_at("v2", Zeroizing::new(self.auth.entropy), client.time()?);
                 let offer = match (lookup, previous) {
                     (Err(StoreError(_, Http(401 | 404, _))), Some(previous)) => {
-                        let reply = previous.replica_bootstrap(previous.time()?, operator).map_err(check_failure)?;
+                        let reply = previous.replica_bootstrap(previous.time()?, operator)?;
                         let roster = Roster::verify(&reply.revisions, group, self.generation, self.genesis)?;
                         if roster.tip().hash != reply.tip || roster.tip().epoch != reply.epoch
                             || roster.revision(revision)?.hash != hash || reply.tip == hash
@@ -374,20 +374,19 @@ impl RecoveryPlan {
                         }
                         return Ok(Confirmation::NotJoined);
                     }
-                    (result, _) => result.map_err(check_failure)?,
+                    (result, _) => result?,
                 };
                 if offer.group != group || offer.genesis != self.genesis {
                     return Err(uncertain());
                 }
-                let current = client.begin_replica_recovery(&offer, keys.candidate()?, operator, client.time()?)
-                    .map_err(check_failure)?;
+                let current = client.begin_replica_recovery(&offer, keys.candidate()?, operator, client.time()?)?;
                 if current.roster().revision(revision)?.hash != hash
                     || current.roster().admission_revision(&self.device).is_some() {
                     return Err(uncertain());
                 }
                 return Ok(if current.roster_tip() == hash { Confirmation::Unchanged } else { Confirmation::NotJoined });
             }
-            result => result.map_err(check_failure)?,
+            result => result?,
         };
         let roster = Roster::verify(&bootstrap.revisions, group, self.generation, self.genesis)?;
         let tip = roster.tip();
@@ -609,16 +608,16 @@ impl RecoveryPlan {
             }
             let candidate = keys.candidate()?;
             let confirm = |job: &Job, early: bool| {
-                let cancelling = cancel && early;
-                match self.confirmed(client, keys, operator, job, true, previous.filter(|_| cancelling)) {
-                    Err(StoreError(_, crate::storage::StoreFailure::RelayGenerationChanged)) if cancelling => {
-                        if client.verify_retirement(operator)? == Some(self.auth.scope().3) {
-                            Ok(Confirmation::NotJoined)
-                        } else {
-                            Err(uncertain())
-                        }
+                if !cancel || !early {
+                    return self.confirmed(client, keys, operator, job, true, None).map_err(check_failure);
+                }
+                let previous = previous.map(Client::for_recovery_cancel);
+                match self.confirmed(&client.for_recovery_cancel(), keys, operator, job, true, previous.as_ref()) {
+                    Err(StoreError(_, crate::storage::StoreFailure::RelayGenerationChanged | Http(403, _))) => {
+                        client.verify_retirement(operator)?;
+                        Ok(Confirmation::NotJoined)
                     }
-                    result => result,
+                    result => result.map_err(check_failure),
                 }
             };
             let mut job = match record.job(&candidate.sign) {
@@ -729,7 +728,7 @@ impl RecoveryPlan {
                         Err(error @ StoreError(_, Http(code @ (401 | 409), _))) => {
                             if matches!(job.shape(), Ok(JobBody::Full(_))) {
                                 let live = code == 401 && client.fresh_time()? < job.expires;
-                                match self.confirmed(client, keys, operator, &job, true, None)? {
+                                match self.confirmed(client, keys, operator, &job, true, None).map_err(check_failure)? {
                                     Confirmation::Joined(_) => {
                                         job.phase = Phase::Committed;
                                         record.save(&pending, &keys.signing, &job, false)?;
@@ -814,7 +813,7 @@ impl RecoveryPlan {
                 Ok(receipt) if receipt == expected => Ok(RecoveryStep::Pending),
                 Ok(_) => Err(invalid("Invalid recovery receipt")),
                 Err(error @ StoreError(_, Http(400 | 401 | 409 | 429 | 507, _))) => {
-                    match self.confirmed(client, keys, operator, &job, false, None)? {
+                    match self.confirmed(client, keys, operator, &job, false, None).map_err(check_failure)? {
                         Confirmation::Joined(_) => return Ok(RecoveryStep::Pending),
                         Confirmation::Removed => return retire(&record),
                         Confirmation::Unchanged if matches!(error.1, Http(409, _)) => {
@@ -1121,16 +1120,19 @@ fn recovery_restart(case: &str) -> Result<()> {
     })?;
     if case == "matrix" {
         use crate::sync::membership::{OperatorAction, OperatorStatement};
-        struct Changed(&'static str, Value);
+        struct Changed(&'static str, Value, std::cell::Cell<bool>);
         impl Transport for Changed {
             fn execute(&self, request: Request) -> Result<Response> {
                 let (status, body) = if self.0 == "offline" {
                     return Err(invalid("offline"));
                 } else if request.url.ends_with("/v1/time") {
-                    let generation = if self.0.starts_with("phrase") { 43 } else { 44 };
+                    let generation = if self.0.starts_with("phrase") || self.0 == "published"
+                        || self.0 == "live" && !self.2.replace(true) { 43 } else { 44 };
                     (200, array([uint(1_796_000_000), bytes([generation; 16])]))
                 } else if request.url.contains("/retired/") {
-                    (200, self.1.clone())
+                    if self.0 == "absent" { (404, Value::Null) } else { (200, self.1.clone()) }
+                } else if self.0 == "published" {
+                    (403, array([uint(403), Value::Null]))
                 } else {
                     let status = if self.0 == "phrase404" && !request.url.contains("/bootstrap?") { 404 } else { 401 };
                     (status, array([uint(status as u64), Value::Null]))
@@ -1158,7 +1160,7 @@ fn recovery_restart(case: &str) -> Result<()> {
             if returned { pins.compare_and_set(None, &old.read()?.unwrap())?; }
             for phase in ["check", "committed", "upload", "empty"] {
                 for case in ["offline", "phrase401", "phrase404", "phrase_stale", "phrase_joined",
-                             "forged", "missing", "different", "retired", "joined"] {
+                             "forged", "absent", "missing", "different", "published", "live", "retired", "joined"] {
                     open().unwrap().0.with_replica_connection(|db, pins| {
                         let mut record = Record::recovery(db, true)?;
                         let pending = Pending(db, pins, None);
@@ -1177,8 +1179,13 @@ fn recovery_restart(case: &str) -> Result<()> {
                         roster: match case { "missing" => None, "different" => Some([0; 32]), _ => Some(epoch.roster_tip()) },
                     };
                     let signer = if case == "forged" { &[0; 32] } else { &operator };
-                    let changed = Changed(case, array([notice.value(), bytes(notice.sign(signer))]));
+                    let changed = Changed(case, array([notice.value(), bytes(notice.sign(signer))]), false.into());
                     let other = Client::new(&changed, origin, epoch.group(), generation, keys.signing.clone())?;
+                    if case == "live" {
+                        assert!(matches!(other.replica_bootstrap(other.time()?, &public),
+                            Err(StoreError(_, crate::storage::StoreFailure::TemporaryNetwork))));
+                        changed.2.set(false);
+                    }
                     let check = if case == "joined" { &client } else { &other };
                     let store = open().unwrap().0;
                     let early = matches!(phase, "empty" | "upload");
@@ -1191,8 +1198,13 @@ fn recovery_restart(case: &str) -> Result<()> {
                     let step = plan.advance_with(&store, check, &keys, &public, dir.path(), early, previous, |_| panic!());
                     if case == "joined" {
                         assert!(matches!(step, Ok(RecoveryStep::Joined(_))));
-                    } else if early && (case == "retired" || returned && matches!(case, "phrase401" | "phrase404")) {
-                        assert!(matches!(step, Ok(RecoveryStep::Review)), "{:?}", step.err());
+                    } else if early && (matches!(case, "retired" | "missing" | "different" | "published" | "live")
+                        || returned && matches!(case, "phrase401" | "phrase404")) {
+                        assert!(matches!(step, Ok(RecoveryStep::Review)), "{phase} {case}: {:?}", step.err());
+                        store.with_replica_connection(|db, _| {
+                            assert!(!Record::recovery(db, true)?.pending());
+                            Ok(())
+                        })?;
                     } else {
                         assert!(step.is_err(), "{phase} {case}");
                         store.with_replica_connection(|db, _| {

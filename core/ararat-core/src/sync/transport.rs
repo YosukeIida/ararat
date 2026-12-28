@@ -149,8 +149,10 @@ fn rotation_expiry(value: &Value, signed_at: u64) -> Result<u64> {
     Ok(expires)
 }
 
+#[derive(Clone)]
 pub struct Client<'a> {
     transport: &'a dyn Transport,
+    cancelling_recovery: bool,
     pair_version: &'static str,
     origin: String,
     group: Group,
@@ -200,6 +202,7 @@ impl<'a> Client<'a> {
         validate_origin(origin)?;
         Ok(Self {
             transport,
+            cancelling_recovery: false,
             origin: origin.into(),
             group,
             generation,
@@ -269,7 +272,11 @@ impl<'a> Client<'a> {
         Ok((seconds, generation, Some(time)))
     }
 
-    pub fn verify_retirement(&self, operator: &Device) -> Result<Option<Digest>> {
+    pub(super) fn for_recovery_cancel(&self) -> Self {
+        Self { cancelling_recovery: true, ..self.clone() }
+    }
+
+    pub fn verify_retirement(&self, operator: &Device) -> Result<()> {
         let path = format!("/v1/retired/{}", base64url(&self.group));
         let raw = self.execute(Method::Get, &path, Vec::new(), 4096, None)?;
         let proof = decode(&raw, 4096)?;
@@ -280,8 +287,7 @@ impl<'a> Client<'a> {
         {
             return Err(invalid("The retirement notice is for a different sync group."));
         }
-        notice.verify(operator, &fixed(signature)?)?;
-        Ok(notice.roster)
+        notice.verify(operator, &fixed(signature)?)
     }
 
     pub fn create_replica(
@@ -789,6 +795,7 @@ impl<'a> Client<'a> {
             return Ok(first);
         }
         let now = self.fetch_time(true).map_err(|error| match error.1 {
+            crate::storage::StoreFailure::RelayGenerationChanged if self.cancelling_recovery => error,
             crate::storage::StoreFailure::Http(429, _) => error,
             _ => super::Error::network(),
         })?;
