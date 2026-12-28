@@ -17,6 +17,7 @@ void DeleteProfileMedia(const base::FilePath& path, bool finish, void (^done)(bo
 std::unique_ptr<ProtectedMediaPage> OpenMediaPage(content::BrowserContext* context,
                                                   ProtectedMediaPage::Client* client);
 bool MediaStoreCheckEnabled();
+Class MediaStoreCheckWebKit();
 void CheckMediaStoreArguments(int argc, const char** argv, const std::string& temp_dir);
 bool CheckMediaStore(NSString* step);
 void MediaStoreCheckpoint(std::string_view step);

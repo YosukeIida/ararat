@@ -11,11 +11,14 @@ export TMPDIR="$(cd "$TMPDIR" && pwd -P)/"
 
 run_case() {
     local step=$1 profile=${2:-profile} status
+    local features=(--disable-features=SystemNotifications,AsyncDns --enable-features=AraratProtectedMedia)
+    if [[ $step == disabled ]]; then
+        features=(--disable-features=SystemNotifications,AsyncDns,AraratProtectedMedia)
+    fi
     set +e
     "$app" --ararat-check=media-store "--ararat-media-case=$step" \
         "--user-data-dir=$root/$profile" "--ararat-db=$root/workspace.sqlite" \
-        --use-mock-keychain --disable-features=SystemNotifications,AsyncDns \
-        --disable-background-networking --enable-features=AraratProtectedMedia 2>&1 |
+        --use-mock-keychain --disable-background-networking "${features[@]}" 2>&1 |
         grep -E '^\{"check":"media-store","case":"[a-z]+","ok":(true|false)\}$|^ararat-trace: media-store checkpoint=[a-z]+$' > "$root/$step.out"
     status=${PIPESTATUS[0]}
     set -e
@@ -37,7 +40,7 @@ fixture() {
 
 fixture
 run_case unused
-for scenario in clear failure live reuse lost intent pending marked removed; do
+for scenario in clear immediate failure live reuse legacy lost disabled stalled timeout intent pending marked removed; do
     fixture
     run_case seed
     cp "$root/profile/Local State" "$root/Local State"
@@ -48,7 +51,18 @@ for scenario in clear failure live reuse lost intent pending marked removed; do
         reuse)
             mv "$root/profile/Profile 1" "$root/retired"
             mkdir "$root/profile/Profile 1" ;;
-        lost)
+        legacy)
+            /usr/bin/ruby -rjson - "$root/profile/Local State" <<'RUBY'
+path = ARGV.fetch(0)
+state = JSON.parse(File.read(path))
+ararat = state.fetch("ararat")
+old = ararat.fetch("protected_media").values.find { |row| row["profile"] == "Profile 1" }
+deletion = { "marked" => true, "identity" => old.fetch("identity") }
+ararat["profile_deletions"] = { "Profile 1" => deletion, "Default" => deletion }
+File.write(path, JSON.generate(state))
+RUBY
+            ;;
+        lost|disabled|stalled)
             printf '{' > "$root/profile/Local State" ;;
     esac
     run_case "$scenario"
@@ -61,8 +75,26 @@ for scenario in clear failure live reuse lost intent pending marked removed; do
         root=$origin
     fi
     case "$scenario" in
+        disabled)
+            run_case lost ;;
         intent|pending|marked|removed)
             cp "$root/profile/Local State" "$root/Local State"
             run_case verify ;;
     esac
 done
+
+fixture
+run_case seed
+cp "$root/profile/Local State" "$root/Local State"
+/usr/bin/ruby "$(dirname "$0")/vm-media-fixture.rb" "$root" &
+server=$!
+trap ': > "$root/closed"; wait "$server"' EXIT
+for ((attempt = 0; attempt < 100; attempt++)); do
+    [[ ! -S "$root/hls" ]] || break
+    sleep 0.1
+done
+[[ -S "$root/hls" ]]
+run_case cache
+: > "$root/closed"
+trap - EXIT
+wait "$server"
