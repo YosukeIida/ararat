@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-28T07:47:45Z'
+updated_date: '2026-12-28T08:06:36Z'
 labels: []
 dependencies: []
 priority: medium
@@ -86,4 +86,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-28: 段階 3 を専用の macOS ユーザーで行う 20 手順にし，最初の失敗で起動全体を止める形にした（66f6d3435．unit 84，browser 78 が 3 回続けて合格．直しを 16 か所外すとそれぞれ落ちる．VM 27 で ⌘Q とプロファイルの削除を確認）．決定: 再送を 0 件にする中継は加えない．Codex（protected-media-2c-review，xhigh）が最後の確認中．owner に聞くこと: アカウント，規約，WARP（勧めはつないだまま）．署名・公証した確認用の build が要る
 
 2026-12-28: 最後の確認で 10 点．この Mac に Ararat の管理設定と Time Machine の保存先が無いことを親が確かめ，2 点は解消．コード 2 点と手順の文に絞って protected-media-2d（Claude xhigh）が直している．終わったら親が手順を読み，owner に聞く（別のレビューは重ねない）
+
+2026-12-28: 段階 1〜2 と，段階 3 の手順（docs/protected-media.ja.md の「段階3の手順」，20 手順）がそろった（branch pstack/protected-media-2d/work，e1f1bbeec．unit 86，browser 79 合格）．親が手順を通して読み，渡せると判断．**owner の返事待ち**: (6) 確認用の Spotify のアカウント，(7) 規約を読んだ上で進めるか，(9) WARP（勧めはつないだまま）．よければ，親が署名・公証した確認用の build と steps.md を /Users/Shared/ararat-trial に置く．それまで Spotify に接続しない．develop にはまだ入れていない
 <!-- SECTION:NOTES:END -->
