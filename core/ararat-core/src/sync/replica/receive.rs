@@ -561,6 +561,7 @@ impl Replica<'_> {
         let mut sequential = state.clone();
         let mut prior_entries = std::mem::take(&mut state.entries);
         let mut replaced = BTreeMap::<String, BTreeSet<String>>::new();
+        let items = pages.rows.keys().copied().collect();
         for (id, (rev, raw)) in pages.rows {
             let (expected, desc, key, dot, operation) = latest
                 .remove(&id)
@@ -641,10 +642,13 @@ impl Replica<'_> {
                 state.replace_verified(entries, kind, name)?;
             }
         }
+        let mut frontiers: BTreeSet<_> = state.entries.keys().cloned().collect();
         prior_entries.retain(|key, _| {
             #[cfg(test)]
             REPLACEMENT_VISITS.set(REPLACEMENT_VISITS.get() + 1);
-            !replaced.get(&key.id).is_some_and(|kinds| kinds.contains(family(key)))
+            let remove = replaced.get(&key.id).is_some_and(|kinds| kinds.contains(family(key)));
+            if remove { frontiers.insert(key.clone()); }
+            !remove
         });
         state.entries.append(&mut prior_entries);
         #[cfg(test)]
@@ -683,7 +687,7 @@ impl Replica<'_> {
             self.image.attempt = None;
             first.expires = 0;
         }
-        self.persist_anchored(Change::Receive {
+        self.persist_rows(Change::Receive {
             rotated: false,
             foreign,
             local_deletions,
@@ -691,7 +695,7 @@ impl Replica<'_> {
             state: &old_state,
             map: &old_map,
             released,
-        }, replacement, |_| Ok(()))
+        }, replacement, |_| Ok(()), Some(journal::ReceivedRows { frontiers, items }))
     }
 }
 

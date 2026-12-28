@@ -1432,7 +1432,7 @@ impl Replica<'_> {
                 schedule.sent(self.db, now, cost, expiry)?;
             }
             if let Some((tx, old)) = guard {
-                self.persist_transaction(tx, old, Change::Control, None, |_| Ok(()), None)?;
+                self.persist_transaction(tx, old, Change::Control, None, |_| Ok(()), None, None)?;
             } else {
                 self.save()?;
             }
@@ -2140,24 +2140,35 @@ fn receiving_successive_tab_edits_reuses_verified_references() -> Result<()> {
     let mut prior = Workspace::default();
     let mut rng = rand::rngs::StdRng::seed_from_u64(76);
     let mut builds = 0;
+    let mut compared = 0;
+    let mut total = 0;
     for step in 0..32 {
-        match rng.gen_range(0..3) {
+        match rng.gen_range(0..4) {
             0 => local.create_tab("w", &format!("https://new.test/{step}")).unwrap(),
             1 => local.rename_tab(&tab.id, &format!("Page {step}")).unwrap(),
+            2 if local.selected("w") != Some(tab.id.as_str()) => {
+                let id = local.selected("w").unwrap().to_owned();
+                local.archive_item(&id).unwrap();
+                local.delete_archive_item(&id).unwrap()
+            }
             _ => local.set_tab_url(&tab.id, &format!("https://edited.test/{step}")).unwrap(),
         };
         let (keys, commit) = tab_receipt(&mut mac, &prior, &local)?;
+        journal::FRONTIERS_COMPARED.set(0);
         let previous = mac.state().entries.len();
         receive::REPLACEMENT_VISITS.set(0);
         merge::REFERENCE_BUILDS.set(0);
         mac.apply_receipt(&keys, &commit)?;
         builds += merge::REFERENCE_BUILDS.get();
+        compared += journal::FRONTIERS_COMPARED.get();
+        total += mac.state().entries.len();
         assert!(receive::REPLACEMENT_VISITS.get() <= previous);
         let reopened = Replica::open(&db, &pins)?;
         assert_eq!(reopened.state().frontiers(), mac.state().frontiers());
         assert_eq!(reopened.image.map.items, mac.image.map.items);
         prior = local.clone();
     }
+    assert!(compared * 2 < total, "compared {compared} of {total} frontiers");
     assert_eq!(builds, 1);
     Ok(())
 }

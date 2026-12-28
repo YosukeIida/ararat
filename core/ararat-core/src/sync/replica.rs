@@ -955,6 +955,11 @@ impl<'a> Replica<'a> {
     }
 
     fn persist_anchored(&mut self, change: Change, replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>) -> Result<()> {
+        self.persist_rows(change, replacement, check, None)
+    }
+
+    fn persist_rows(&mut self, change: Change, replacement: Option<Option<Vec<u8>>>,
+        check: impl FnOnce(&Transaction<'_>) -> Result<()>, received: Option<journal::ReceivedRows>) -> Result<()> {
         let old = self.anchor.take();
         if matches!(change, Change::Receive { .. }) {
             self.import_pending()?;
@@ -962,12 +967,13 @@ impl<'a> Replica<'a> {
         let runtime = self.runtime.filter(|_| matches!(change, Change::Install | Change::Recover));
         with_workspace(runtime, |publish| {
             let tx = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
-            self.persist_transaction(tx, old, change, replacement, check, publish)
+            self.persist_transaction(tx, old, change, replacement, check, publish, received)
         })
     }
 
     fn persist_transaction(&mut self, tx: Transaction<'_>, old: Option<Vec<u8>>, mut change: Change,
-        replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&Transaction<'_>) -> Result<()>, publish: Option<&mut dyn FnMut(Workspace)>) -> Result<()> {
+        replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&Transaction<'_>) -> Result<()>, publish: Option<&mut dyn FnMut(Workspace)>,
+        received: Option<journal::ReceivedRows>) -> Result<()> {
         if let Change::Receive { state, released, local_deletions, foreign, .. } = &mut change {
             self.image.import_pending(&tx)?;
             self.image.protect_clear(state, foreign)?;
@@ -1074,7 +1080,7 @@ impl<'a> Replica<'a> {
             let pages = self.image.prepare_open_pages(&tx, &refresh, &reset_changes)?;
             self.image.removed_pages.get_or_insert_with(BTreeMap::new).extend(pages);
         }
-        let raw = self.rows.stage(&tx, &mut self.image, change, &refresh)?;
+        let raw = self.rows.stage(&tx, &mut self.image, change, &refresh, received.as_ref())?;
         let anchor = self.image.anchor(&raw)?;
         tx.execute(
             "INSERT INTO sync_replica VALUES(1,?1,?2,?3)",
@@ -1086,6 +1092,10 @@ impl<'a> Replica<'a> {
                 "SELECT image FROM sync_replica WHERE slot=1", [], |r| r.get(0),
             )?;
             let (loaded, _, _) = Rows::load(&tx, &saved)?;
+            if received.is_some() {
+                assert_eq!(loaded.state.entries, self.image.state.entries);
+                assert_eq!(loaded.map, self.image.map);
+            }
             assert!(loaded.queue == self.image.queue, "Saved sync queue differs from memory");
         }
         let staged = publish.as_ref().map(|_| crate::storage::load(&tx)).transpose()?;

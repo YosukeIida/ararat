@@ -1,5 +1,10 @@
 use super::*;
 
+pub(super) struct ReceivedRows {
+    pub frontiers: BTreeSet<Key>,
+    pub items: Vec<Digest>,
+}
+
 pub(super) enum Change<'a> {
     Control,
     Dismiss,
@@ -85,6 +90,7 @@ pub(super) fn load_frontier(db: &Connection, state: &mut State, key: &Key) -> Re
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static FRONTIERS_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -199,12 +205,36 @@ impl Rows {
         self.hashes.remove(&row);
         Ok(())
     }
+    fn stage_map<'a, K: Ord + Clone + 'a, V: Serialize + PartialEq>(
+        &mut self, db: &Connection, row: fn(K) -> Row, current: &BTreeMap<K, V>,
+        old: Option<&BTreeMap<K, V>>, changed: Option<impl Iterator<Item = &'a K>>,
+    ) -> Result<()> {
+        if let Some(keys) = changed {
+            for key in keys {
+                let value = current.get(key);
+                if old.and_then(|m| m.get(key)) != value {
+                    match value {
+                        Some(value) => self.put(db, row(key.clone()), value)?,
+                        None => self.remove(db, row(key.clone()))?,
+                    }
+                }
+            }
+        } else {
+            for (key, value) in current {
+                if old.and_then(|m| m.get(key)) != Some(value) {
+                    self.put(db, row(key.clone()), value)?;
+                }
+            }
+        }
+        Ok(())
+    }
     pub(super) fn stage(
         &mut self,
         db: &Connection,
         image: &mut Image,
         change: Change,
         refresh: &Refresh,
+        received: Option<&ReceivedRows>,
     ) -> Result<Vec<u8>> {
         if let Change::Receive { removed, .. } = change
             && removed > 0
@@ -222,12 +252,11 @@ impl Rows {
                 Change::Receive { state, .. } => Some(&state.entries),
                 _ => None,
             };
-            for (key, entries) in &image.state.entries {
-                if old.and_then(|m| m.get(key)) != Some(entries) {
-                    self.put(db, Row::Frontier(key.clone()), entries)?;
-                }
-            }
-            if let Some(old) = old {
+            let keys = received.map(|rows| rows.frontiers.iter());
+            #[cfg(test)]
+            FRONTIERS_COMPARED.set(keys.as_ref().map_or(image.state.entries.len(), |keys| keys.len()));
+            self.stage_map(db, Row::Frontier, &image.state.entries, old, keys)?;
+            if received.is_none() && let Some(old) = old {
                 for key in old.keys().filter(|k| !image.state.entries.contains_key(k)) {
                     self.remove(db, Row::Frontier(key.clone()))?;
                 }
@@ -238,14 +267,10 @@ impl Rows {
             Change::Control | Change::Rebase(_) | Change::Evidence
         ) {
             let old = match change {
-                Change::Receive { map, .. } => Some(map),
+                Change::Receive { map, .. } => Some(&map.items),
                 _ => None,
             };
-            for (id, desc) in &image.map.items {
-                if old.and_then(|m| m.items.get(id)) != Some(desc) {
-                    self.put(db, Row::Item(*id), desc)?;
-                }
-            }
+            self.stage_map(db, Row::Item, &image.map.items, old, received.map(|rows| rows.items.iter()))?;
             for (index, chunk) in image.map.bitmap.chunks(512).enumerate() {
                 self.put(db, Row::Mask(index), &chunk)?;
             }
@@ -264,10 +289,11 @@ impl Rows {
                     self.put(db, Row::Own(inc, n), value)?;
                 }
             }
+            let start = if received.is_some() { Row::Mask(0) } else { Row::Item([0; 32]) };
             let removed: Vec<_> = self
                 .hashes
-                .keys()
-                .filter_map(|k| match k {
+                .range(start..)
+                .filter_map(|(k, _)| match k {
                     Row::Item(id) if !image.map.items.contains_key(id) => Some(Row::Item(*id)),
                     Row::Mask(i) if *i >= image.map.bitmap.len().div_ceil(512) => {
                         Some(Row::Mask(*i))
