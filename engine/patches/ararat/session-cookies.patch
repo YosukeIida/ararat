@@ -44,21 +44,12 @@
 
 --- a/chrome/browser/profiles/profile_impl.h
 +++ b/chrome/browser/profiles/profile_impl.h
-@@ -8,7 +8,8 @@
- #define CHROME_BROWSER_PROFILES_PROFILE_IMPL_H_
-
- #include <map>
- #include <memory>
-+#include <optional>
- #include <string>
- #include <variant>
- #include <vector>
-@@ -334,7 +335,8 @@
+@@ -334,7 +334,8 @@
    // components/keyed_service/core/keyed_service.h
    // components/keyed_service/content/browser_context_keyed_service_factory.*
 
    raw_ptr<Profile::Delegate> delegate_;
-+  std::optional<bool> ararat_session_data_ready_;
++  bool ararat_restore_session_data_ = false;
 
    base::WeakPtrFactory<ProfileImpl> weak_ptr_factory_{this};
  };
@@ -112,7 +103,7 @@
    key_->SetProtoDatabaseProvider(db_provider);
 +
 +  if (g_ararat_restore_session_data && IsRegularProfile() &&
-+      ararat_session_data_ready_ != true) {
++      !GetPrefs()->GetBoolean(kAraratSessionDataReady)) {
 +    auto loaded = base::BarrierClosure(
 +        2, base::BindOnce(
 +               [](base::WeakPtr<ProfileImpl> profile) {
@@ -134,15 +125,15 @@
    }
 
 +  if (g_ararat_restore_session_data && IsRegularProfile()) {
-+    if (GetPrefs()->GetInitializationStatus() ==
-+        PrefService::INITIALIZATION_STATUS_CREATED_NEW_PREF_STORE) {
-+      GetPrefs()->SetBoolean(kAraratSessionDataReady, true);
-+    }
-+    if (GetPrefs()->HasPrefPath(kAraratSessionDataReady)) {
-+      ararat_session_data_ready_ = GetPrefs()->GetBoolean(kAraratSessionDataReady);
-+    } else {
-+      GetPrefs()->SetBoolean(kAraratSessionDataReady, false);
-+    }
++    auto* prefs = GetPrefs();
++    const bool fresh = prefs->GetInitializationStatus() ==
++                       PrefService::INITIALIZATION_STATUS_CREATED_NEW_PREF_STORE;
++    const bool pending = prefs->HasPrefPath(kAraratSessionDataReady) &&
++                         !prefs->GetBoolean(kAraratSessionDataReady);
++    ararat_restore_session_data_ =
++        !fresh && !pending && ExitTypeService::ShouldRestoreAraratSession(this);
++    prefs->SetBoolean(kAraratSessionDataReady,
++                      fresh || ararat_restore_session_data_);
 +  }
 +
  #if BUILDFLAG(IS_CHROMEOS)
@@ -150,15 +141,12 @@
      case CreateMode::kSynchronous:
        // Synchronous create mode implies that either it is restart after crash,
        // or we are in tests. In both cases the first loaded locale is correct.
-@@ -1307,9 +1344,15 @@
+@@ -1307,9 +1344,12 @@
    SessionStartupPref startup_pref(SessionStartupPref::GetDefaultStartupType());
    return startup_pref.ShouldRestoreLastSession();
  #else
 +  if (g_ararat_restore_session_data && IsRegularProfile()) {
-+    if (ExitTypeService::GetLastSessionExitType(this) == ExitType::kCrashed) {
-+      return ararat_session_data_ready_ != false;
-+    }
-+    return ararat_session_data_ready_ == true && g_ararat_restore_session_data();
++    return ararat_restore_session_data_;
 +  }
    SessionStartupPref startup_pref =
        StartupBrowserCreator::GetSessionStartupPref(
@@ -166,7 +154,7 @@
    return ExitTypeService::GetLastSessionExitType(this) == ExitType::kCrashed ||
           startup_pref.ShouldRestoreLastSession();
  #endif
-@@ -1330,13 +1373,7 @@
+@@ -1330,13 +1370,7 @@
            features::kClearSessionStorageDiskStateOnStartup)) {
      return false;
    }
@@ -179,6 +167,86 @@
 -         !startup_pref.ShouldRestoreLastSession();
 +  return !ShouldRestoreOldSessionCookies();
  #endif
+ }
+
+--- a/chrome/browser/sessions/exit_type_service.h
++++ b/chrome/browser/sessions/exit_type_service.h
+@@ -76,7 +76,8 @@
+   // Returns the last session exit type. If supplied an incognito profile,
+   // this will return the value for the original profile. See class description
+   // for caveats around `kCrashed`.
+   static ExitType GetLastSessionExitType(Profile* profile);
++  static bool ShouldRestoreAraratSession(Profile* profile);
+
+   // Sets the ExitType for the profile. This may be invoked multiple times
+   // during shutdown; only the first such change (the transition from
+--- a/chrome/browser/sessions/exit_type_service.cc
++++ b/chrome/browser/sessions/exit_type_service.cc
+@@ -5,9 +5,11 @@
+ #include "chrome/browser/sessions/exit_type_service.h"
+
++#include "ararat/core/ararat_hooks.h"
+ #include "base/containers/flat_set.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/memory/raw_ptr.h"
+ #include "build/build_config.h"
++#include "chrome/browser/browser_process.h"
+ #include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/sessions/exit_type_service_factory.h"
+@@ -20,6 +22,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
++#include "chrome/browser/ui/startup/startup_browser_creator.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+ #include "chrome/common/pref_names.h"
+@@ -31,10 +34,12 @@
+ constexpr char kPrefExitTypeCrashed[] = "Crashed";
+ constexpr char kPrefExitTypeNormal[] = "Normal";
+ constexpr char kPrefExitTypeForcedShutdown[] = "SessionEnded";
++constexpr char kAraratNormal[] = "AraratNormal";
++constexpr char kAraratSessionEnded[] = "AraratSessionEnded";
+
+ // Converts the `kSessionExitType` pref to the corresponding EXIT_TYPE.
+ ExitType SessionTypePrefValueToExitType(const std::string& value) {
+-  if (value == kPrefExitTypeForcedShutdown) {
++  if (value == kPrefExitTypeForcedShutdown || value == kAraratSessionEnded) {
+     return ExitType::kForcedShutdown;
+   }
+   if (value == kPrefExitTypeCrashed) {
+@@ -154,6 +159,14 @@
+                            : ExitType::kClean;
+ }
+
++bool ExitTypeService::ShouldRestoreAraratSession(Profile* profile) {
++  const auto& value = profile->GetPrefs()->GetString(prefs::kSessionExitType);
++  return value == kPrefExitTypeCrashed ||
++         ((value == kAraratNormal || value == kAraratSessionEnded) &&
++          (g_ararat_restore_session_data() ||
++           StartupBrowserCreator::WasRestarted()));
++}
++
+ void ExitTypeService::SetCurrentSessionExitType(ExitType exit_type) {
+   if (waiting_for_user_to_ack_crash_) {
+     if (!exit_type_to_apply_on_ack_.has_value()) {
+@@ -167,8 +180,15 @@
+   if (exit_type == ExitType::kCrashed ||
+       current_session_exit_type_ == ExitType::kCrashed) {
+     current_session_exit_type_ = exit_type;
+-    profile_->GetPrefs()->SetString(prefs::kSessionExitType,
+-                                    ExitTypeToSessionTypePrefValue(exit_type));
++    auto value = ExitTypeToSessionTypePrefValue(exit_type);
++    if (exit_type != ExitType::kCrashed && g_ararat_restore_session_data &&
++        profile_->IsRegularProfile() &&
++        (g_ararat_restore_session_data() ||
++         g_browser_process->local_state()->GetBoolean(prefs::kWasRestarted))) {
++      value = exit_type == ExitType::kClean ? kAraratNormal
++                                           : kAraratSessionEnded;
++    }
++    profile_->GetPrefs()->SetString(prefs::kSessionExitType, value);
+   }
  }
 
 --- a/chrome/browser/sessions/session_data_deleter.cc
