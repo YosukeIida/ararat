@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-28T13:36:15Z'
+updated_date: '2026-12-28T13:49:47Z'
 labels: []
 dependencies: []
 priority: medium
@@ -106,4 +106,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-28: blob の切り分けが終わった（protected-media-blob2，33d922485．docs/protected-media.ja.md 5.4 節）．偽のページ 18 種類で，2 回目の記録と合う有力な形は『HLS のプレイリストを入れた Blob を <source> で渡す』（Ararat は data: だけを読むので止まる．推測）．MSE の可能性も残る．Spotify が変えた (A) の方が，見せ方の差 (B) より可能性が高い（見せ方が大きく違う Compass と Ardia がどちらも data: を記録）．公開の資料だけでは決まらない．直し: HLS の Blob も data: と同じ検査を通して読む（renderer に約 80 行，patch に 3 行）．Blob の中身の種類を記録に足し，記録つきの起動では前のタブを復元しない．browser と unit の 181 件が合格．MSE だった時の見積もりは，製品 約 1,250 行と patch 2 個．3 回目は owner に相談してから
 
 2026-12-28: owner が 3 回目（前半）を承認（この session への直接の返事「行って良い」）．t27t に開いて案内するよう頼んだ．アプリは engine ea026ede3e87，CDHash aab28c94…
+
+2026-12-28: **3 回目の前半は (e)**: Spotify は HLS のプレイリストを Blob で渡す（MSE ではない）．ホストは audio-ak.spotifycdn.com だけ，SAMPLE-AES と skd，区間は最大 163,033 バイト．後半に進まない条件には当たらない．後半の build を protected-media-second（Claude xhigh）が準備中．行うかは build の後に owner に聞く
 <!-- SECTION:NOTES:END -->
