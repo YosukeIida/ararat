@@ -1,0 +1,24 @@
+---
+id: TASK-306
+title: 復旧の承認待ちの間にグループが退役すると，続けも取り消しもできない
+status: To Do
+assignee: []
+created_date: '2026-12-28T15:11:25Z'
+labels: []
+dependencies: []
+priority: medium
+ordinal: 312000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-301 の確認（reports/recovery-exit-check-final.txt）から．前からある．(1) 資格情報を保存した後，マージの再承認待ち（NeedsApproval）の間に退役すると，Resume も Cancel もできない．(2) 計画の保存と記録の保存の間で落ちて，その後に退役すると，別の鍵の記録は Unreadable sync record，古い計画の記録は Review のままになる
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 (1) の時に，この Mac の編集を残したまま抜けられる
+- [ ] #2 (2) の時に，抜けられるか，次にする事が画面で分かる
+- [ ] #3 確定した復旧の鍵を失わない
+<!-- AC:END -->
