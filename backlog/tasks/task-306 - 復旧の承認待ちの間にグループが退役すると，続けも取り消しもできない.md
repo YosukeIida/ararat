@@ -1,10 +1,10 @@
 ---
 id: TASK-306
 title: 復旧の承認待ちの間にグループが退役すると，続けも取り消しもできない
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-28T15:11:25Z'
-updated_date: '2026-12-28T15:56:06Z'
+updated_date: '2026-12-28T16:01:34Z'
 labels: []
 dependencies:
   - TASK-301
@@ -20,9 +20,9 @@ TASK-301 の確認（reports/recovery-exit-check-final.txt）から．前から�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 (1) の時に，この Mac の編集を残したまま抜けられる
-- [ ] #2 (2) の時に，抜けられるか，次にする事が画面で分かる
-- [ ] #3 確定した復旧の鍵を失わない
+- [x] #1 (1) の時に，この Mac の編集を残したまま抜けられる
+- [x] #2 (2) の時に，抜けられるか，次にする事が画面で分かる
+- [x] #3 確定した復旧の鍵を失わない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -33,4 +33,6 @@ TASK-301 の確認（reports/recovery-exit-check-final.txt）から．前から�
 2026-12-29: 301 が束に入ったので，Codex（recovery-approval-retired，medium）に出した．統合の前にレビューを付ける
 
 2026-12-29: 直しが届いた（recovery-approval-retired，a5c680f91．Rust 1,625 件合格）．退役を確かめ，資格情報が候補と一致した時だけ，記録 → 資格情報 → 計画と鍵の順に片付ける．一致しない記録は残して案内する．レビュー中（recovery-approval-review，Claude medium）
+
+2026-12-29: レビューは統合してよい（中継の 9 件合格．止める指摘なし）．0.0.16 の束に入れた．残り: 束の全試験と全検査
 <!-- SECTION:NOTES:END -->
