@@ -751,7 +751,8 @@ impl Catalog {
     pub(in crate::sync) fn local_rows<'a>(&self, saved: impl IntoIterator<Item = &'a Key>, kept: &BTreeSet<Key>, large: &BTreeSet<Key>) -> Vec<Value> {
         let mut rows = Vec::new();
         for key in saved {
-            let Some(row) = self.rows.get(key) else { continue };
+            let row = self.get(&key.kind, &key.id);
+            if row.is_null() && key.kind != "settings" { continue; }
             let kind = match key.kind.as_str() {
                 "space" => "Space",
                 "routing_rule" => "Link rule",
@@ -772,6 +773,7 @@ impl Catalog {
             let name = match key.kind.as_str() {
                 "routing_rule" => format!("{} → {}", conditions(&row["conditions"], str::to_owned), self.value("destination", &row["destination"])),
                 "routing_default" => self.value("destination", row),
+                "settings" if row.is_null() => "All synced settings (defaults)".into(),
                 "settings" => "All synced settings".into(),
                 _ => row["title"].as_str().or(row["kind"]["saved_title"].as_str()).unwrap_or(kind).to_owned(),
             };

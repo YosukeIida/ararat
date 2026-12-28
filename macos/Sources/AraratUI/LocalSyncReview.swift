@@ -6,6 +6,8 @@ struct LocalSyncRow: Decodable, Sendable {
     let kind: String
     let name: String
     let url: String?
+    let replaces_name: String?
+    let replaces_url: String?
     let space: String?
     let group: String?
     let kept: Bool
@@ -117,6 +119,8 @@ struct LocalSyncList: View {
                             }
                         }
                         if let url = row.url { Text(verbatim: String(url.prefix(512))).lineLimit(1).foregroundStyle(.secondary) }
+                        if let name = row.replaces_name { Text("Replaces shared name “\(String(name.prefix(512)))”").lineLimit(1) }
+                        if let url = row.replaces_url { Text("Replaces shared URL \(String(url.prefix(512)))").lineLimit(1) }
                         if let record = row.oversized {
                             OversizedNotice(record: record, keep: nil)
                         } else if let reason = row.reason, row.kept {

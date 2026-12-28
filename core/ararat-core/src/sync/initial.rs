@@ -1817,6 +1817,15 @@ fn resolve_shortcuts(
     Ok(())
 }
 
+fn split_ratios(kind: &Value) -> Result<Vec<(String, f64)>> {
+    let mut widths: Vec<(String, f64)> = serde_json::from_value(kind["width_factors"].clone())?;
+    widths.sort_by(|a, b| a.0.cmp(&b.0));
+    let max = widths.iter().map(|(_, w)| *w).fold(0.0, f64::max);
+    let total: f64 = widths.iter().map(|(_, w)| w / max).sum();
+    for (_, width) in &mut widths { *width = (*width / max) / total; }
+    Ok(widths)
+}
+
 fn merge_value(
     key: &Key,
     field: &str,
@@ -1835,6 +1844,15 @@ fn merge_value(
     }
     if local == remote {
         return Ok(remote);
+    }
+    if field == "kind" && local["type"] == "split" && remote["type"] == "split"
+        && local["orientation"] == remote["orientation"]
+    {
+        let a = split_ratios(&local)?;
+        let b = split_ratios(&remote)?;
+        if a.len() == b.len() && a.iter().zip(&b).all(|((i, x), (j, y))| i == j && (x - y).abs() < 1e-9) {
+            return Ok(remote);
+        }
     }
     if key.kind == "profile_name"
         && field.is_empty()
