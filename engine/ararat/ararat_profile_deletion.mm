@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "ararat/core/ararat_profile_access.h"
+#include "ararat/core/ararat_protected_media_store.h"
 #import "ararat/core/ararat_passwords.h"
 #include "ararat/core/ararat_tab_history.h"
 #include "base/auto_reset.h"
@@ -133,15 +134,24 @@ std::shared_ptr<std::atomic_bool> TrackRemoval(const base::FilePath& path, const
   return active;
 }
 
-std::optional<base::DictValue> SavedLocalState(const base::FilePath& target) {
+}
+
+std::string AraratDirectoryIdentity(const base::FilePath& path) {
+  std::string identity;
+  Identify(path, &identity);
+  return identity;
+}
+
+std::optional<base::DictValue> AraratReadLocalState(const base::FilePath& user_data) {
   std::string data;
-  if (!base::ReadFileToString(target.DirName().Append(chrome::kLocalStateFilename), &data)) return std::nullopt;
+  if (!base::ReadFileToString(user_data.Append(chrome::kLocalStateFilename), &data)) return std::nullopt;
   return base::JSONReader::ReadDict(data, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
 }
 
+namespace {
 bool SavedCancellation(const base::FilePath& target) {
   const auto name = target.BaseName().value();
-  const auto state = SavedLocalState(target);
+  const auto state = AraratReadLocalState(target.DirName());
   const auto* records = state ? state->FindDictByDottedPath(prefs::kAraratProfileDeletions) : nullptr;
   const auto* record = records ? records->FindDict(name) : nullptr;
   const auto* deleted = state ? state->FindListByDottedPath(prefs::kProfilesDeleted) : nullptr;
@@ -149,7 +159,7 @@ bool SavedCancellation(const base::FilePath& target) {
 }
 
 bool SavedDeletionRecord(const base::FilePath& target, const std::string& identity, bool marked) {
-  auto state = SavedLocalState(target);
+  auto state = AraratReadLocalState(target.DirName());
   const auto* records = state ? state->FindDictByDottedPath(prefs::kAraratProfileDeletions) : nullptr;
   const auto* record = records ? records->FindDict(target.BaseName().value()) : nullptr;
   return MatchesIdentity(record, identity) && record->FindBool("marked") == marked;
@@ -220,7 +230,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
   return [forbidden containsObject:Key(base::SysUTF8ToNSString(directory.BaseName().value()))];
 }
 
-@interface ARProfileDeletion : NSObject <ARProfileDeletionAPI>
+@interface ARProfileDeletion : NSObject <ARProfileDeletionAPI, ARMediaStoreCheckAPI>
 @end
 
 @implementation ARProfileDeletion {
@@ -248,6 +258,12 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
   __weak NSResponder* original_responder_;
   BOOL presented_;
   base::TimeTicks deadline_;
+}
+
+- (void)checkMediaStore:(NSString*)step reply:(void (^)(BOOL))reply {
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(^{
+    reply(ararat::CheckMediaStore(step));
+  }));
 }
 
 - (void)configureBlocked:(NSArray<NSString*>*)directories pending:(NSString*)pending fallback:(NSString*)fallback
@@ -312,6 +328,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
     deleted->Append(name);
   }
   resume_deletion = pending || !local_state->GetList(prefs::kProfilesDeleted).empty();
+  ararat::PrepareMediaStores(pending);
 }
 
 - (NSArray<NSString*>*)regularDirectories {
@@ -476,6 +493,13 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
         result:ARProfileDeletionResultBlocked];
 }
 
+- (void)completeDeletion {
+  ararat::DeleteProfileMedia(target_, true, ^(bool removed) {
+    if (removed) [self finish:nil result:ARProfileDeletionResultCompleted];
+    else [self finish:@"Some data could not be cleared." result:ARProfileDeletionResultFailed];
+  });
+}
+
 - (void)finishUnregistered {
   const auto name = target_.BaseName().value();
   auto* local_state = g_browser_process->local_state();
@@ -483,7 +507,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
   const auto* record = saved_records.FindDict(name);
   std::string identity;
   auto disk = Identify(target_, &identity);
-  if (!record && disk == Disk::kAbsent) { [self finish:nil result:ARProfileDeletionResultCompleted]; return; }
+  if (!record && disk == Disk::kAbsent) { [self completeDeletion]; return; }
   if (disk == Disk::kDirectory && !MatchesIdentity(record, identity)) {
     [self finishUnverifiedDirectory];
     return;
@@ -516,7 +540,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
     ScopedDictPrefUpdate records(local_state, prefs::kAraratProfileDeletions);
     records->FindDict(name)->Set("marked", true);
   }
-  [self persistRecordForIdentity:expected marked:true completion:^{ [self finish:nil result:ARProfileDeletionResultCompleted]; }];
+  [self persistRecordForIdentity:expected marked:true completion:^{ [self completeDeletion]; }];
 }
 
 - (void)advance {
@@ -636,24 +660,33 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
       [self finish:@"Chromium is unloading the profile. Retry to continue." result:ARProfileDeletionResultFailed]; return;
     }
     if (!begin_()) { [self finish:@"The profile deletion could not begin." result:ARProfileDeletionResultFailed]; return; }
+    if (!committed_) ararat::MediaStoreCheckpoint("intent");
     if (!committed_) ScheduleStartupCompletionForDeletion();
     committed_ = YES;
     if (same_directory && !IsAraratProfileRemoval(target_))
       removing_ = TrackRemoval(target_, identity, [checkpoint_for_check_ isEqual:@"removed"] && name == "Default");
     closing_ = YES;
     [forbidden addObject:checking];
-    AraratInvalidateProfilePasswords(target_);
-    profiles::SetLastUsedProfile(fallback_.BaseName());
-    [self setPhase:ARProfileDeletionPhaseDeleting];
-    AraratReleaseProfileHosts(base::SysUTF8ToNSString(target_.BaseName().value()),
-                              base::SysUTF8ToNSString(fallback_.BaseName().value()));
-    for (auto& weak : browsers) if (weak && !weak->IsDeleteScheduled()) weak->GetWindow()->Close();
     auto generation = generation_;
-    ararat::tab_history::TabHistory::Get().sequence().Barrier(base::BindOnce(^{
-      if (generation == self->generation_) self->history_drained_ = YES;
-    }));
-    deadline_ = base::TimeTicks::Now() + base::Seconds(30);
-    [self poll]; return;
+    ararat::DeleteProfileMedia(target_, false, ^(bool saved) {
+      if (generation != self->generation_) return;
+      if (!saved) {
+        [self finish:@"The profile deletion record could not be saved." result:ARProfileDeletionResultFailed];
+        return;
+      }
+      AraratInvalidateProfilePasswords(self->target_);
+      profiles::SetLastUsedProfile(self->fallback_.BaseName());
+      [self setPhase:ARProfileDeletionPhaseDeleting];
+      AraratReleaseProfileHosts(base::SysUTF8ToNSString(self->target_.BaseName().value()),
+                                base::SysUTF8ToNSString(self->fallback_.BaseName().value()));
+      for (const auto& weak : browsers) if (weak && !weak->IsDeleteScheduled()) weak->GetWindow()->Close();
+      ararat::tab_history::TabHistory::Get().sequence().Barrier(base::BindOnce(^{
+        if (generation == self->generation_) self->history_drained_ = YES;
+      }));
+      self->deadline_ = base::TimeTicks::Now() + base::Seconds(30);
+      [self poll];
+    });
+    return;
   }
   if (!browsers.empty() || !history_drained_) {
     if (base::TimeTicks::Now() >= deadline_) {

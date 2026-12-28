@@ -283,6 +283,10 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
   ARProfileDeletionResultBlocked,
 };
 
+@protocol ARMediaStoreCheckAPI <NSObject>
+- (void)checkMediaStore:(NSString*)step reply:(void (NS_SWIFT_MAIN_ACTOR ^)(BOOL))reply;
+@end
+
 @protocol ARProfileDeletionAPI <NSObject>
 - (void)configureBlocked:(NSArray<NSString*>*)directories pending:(nullable NSString*)pending fallback:(nullable NSString*)fallback
   checkpointForCheck:(nullable NSString*)checkpoint;

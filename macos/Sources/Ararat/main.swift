@@ -12215,6 +12215,10 @@ var callbacks = AraratCallbacks(
     launchTrace?.mark("engine-started")
     MainActor.assumeIsolated {
       if safeStorageCheck != nil { return }
+      if CommandLine.arguments.contains("--ararat-check=media-store") {
+        Task { @MainActor in await MediaStoreCheck.run() }
+        return
+      }
       let value = Runtime()
       do {
         try value.start()

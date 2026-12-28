@@ -2,7 +2,7 @@
 // Derived from Compass 647cb87e, media/webkit/browser/webkit_player_page.h.
 // Changes: an interface with a factory, so that checks can stand in for WebKit; messages
 // are JSON text; one client, the document, which also answers for the media segments; no
-// layer or data store.
+// layer. The browser supplies the verified store identifier.
 
 #ifndef ARARAT_ARARAT_PROTECTED_MEDIA_PAGE_H_
 #define ARARAT_ARARAT_PROTECTED_MEDIA_PAGE_H_
@@ -45,9 +45,10 @@ using ProtectedMediaPageFactory =
         content::BrowserContext*,
         ProtectedMediaPage::Client*)>;
 
+bool LoadProtectedMediaWebKit();
 std::unique_ptr<ProtectedMediaPage> CreateProtectedMediaPage(
-    content::BrowserContext* context,
-    ProtectedMediaPage::Client* client);
+    ProtectedMediaPage::Client* client,
+    const std::string& identifier);
 
 void SetProtectedMediaPageFactory(ProtectedMediaPageFactory factory);
 bool IsProtectedMediaAvailable();

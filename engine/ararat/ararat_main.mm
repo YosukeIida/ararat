@@ -23,6 +23,7 @@
 #include "ararat/core/ararat_protected_media_host.h"
 #include "ararat/core/ararat_protected_media_record.h"
 #include "ararat/core/ararat_protected_media_sites.h"
+#include "ararat/core/ararat_protected_media_store.h"
 #include "ararat/core/ararat_protected_media_user_agent.h"
 #include "ararat/core/ararat_tab_history.h"
 #if defined(ARARAT_TOUCH_ID_CHECK)
@@ -208,6 +209,12 @@ class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
       content::GetUIThreadTaskRunner({})->PostTask(
           FROM_HERE, base::BindOnce(&chrome::AttemptExit));
     }
+    ararat::AfterMediaRecovery(^{
+      StartApplication();
+    });
+  }
+
+  static void StartApplication() {
     if (g_ararat_callbacks.started) {
       g_ararat_callbacks.started(g_ararat_callbacks.ctx);
     }
@@ -243,7 +250,7 @@ class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
       observation_{&stock_observer_};
   // The guards ran in AraratMain before the engine started, so reaching here
   // means the run is a scratch one and the JSON line is the whole contract.
-  void RunCheck() {
+  static void RunCheck() {
     auto* command_line = base::CommandLine::ForCurrentProcess();
     const auto check = command_line->GetSwitchValueASCII("ararat-check");
     if (check == "safe-storage-seed" || check == "safe-storage-verify" ||
@@ -361,6 +368,7 @@ void CheckGuards(int argc, const char** argv) {
   std::string temp_dir = temp ? temp : "";
   while (!temp_dir.empty() && temp_dir.back() == '/') { temp_dir.pop_back(); }
   CheckWebStoreArguments(argc, argv, temp_dir);
+  ararat::CheckMediaStoreArguments(argc, argv, temp_dir);
   bool has_check = false;
   bool bare_check = false;
   bool check_started = false;
@@ -536,6 +544,7 @@ void CheckGuards(int argc, const char** argv) {
                       name == "safe-storage-denied" || name == "safe-storage-verify";
       browser_check = browser_check || name == "webstore-fixture" || name == "webstore-live";
       browser_check = browser_check || name == "profiledelete" || name == "copy-menu";
+      browser_check = browser_check || (name == "media-store" && ararat::MediaStoreCheckEnabled());
       g_check_tabs = name == "tabs";
       g_check_split = name == "split";
       g_check_transfer = name == "transfer" || name == "transfer-ext";
@@ -737,7 +746,7 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
       g_ararat_attach_web_contents_observers = &ararat::AttachProtectedMediaUserAgent;
       g_ararat_populate_frame_binders = &ararat::PopulateProtectedMediaBinders;
       ararat::SetProtectedMediaPageFactory(
-          base::BindRepeating(&ararat::CreateProtectedMediaPage));
+          base::BindRepeating(&ararat::OpenMediaPage));
       base::FilePath folder;
       if (base::FeatureList::IsEnabled(ararat::kProtectedMediaRecord) &&
           base::PathService::Get(chrome::DIR_USER_DATA, &folder)) {

@@ -1,6 +1,6 @@
 // Copyright 2026 The Compass Authors. BSD-3-Clause; see third_party/compass/LICENSE.
 // Derived from Compass 647cb87e, media/webkit/browser/webkit_player_page.{h,mm}.
-// Changes: no private API; a non-persistent data store and a window that is never shown;
+// Changes: no private API; a per-profile data store and a window that is never shown;
 // WebKit is loaded when the first page is made; http and https are blocked, and the
 // browser answers for the media segments; the view shows one page, opens no window,
 // downloads nothing, and only that page's own script is heard.
@@ -33,7 +33,7 @@ NSString* const kNoNetwork =
 @interface ARProtectedMediaPage
     : NSObject <WKNavigationDelegate, WKScriptMessageHandler, WKUIDelegate,
                 WKURLSchemeHandler>
-- (instancetype)initWithClient:(ararat::ProtectedMediaPage::Client*)client;
+- (instancetype)initWithClient:(ararat::ProtectedMediaPage::Client*)client identifier:(NSUUID*)identifier;
 - (void)close;
 - (void)post:(NSString*)json;
 - (void)answer:(int)number with:(NSData*)bytes;
@@ -48,7 +48,7 @@ NSString* const kNoNetwork =
   BOOL _opened;
 }
 
-- (instancetype)initWithClient:(ararat::ProtectedMediaPage::Client*)client {
+- (instancetype)initWithClient:(ararat::ProtectedMediaPage::Client*)client identifier:(NSUUID*)identifier {
   if ((self = [super init])) {
     _client = client;
     _tasks = [NSMutableDictionary dictionary];
@@ -65,13 +65,13 @@ NSString* const kNoNetwork =
                             [NSFileManager.defaultManager
                                 removeItemAtURL:folder
                                           error:nil];
-                            [weakSelf openWithRules:rules];
+                            [weakSelf openWithRules:rules identifier:identifier];
                           }];
   }
   return self;
 }
 
-- (void)openWithRules:(WKContentRuleList*)rules {
+- (void)openWithRules:(WKContentRuleList*)rules identifier:(NSUUID*)identifier {
   if (!_client) {
     return;
   }
@@ -81,8 +81,24 @@ NSString* const kNoNetwork =
   }
   WKWebViewConfiguration* configuration =
       [[NSClassFromString(@"WKWebViewConfiguration") alloc] init];
-  configuration.websiteDataStore =
-      [NSClassFromString(@"WKWebsiteDataStore") nonPersistentDataStore];
+  Class stores = NSClassFromString(@"WKWebsiteDataStore");
+  WKWebsiteDataStore* store = nil;
+  if (identifier) {
+    if (@available(macOS 14.0, *)) {
+      store = [stores dataStoreForIdentifier:identifier];
+      if (![store.identifier isEqual:identifier]) {
+        _client->OnPageGone();
+        return;
+      }
+    }
+  } else {
+    store = [stores nonPersistentDataStore];
+  }
+  if (!store) {
+    _client->OnPageGone();
+    return;
+  }
+  configuration.websiteDataStore = store;
   configuration.mediaTypesRequiringUserActionForPlayback =
       WKAudiovisualMediaTypeNone;
   configuration.allowsAirPlayForMediaPlayback = NO;
@@ -270,8 +286,8 @@ namespace {
 
 class WebKitPage : public ProtectedMediaPage {
  public:
-  explicit WebKitPage(Client* client)
-      : page_([[ARProtectedMediaPage alloc] initWithClient:client]) {}
+  WebKitPage(Client* client, NSUUID* identifier)
+      : page_([[ARProtectedMediaPage alloc] initWithClient:client identifier:identifier]) {}
   ~WebKitPage() override { [page_ close]; }
 
   void Post(const std::string& json) override {
@@ -291,14 +307,19 @@ class WebKitPage : public ProtectedMediaPage {
 
 }  // namespace
 
+bool LoadProtectedMediaWebKit() {
+  static void* webkit = dlopen("/System/Library/Frameworks/WebKit.framework/WebKit", RTLD_LAZY);
+  return webkit && NSClassFromString(@"WKWebsiteDataStore");
+}
+
 std::unique_ptr<ProtectedMediaPage> CreateProtectedMediaPage(
-    content::BrowserContext* context,
-    ProtectedMediaPage::Client* client) {
-  if (!dlopen("/System/Library/Frameworks/WebKit.framework/WebKit",
-              RTLD_LAZY)) {
+    ProtectedMediaPage::Client* client,
+    const std::string& identifier) {
+  NSUUID* uuid = identifier.empty() ? nil : [[NSUUID alloc] initWithUUIDString:base::SysUTF8ToNSString(identifier)];
+  if (!LoadProtectedMediaWebKit() || (!identifier.empty() && !uuid)) {
     return nullptr;
   }
-  return std::make_unique<WebKitPage>(client);
+  return std::make_unique<WebKitPage>(client, uuid);
 }
 
 }  // namespace ararat

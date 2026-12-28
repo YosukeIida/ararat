@@ -219,10 +219,10 @@ std::string Playlist(int segments,
 class WatchedPage : public ProtectedMediaPage,
                     public ProtectedMediaPage::Client {
  public:
-  WatchedPage(Wire& wire, content::BrowserContext* context, Client* client)
+  WatchedPage(Wire& wire, Client* client)
       : wire_(wire),
         client_(client),
-        page_(CreateProtectedMediaPage(context, this)) {}
+        page_(CreateProtectedMediaPage(this, {})) {}
 
   void Post(const std::string& json) override {
     base::DictValue message = *base::JSONReader::ReadDict(json, 0);
@@ -334,10 +334,10 @@ void ProtectedMediaWebKitTest::SetUp() {
   g_ararat_attach_web_contents_observers = &AttachProtectedMediaUserAgent;
   g_ararat_populate_frame_binders = &PopulateProtectedMediaBinders;
   SetProtectedMediaPageFactory(base::BindRepeating(
-      [](Wire* wire, content::BrowserContext* context,
+      [](Wire* wire, content::BrowserContext*,
          ProtectedMediaPage::Client* client)
           -> std::unique_ptr<ProtectedMediaPage> {
-        return std::make_unique<WatchedPage>(*wire, context, client);
+        return std::make_unique<WatchedPage>(*wire, client);
       },
       &wire_));
   InProcessBrowserTest::SetUp();
@@ -640,6 +640,8 @@ ProtectedMediaWebKitTest::Respond(
 IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, PlaysPausesSeeksAndEnds) {
   Start(Playlist(3));
   ASSERT_TRUE(WaitForTime(1.5));
+  ASSERT_TRUE(View());
+  EXPECT_FALSE(View().configuration.websiteDataStore.persistent);
   EXPECT_LE(Difference(), 1);
   EXPECT_TRUE(tab()->IsCurrentlyAudible());
   const auto session =
