@@ -4,7 +4,7 @@ title: Ararat を開き直すたびに，期限の無い Cookie が消えて，�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T15:33:46Z'
-updated_date: '2026-12-28T17:42:14Z'
+updated_date: '2026-12-28T19:13:15Z'
 labels: []
 dependencies: []
 priority: medium
@@ -38,4 +38,6 @@ TASK-168 の調査（reports/protected-media-second-final.txt と docs/protected
 2026-12-29: 直しが届いた（session-cookies-2，c4ee6d207）．前回の終了の時と今の両方が Restore の時だけ残す（profile.exit_type に記録）．親が差分を読んだ．エンジンの build と browser test 12 件（25 段階）を流している
 
 2026-12-29: browser test 12 件（25 段階）が合格（c4ee6d207，Chromium 159）．0.0.16 の束に入れた．残り: settings-general と，VM での確認
+
+2026-12-29: 実際のアプリで確認（upgrade-0016，候補 e5195f325）: Restore の⌘Q を 2 回続けても 2 つのプロファイルのログインが続き，窓とタブの数も同じ．Open a new window，閲覧データの消去，プライベート，後から Restore に変更，0.0.15 に戻して再更新では戻らない．更新で失われたデータは無し（3 経路）．強制終了の後は Open a new window でも残る（Chromium の復旧の動き）
 <!-- SECTION:NOTES:END -->
