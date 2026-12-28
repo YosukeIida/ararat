@@ -4,7 +4,7 @@ title: 戻った鍵の記録が新しい時に，復旧を安全に取り消せ�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T11:52:19Z'
-updated_date: '2026-12-28T16:03:05Z'
+updated_date: '2026-12-28T16:38:02Z'
 labels: []
 dependencies: []
 priority: low
@@ -27,4 +27,6 @@ TASK-301 のレビュー（reports/recovery-newer-pin-review-final.txt）から�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-29: owner の「Low のものについても取り組み始めて良い」に基づき，Codex（recovery-last-exits，medium）に出した．0.0.16 には入れない
+
+2026-12-29: 直しが届いた（recovery-last-exits，d19103a25．Rust 1,633 件合格．311 は試験で再現した）．レビュー中（recovery-last-review，Claude medium）
 <!-- SECTION:NOTES:END -->
