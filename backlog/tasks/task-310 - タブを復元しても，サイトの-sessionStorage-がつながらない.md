@@ -4,7 +4,7 @@ title: タブを復元しても，サイトの sessionStorage がつながらな
 status: In Progress
 assignee: []
 created_date: '2026-12-28T15:49:34Z'
-updated_date: '2026-12-28T17:48:10Z'
+updated_date: '2026-12-28T18:28:57Z'
 labels: []
 dependencies: []
 priority: low
@@ -37,4 +37,6 @@ TASK-307 のレビュー（reports/session-cookies-review-final.txt）から．�
 2026-12-29: レビューの止める指摘 1 件: ほかの Mac で Archive に移したタブを，この Mac で開き直すと，前の sessionStorage が見える（受信の時に HistoryPurge を作らないため）．session-storage-2（Codex medium）で直す．起動の遅れは，エンジンの試験の時に親が測る
 
 2026-12-29: 直しが届いた（session-storage-2，b50966891．Rust 1,635 件合格）．受信で Archive に移った，space の削除で Archive に移った，プロファイルが変わった，の 3 つで，受信と同じ transaction で消去を予約する．戻る・進むの履歴も，この Mac で Archive に移した時と同じ範囲で消える．再レビュー中（session-storage-review-2，Claude medium）
+
+2026-12-29: 再レビューはエンジンの試験に進んでよい（止める指摘なし）．中継の古い期待 2 件を直して合格．残り: エンジンの試験（history_files_unittests，AraratSessionStorageTest，AraratNewSessionStorageTest，content_browsertests，components_unittests），Swift，起動の遅れの計測．0.0.16 の全検査の間は重い build を流さないので，その後に行う
 <!-- SECTION:NOTES:END -->
