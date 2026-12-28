@@ -4,7 +4,7 @@ title: この Mac だけに残る物が画面で分かり，共有に戻せる�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T14:30:38Z'
-updated_date: '2026-12-27T23:57:53Z'
+updated_date: '2026-12-28T00:01:22Z'
 labels: []
 dependencies:
   - TASK-289
@@ -36,4 +36,6 @@ TASK-048 のレビューで見つかった．この Mac だけのフォルダに
 2026-12-28: TASK-289 のレビューから足す範囲: 非共有に倒した後，1 つずつでなくまとめて共有に戻す操作．新しいグループの作り直しの時に，この Mac だけの物を確認する画面
 
 2026-12-28: Codex（local-only-screen，medium）に出した．保存の形を変える必要がある時は，止まって報告させる
+
+2026-12-28: 設計（docs/reviews/2026-12-28-local-only-screen.ja.md）は SCHEMA を 13 に上げて理由を保存する案で止まった．親の決定: 保存の形は変えない．一覧で見えて利用者が戻せれば，分割から出した後に同期が戻らない件も解ける．理由の区別と自動の再開は作らない．実装は local-only-list（Codex medium）．送る物が変わるので，届いたらレビューを通す
 <!-- SECTION:NOTES:END -->
