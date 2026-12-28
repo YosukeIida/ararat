@@ -115,10 +115,12 @@ func clearingPlaybackDataWhileOffRequiresConfirmationAndAllowsRetry() throws {
     #expect(host.playbackClears.isEmpty)
     model.clearPlaybackData()
     answer?(.alertSecondButtonReturn)
+    model.readWebsites()
     #expect(model.playbackClear == .clearing)
     model.clearPlaybackData()
     try #require(host.playbackClears.count == 1)
     host.playbackClears[0](false)
+    model.readWebsites()
     #expect(model.playbackClear == .failed)
     model.clearPlaybackData()
     answer?(.alertSecondButtonReturn)
@@ -129,10 +131,30 @@ func clearingPlaybackDataWhileOffRequiresConfirmationAndAllowsRetry() throws {
 }
 
 @Test @MainActor
+func reopeningWebsitesAfterClearingPlaybackDataRestoresTheLibraryExplanation() throws {
+    _ = NSApplication.shared
+    let host = FakeSiteSettingsHost()
+    let model = websitesModel(websitesSnapshot(), WorkspaceAdapter(windowID: "playback-reopen"))
+    model.siteHost = host
+    let controller = SettingsWindowController(model: model)
+    controller.prepare(shownSpaceID: nil, page: .websites)
+    controller.presentSheet = { _, _, answer in answer(.alertSecondButtonReturn) }
+    model.clearPlaybackData()
+    let finish = try #require(host.playbackClears.first)
+    finish(true)
+    #expect(model.playbackClear == .cleared)
+    controller.prepare(shownSpaceID: nil, page: .websites)
+    #expect(model.playbackClear == .idle)
+}
+
+@Test @MainActor
 func spotifyRestartExplanationWrapsBesideTheSwitchAtNarrowWidths() async throws {
     _ = NSApplication.shared
     let model = websitesModel(websitesSnapshot(), WorkspaceAdapter(windowID: "playback-width"))
     model.navigate(.websites)
+    #expect(SettingsModel.spotifyDetail.hasPrefix("When on, "))
+    let clearRow = try #require(SettingsRegistry.websitesRows(model).first { $0.id == SettingsModel.playbackClearID })
+    #expect(clearRow.subtitle == "All profiles in this app")
     let controller = SettingsWindowController(model: model)
     let window = try #require(controller.window)
     defer { window.contentViewController = nil }

@@ -2,19 +2,20 @@ import AppKit
 import Foundation
 
 public enum SpotifyPlayback: String, CaseIterable, Sendable {
-    case player, unavailable, refused, network, stopped, proxy, format, cleared
+    case player, unavailable, retry, refused, network, stopped, proxy, format, cleared
     case privateWindow = "private"
 
     public var notice: String? {
         switch self {
         case .player: nil
         case .unavailable: "Spotify can’t play in Ararat on this Mac. Open Spotify in Safari."
+        case .retry: "Ararat couldn’t play Spotify. Reload the page and try again."
         case .refused: "Spotify playback couldn’t start in Ararat. Open Spotify in Safari."
         case .network: "Ararat couldn’t get the data Spotify needs to play. Try again."
         case .stopped: "Playback stopped. Reload the page if it doesn’t resume."
-        case .proxy: "Spotify can’t play while this profile uses a proxy. Use a profile without a proxy."
+        case .proxy: "Spotify can’t play in Ararat through a proxy. Open Spotify in Safari."
         case .format: "Ararat can’t play this Spotify audio format. Open Spotify in Safari."
-        case .cleared: "Playback stopped because its data was cleared. Reload the page."
+        case .cleared: "Playback stopped to clear its data. Reload the page."
         case .privateWindow: "Spotify can’t play in a private window. Open Spotify in a regular window."
         }
     }

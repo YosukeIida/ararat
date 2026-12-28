@@ -20,6 +20,7 @@
 #include "ararat/core/ararat_protected_media_page.h"
 #include "base/callback_list.h"
 #include "base/containers/circular_deque.h"
+#include "base/containers/flat_set.h"
 #include "base/containers/span.h"
 #include "base/functional/callback.h"
 #include "base/time/time.h"
@@ -52,6 +53,7 @@ class ProtectedMediaDocument
 
   ~ProtectedMediaDocument() override;
   std::string_view playback_status() const { return playback_status_; }
+  bool load_failed() const { return load_failed_; }
   void SetPlaybackStatus(std::string_view status);
 
   void Bind(mojo::PendingReceiver<mojom::ProtectedMediaHost> receiver);
@@ -87,6 +89,7 @@ class ProtectedMediaDocument
   void OnPageReady() override;
   void OnPageMessage(std::string_view json) override;
   void OnPageGone() override;
+  void OnPlaybackDataClearing() override;
   void OnPageTerminated() override;
   void OnSegmentRequested(int task, int generation, size_t segment) override;
   void OnSegmentCancelled(int task) override;
@@ -125,6 +128,8 @@ class ProtectedMediaDocument
   void AddPageLine(const std::string& line);
 
   std::string playback_status_ = "player";
+  base::flat_set<std::string> notified_;
+  bool load_failed_ = false;
   mojo::ReceiverSet<mojom::ProtectedMediaHost> receivers_;
   mojo::ReceiverSet<mojom::ProtectedMediaFrameRecorder> frame_receivers_;
   std::unique_ptr<ProtectedMediaPage> page_;

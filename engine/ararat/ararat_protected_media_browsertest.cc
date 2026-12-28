@@ -696,7 +696,10 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, WebKitEndsAndTheTrackReloads) {
     return [...first.seen, ...again.seen, element.error].join();
   )"), "message:spc-1,error,message:spc-2,");
   EXPECT_EQ(pages_.created(), 2);
-  EXPECT_EQ(SpotifyPlaybackStatus(tab()), "player");
+  EXPECT_EQ(SpotifyPlaybackStatus(tab()), "stopped");
+  pages_.Send(base::DictValue().Set("op", "state").Set("time", 0.25)
+                  .Set("rate", 1.0).Set("enough", true));
+  EXPECT_TRUE(base::test::RunUntil([&] { return SpotifyPlaybackStatus(tab()) == "player"; }));
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, ACrashedTabHasNoPage) {

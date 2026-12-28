@@ -360,7 +360,7 @@ public final class SettingsModel: ObservableObject {
     static let playbackClearID = "website-spotify-clear"
     static let playbackClearTitle = "Clear Spotify playback data"
     static let spotifyTitle = "Play Spotify with the macOS player"
-    static let spotifyDetail = "Spotify sees Ararat as Safari on open.spotify.com. Restart Ararat after changing this setting."
+    static let spotifyDetail = "When on, Ararat identifies itself as Safari on open.spotify.com. Restart Ararat after changing this setting."
     public static let websitesSitesCardID = "website-sites"
     public static let websitesEmptyMarker = "website-sites-empty"
     public static let siteResetRowID = "site-reset"
@@ -859,6 +859,7 @@ public final class SettingsModel: ObservableObject {
     /// Reads the eight defaults from the core and the per-site exceptions from the engine. The
     /// window calls this on every open, so the pane never shows another session's values.
     func readWebsites() {
+        if playbackClear == .cleared { playbackClear = .idle }
         spotifyPlayback = siteHost?.spotifyPlayback ?? false
         let generation = contextGeneration
         adapter.siteDefaults { [weak self] result in

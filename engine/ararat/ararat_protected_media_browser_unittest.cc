@@ -714,7 +714,26 @@ TEST_F(ProtectedMediaBrowserTest, ASessionWithoutAKeyIsAnErrorEvenIfClosed) {
   EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "refused");
 }
 
-TEST_F(ProtectedMediaBrowserTest, ClearingAnOpenPlayerLeavesAReasonUntilTheNextLoad) {
+TEST_F(ProtectedMediaBrowserTest, ClearingDuringSetupSuggestsReloading) {
+  pages_.ready_at_once = false;
+  auto player = Load();
+  document()->OnPlaybackDataClearing();
+  Settle();
+  EXPECT_EQ(player->errors, 1);
+  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "retry");
+}
+
+TEST_F(ProtectedMediaBrowserTest, AnUnavailablePlayerDoesNotSuggestReloading) {
+  SetProtectedMediaPageFactory(base::BindLambdaForTesting(
+      [](content::BrowserContext*, ProtectedMediaPage::Client*)
+          -> std::unique_ptr<ProtectedMediaPage> { return nullptr; }));
+  EXPECT_FALSE(Load()->remote.is_connected());
+  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "unavailable");
+  task_environment()->FastForwardBy(base::Seconds(16));
+  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "unavailable");
+}
+
+TEST_F(ProtectedMediaBrowserTest, ClearingLeavesAReasonUntilPlaybackAdvances) {
   auto player = Load();
   std::vector<std::string> changes;
   auto subscription = SpotifyPlaybackChanges().Add(base::BindLambdaForTesting(
@@ -722,15 +741,58 @@ TEST_F(ProtectedMediaBrowserTest, ClearingAnOpenPlayerLeavesAReasonUntilTheNextL
         EXPECT_EQ(contents, web_contents());
         changes.emplace_back(status);
       }));
-  document()->OnPageGone();
+  document()->OnPlaybackDataClearing();
   Settle();
   EXPECT_EQ(player->errors, 1);
   task_environment()->FastForwardBy(base::Seconds(6));
   EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "cleared");
   auto next = Load();
   EXPECT_TRUE(next->remote.is_connected());
+  next->remote->SetRate(1);
+  Settle();
+  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "cleared");
+  pages_.Send(base::DictValue().Set("op", "state").Set("time", 0.25)
+                  .Set("rate", 1.0).Set("enough", true));
+  Settle();
   EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "player");
   EXPECT_EQ(changes, (std::vector<std::string>{"cleared", "player"}));
+}
+
+TEST_F(ProtectedMediaBrowserTest, EachReasonAppearsOncePerDocumentUntilPlaybackAdvances) {
+  std::vector<std::string> changes;
+  auto subscription = SpotifyPlaybackChanges().Add(base::BindLambdaForTesting(
+      [&](content::WebContents*, std::string_view notice) {
+        changes.emplace_back(notice);
+      }));
+  auto fail = [&] {
+    auto player = Load();
+    pages_.Send(base::DictValue().Set("op", "error"));
+    Settle();
+    EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "stopped");
+  };
+  fail();
+  fail();
+  Load("data:text/plain,invalid");
+  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "format");
+  fail();
+  EXPECT_THAT(changes, testing::ElementsAre("stopped", "format", ""));
+  changes.clear();
+
+  auto player = Load();
+  pages_.Send(base::DictValue().Set("op", "state").Set("time", 0.5)
+                  .Set("rate", 0.0).Set("enough", true));
+  Settle();
+  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "stopped");
+  EXPECT_TRUE(changes.empty());
+  pages_.Send(base::DictValue().Set("op", "state").Set("time", 0.75)
+                  .Set("rate", 1.0).Set("enough", true));
+  Settle();
+  fail();
+  EXPECT_THAT(changes, testing::ElementsAre("player", "stopped"));
+  changes.clear();
+  OpenDocument();
+  fail();
+  EXPECT_THAT(changes, testing::ElementsAre("stopped"));
 }
 
 TEST_F(ProtectedMediaBrowserTest, ANewLoadHasDeadlinesOfItsOwn) {
@@ -753,7 +815,7 @@ TEST_F(ProtectedMediaBrowserTest, APageThatIsNeverReadyIsAnError) {
   task_environment()->FastForwardBy(base::Seconds(2));
   EXPECT_EQ(player->errors, 1);
   EXPECT_FALSE(pages_.alive());
-  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "unavailable");
+  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "retry");
 
   auto again = Load();
   pages_.MakeReady();
@@ -1564,6 +1626,7 @@ TEST_F(ProtectedMediaBrowserTest, APageComesBackThreeTimesAMinute) {
   EXPECT_TRUE(crash_and_load());
   EXPECT_TRUE(crash_and_load());
   EXPECT_FALSE(crash_and_load());
+  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "retry");
   EXPECT_EQ(pages_.created(), 6);
   task_environment()->FastForwardBy(base::Minutes(2));
   EXPECT_FALSE(Load()->remote.is_connected());

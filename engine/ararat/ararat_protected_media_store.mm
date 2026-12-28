@@ -237,7 +237,7 @@ class StoredPage final : public ProtectedMediaPage {
           root != AraratDirectoryIdentity(Root()) || identity != AraratDirectoryIdentity(path) ||
           AraratProfileDeletionCommitted(path)) {
         dispatch_async(dispatch_get_main_queue(), ^{
-          if (weak) weak->Stop();
+          if (weak) weak->client_->OnPageGone();
         });
         return Next();
       }
@@ -273,14 +273,14 @@ class StoredPage final : public ProtectedMediaPage {
             Pages()[selected].insert(weak.get());
             weak->page_ = CreateProtectedMediaPage(weak->client_, selected);
           }
-          if (!weak->page_) weak->Stop();
+          if (!weak->page_) weak->client_->OnPageGone();
         }
         Next();
       });
     });
   }
 
-  void Stop() { client_->OnPageGone(); }
+  void Stop() { client_->OnPlaybackDataClearing(); }
 
   void Post(const std::string& json) override { page_->Post(json); }
   void AnswerSegment(int task, std::optional<std::string> bytes) override {

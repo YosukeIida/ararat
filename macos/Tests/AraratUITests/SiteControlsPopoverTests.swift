@@ -60,6 +60,7 @@ func spotifyPlaybackExplainsSafariAndKeepsEveryReasonInsideSiteControls() throws
         #expect(label.fittingSize.height <= rect.height + 1)
         if status == .player {
             #expect(label.stringValue.contains("Safari"))
+            #expect(label.stringValue.contains("To stop this, turn off"))
             #expect(label.stringValue.contains("Settings › Websites"))
             #expect(label.stringValue.contains("restart"))
         } else {
@@ -76,7 +77,10 @@ func spotifyNoticesFitNarrowAndWidePagesAndKeepAnActionForEveryReason() throws {
     let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
     let container = SidebarContainerView(sidebar: sidebar, page: NSView())
     let messages = SpotifyPlayback.allCases.compactMap { $0.notice }
-    #expect(Set(messages).count == 8)
+    #expect(Set(messages).count == 9)
+    #expect(SpotifyPlayback(rawValue: "retry")?.notice?.contains("Reload the page") == true)
+    #expect(SpotifyPlayback.unavailable.notice?.contains("Open Spotify in Safari") == true)
+    #expect(SpotifyPlayback.proxy.notice == "Spotify can’t play in Ararat through a proxy. Open Spotify in Safari.")
     for width: CGFloat in [580, 760, 1200] {
         container.frame.size = NSSize(width: width, height: 640)
         container.layoutSubtreeIfNeeded()
@@ -85,7 +89,7 @@ func spotifyNoticesFitNarrowAndWidePagesAndKeepAnActionForEveryReason() throws {
             let state = container.checkToastState
             #expect(state.message == message && state.page.contains(state.frame))
             #expect(container.checkPlaybackNoticeFits)
-            #expect(["Open ", "Reload ", "Try ", "Use "].contains { message.contains($0) })
+            #expect(["Open ", "Reload ", "Try "].contains { message.contains($0) })
             #expect(!["WebKit", "FairPlay", "CDM", "license", "key"].contains { message.contains($0) })
         }
         container.showLinkCopied()

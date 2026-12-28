@@ -452,7 +452,7 @@ final class SiteControlsContent: NSView {
         stack.addArrangedSubview(actionsRow)
 
         if let playback = model.spotifyPlayback {
-            let text = playback.notice ?? "Spotify sees Ararat as Safari on this page. Turn off the macOS player in Settings › Websites and restart Ararat."
+            let text = playback.notice ?? "Spotify sees Ararat as Safari on this page. To stop this, turn off the macOS player in Settings › Websites and restart Ararat."
             let label = NSTextField(wrappingLabelWithString: text)
             label.font = .systemFont(ofSize: 12)
             label.preferredMaxLayoutWidth = Self.width - Self.padding * 2

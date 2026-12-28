@@ -234,9 +234,8 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
 
     public func windowHost(_ host: any ARWindowHostAPI, spotifyPlayback status: String, forTab tab: any ARTabAPI) {
         MainActor.assumeIsolated {
-            guard let playback = SpotifyPlayback(rawValue: status) else { return }
             onSiteStateChanged?()
-            if let notice = playback.notice, let view = tab.view,
+            if let notice = SpotifyPlayback(rawValue: status)?.notice, let view = tab.view,
                view.window === host.window(), !view.isHiddenOrHasHiddenAncestor {
                 onPlaybackNotice?(notice)
             }

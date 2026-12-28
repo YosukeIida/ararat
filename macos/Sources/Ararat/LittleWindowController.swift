@@ -930,6 +930,7 @@ private final class LittleWindowToastView: NSView {
         layer?.backgroundColor = LittleWindowMetrics.toastBackground.cgColor
         layer?.cornerRadius = LittleWindowMetrics.toastRadius
         translatesAutoresizingMaskIntoConstraints = false
+        label.isSelectable = false
         label.font = .systemFont(ofSize: 13, weight: .medium)
         label.textColor = .white
         label.translatesAutoresizingMaskIntoConstraints = false
