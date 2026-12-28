@@ -1193,6 +1193,11 @@ class ProtectedMediaElsewhereTest : public ProtectedMediaBrowserTestBase {
 
     Open(kPlayer);
     EXPECT_EQ(IsProtected(), enabled_);
+    if (!enabled_) {
+      EXPECT_EQ(Look(tab(), kPlayer), places.FindDict("another site")->Clone());
+      EXPECT_EQ(Run("return typeof window.WebKitMediaKeys"), "undefined");
+      EXPECT_EQ(pages_.created(), 0);
+    }
     EXPECT_TRUE(content::ExecJs(tab(), content::JsReplace(R"((async () => {
       const frame = document.createElement('iframe');
       frame.allow = 'encrypted-media';

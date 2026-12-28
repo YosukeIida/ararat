@@ -26,6 +26,7 @@ typedef enum AraratHostKind {
 
 // The callbacks the engine calls on its own stages; any function may be null.
 typedef struct AraratCallbacks {
+  bool spotify_playback;
   void (*prepare_profiles)(void* ctx, void* engine, const char* user_data);
   bool (*restore_session_data)(void);
   void (*started)(void* ctx);

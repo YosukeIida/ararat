@@ -52,7 +52,7 @@ constexpr net::NetworkTrafficAnnotationTag kTraffic =
       }
       policy {
         cookies_allowed: NO
-        setting: "Off unless --enable-features=AraratProtectedMedia is given."
+        setting: "Play Spotify with the macOS player in Settings > Websites."
         policy_exception_justification: "Off by default."
       })");
 

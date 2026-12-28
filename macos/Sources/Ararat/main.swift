@@ -12188,6 +12188,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
 }
 
 var callbacks = AraratCallbacks(
+  spotify_playback: EngineSiteSettingsHost.shared.spotifyPlayback,
   prepare_profiles: { _, raw, directory in
     launchTrace?.mark("prepare-profiles")
     MainActor.assumeIsolated {

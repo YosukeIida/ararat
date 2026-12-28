@@ -93,6 +93,7 @@ public final class SettingsModel: ObservableObject {
     /// row names its profile only when there is more than one (W2).
     @Published private(set) var siteProfiles: [String] = []
     var siteHost: SiteSettingsHost?
+    @Published private(set) var spotifyPlayback = false
     var confirmSiteDataRemoval: ((String, @escaping () -> Void) -> Void)?
     var siteDefaultsApplied: (SiteDefaults) -> Void = { _ in }
     /// P5b: the General pane. The default-browser status is read through LaunchServices and
@@ -352,6 +353,9 @@ public final class SettingsModel: ObservableObject {
     /// site rows and the empty state, then the site page's permission rows and its two buttons.
     /// A search result and its row share the row id, as the other panes' do.
     public static let websitesDefaultsCardID = "website-defaults"
+    static let spotifyID = "website-spotify"
+    static let spotifyTitle = "Play Spotify with the macOS player"
+    static let spotifyDetail = "Spotify sees Ararat as Safari on open.spotify.com. Restart Ararat after changing this setting."
     public static let websitesSitesCardID = "website-sites"
     public static let websitesEmptyMarker = "website-sites-empty"
     public static let siteResetRowID = "site-reset"
@@ -850,12 +854,19 @@ public final class SettingsModel: ObservableObject {
     /// Reads the eight defaults from the core and the per-site exceptions from the engine. The
     /// window calls this on every open, so the pane never shows another session's values.
     func readWebsites() {
+        spotifyPlayback = siteHost?.spotifyPlayback ?? false
         let generation = contextGeneration
         adapter.siteDefaults { [weak self] result in
             guard let self, self.contextGeneration == generation, case .success(let defaults) = result else { return }
             self.siteDefaults = defaults
         }
         refreshSiteExceptions()
+    }
+
+    func setSpotifyPlayback(_ enabled: Bool) {
+        guard let siteHost else { return }
+        siteHost.spotifyPlayback = enabled
+        spotifyPlayback = siteHost.spotifyPlayback
     }
 
     /// The engine is the source of the rows: the list is read again after every write and after a

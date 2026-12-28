@@ -129,6 +129,7 @@ public struct SiteException: Equatable, Sendable {
 /// main-thread, like the rest of the host API.
 @MainActor
 public protocol SiteSettingsHost: AnyObject {
+    var spotifyPlayback: Bool { get set }
     func translationSiteRules() -> [TranslationSiteRule]
     /// Every stored user exception of the eight kinds, across regular profiles.
     func siteExceptions() -> [SiteException]

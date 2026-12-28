@@ -27,6 +27,7 @@ private final class FakeSiteSettingsHost: SiteSettingsHost {
     var clears: [(profile: String, origin: String)] = []
     var clearResult: UInt64 = 0
     var refuses = false
+    var spotifyPlayback = false
 
     init(exceptions: [SiteException] = []) { self.exceptions = exceptions }
 
@@ -70,6 +71,25 @@ private func websitesSnapshot() -> WorkspaceSnapshot {
 private func websitesModel(_ snapshot: WorkspaceSnapshot, _ adapter: WorkspaceAdapter) -> SettingsModel {
     SettingsModel(snapshot: snapshot, adapter: adapter, publish: { _ in }, resetWidth: {},
                   keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
+}
+
+@Test @MainActor
+func spotifyPlaybackIsOffUntilChosenAndCanBeTurnedOffAgain() {
+    let host = FakeSiteSettingsHost()
+    let model = websitesModel(websitesSnapshot(), WorkspaceAdapter(windowID: "spotify"))
+    model.siteHost = host
+    model.readWebsites()
+    #expect(!model.spotifyPlayback)
+    model.setSpotifyPlayback(true)
+    #expect(host.spotifyPlayback)
+    let reopened = websitesModel(websitesSnapshot(), WorkspaceAdapter(windowID: "reopen"))
+    reopened.siteHost = host
+    reopened.readWebsites()
+    #expect(reopened.spotifyPlayback)
+    #expect(SettingsRegistry.websitesRows(reopened).contains { $0.title == "Play Spotify with the macOS player" })
+    reopened.setSpotifyPlayback(false)
+    #expect(!host.spotifyPlayback)
+    #expect(host.writes.isEmpty)
 }
 
 // W2: the rows are the union of the engine's exceptions across regular profiles, one per site and

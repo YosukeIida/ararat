@@ -28,6 +28,18 @@ struct SettingsWebsitesSection: View {
 
     var body: some View {
         VStack(spacing: SettingsMetrics.cardGap) {
+            SettingsGroupCard(heading: "Spotify") {
+                SettingsCardRow(first: true, hit: model.highlighted == SettingsModel.spotifyID,
+                                marker: SettingsModel.rowMarker(SettingsModel.spotifyID)) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(SettingsModel.spotifyTitle)
+                        Text(SettingsModel.spotifyDetail).font(.caption).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    Toggle(SettingsModel.spotifyTitle, isOn: Binding(
+                        get: { model.spotifyPlayback }, set: model.setSpotifyPlayback
+                    )).labelsHidden().toggleStyle(.switch)
+                }.id(SettingsModel.spotifyID)
+            }
             SettingsGroupCard(heading: "For every site", marker: SettingsModel.rowMarker(SettingsModel.websitesDefaultsCardID)) {
                 ForEach(Array(SitePermissionKind.allCases.enumerated()), id: \.offset) { index, kind in
                     SettingsCardRow(first: index == 0,

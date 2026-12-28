@@ -6,13 +6,13 @@
 namespace ararat {
 namespace {
 
-TEST(EnabledFeaturesTest, WhatIsPassedAtLaunchJoinsWhatAraratNeeds) {
+TEST(EnabledFeaturesTest, TheOldSwitchCannotOptIntoSpotifyPlayback) {
   std::vector<const char*> arguments = {
       "Ararat",         "--enable-features=AraratProtectedMedia",
       "--user-data-dir=/somewhere", "--enable-features=One,Two",
       "https://a.example/", "--", "--enable-features=NotASwitch"};
   const std::string merged = MergeEnabledFeatures(
-      "UniversalOptOutSettings,GlobalPrivacyControlApi", arguments);
+      "UniversalOptOutSettings,GlobalPrivacyControlApi", arguments, false);
   arguments.insert(arguments.begin() + 1, merged.c_str());
   EXPECT_EQ(arguments.size(), 6u);
 
@@ -20,7 +20,7 @@ TEST(EnabledFeaturesTest, WhatIsPassedAtLaunchJoinsWhatAraratNeeds) {
                                        arguments.data());
   EXPECT_EQ(command_line.GetSwitchValueASCII("enable-features"),
             "UniversalOptOutSettings,GlobalPrivacyControlApi,"
-            "AraratProtectedMedia,One,Two");
+            "One,Two");
   EXPECT_EQ(command_line.GetSwitchValueASCII("user-data-dir"), "/somewhere");
   EXPECT_EQ(command_line.GetArgs(),
             (base::CommandLine::StringVector{"https://a.example/",
@@ -29,8 +29,17 @@ TEST(EnabledFeaturesTest, WhatIsPassedAtLaunchJoinsWhatAraratNeeds) {
 
 TEST(EnabledFeaturesTest, WithNothingPassedOnlyWhatAraratNeedsIsOn) {
   std::vector<const char*> arguments = {"Ararat", "--headless"};
-  EXPECT_EQ(MergeEnabledFeatures("One", arguments), "--enable-features=One");
+  EXPECT_EQ(MergeEnabledFeatures("One", arguments, false), "--enable-features=One");
   EXPECT_EQ(arguments.size(), 2u);
+}
+
+TEST(EnabledFeaturesTest, OnlyTheSettingTurnsOnSpotifyPlayback) {
+  std::vector<const char*> arguments = {
+      "Ararat", "--enable-features=AraratProtectedMedia<Trial,AraratProtectedMediaRecord"};
+  EXPECT_EQ(MergeEnabledFeatures("One", arguments, false),
+            "--enable-features=One,AraratProtectedMediaRecord");
+  EXPECT_EQ(MergeEnabledFeatures("One", arguments, true),
+            "--enable-features=One,AraratProtectedMedia");
 }
 
 }  // namespace
