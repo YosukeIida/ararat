@@ -18,6 +18,7 @@
 #include "ararat/core/public/AraratHostAPI.h"
 
 #include "ararat/core/ararat_site_state.h"
+#include "ararat/core/ararat_protected_media_store.h"
 #include "chrome/browser/translate/chrome_translate_client.h"
 #include "components/translate/core/browser/translate_prefs.h"
 #include "components/translate/core/browser/translate_pref_names.h"
@@ -334,12 +335,13 @@ void AraratClearSiteData(NSString* profile, NSString* origin, void (^completion)
   filter->AddRegisterableDomain(domain);
   auto weak = target->GetWeakPtr();
   auto* observer = new SiteDataClearObserver(remover, ^(uint64_t failed) {
-    if (report) report(weak && !weak->ShutdownStarted() && !g_browser_process->IsShuttingDown() ? failed : 0);
+    if (report) report(weak && !weak->ShutdownStarted() && g_browser_process && !g_browser_process->IsShuttingDown() ? failed : 0);
   });
   remover->RemoveWithFilterAndReply(
       base::Time(), base::Time::Max(),
       content::BrowsingDataRemover::DATA_TYPE_COOKIES |
           content::BrowsingDataRemover::DATA_TYPE_DOM_STORAGE |
+          (ararat::HasMediaStores() ? content::BrowsingDataRemover::DATA_TYPE_MEDIA_LICENSES : 0) |
           content::BrowsingDataRemover::DATA_TYPE_CACHE,
       content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB, std::move(filter), observer);
 }
