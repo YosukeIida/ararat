@@ -1,0 +1,24 @@
+---
+id: TASK-299
+title: ほかの Mac で消されたタブを，知らずに編集すると，通知なしで消える
+status: To Do
+assignee: []
+created_date: '2026-12-28T02:51:04Z'
+labels: []
+dependencies:
+  - TASK-287
+priority: medium
+ordinal: 305000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-287 の確認（reports/include-rebase-check-final.txt）で見つかった．前からある．(1) ほかの Mac が消したタブを，それを受け取る前に手元で編集すると，次の同期で手元からも消え，編集も失われ，知らせが出ない．(2) 共有に戻した Space が届く前に，ほかの Mac がそのプロファイルを消すと，Space は手元に残るが，中のタブは知らせなしで Archive に移る
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 1 で，編集した内容が知らせか Archive から取り戻せる，または知らせが出る
+- [ ] #2 2 で，タブがどこへ移ったかが分かる
+<!-- AC:END -->

@@ -4,7 +4,7 @@ title: この Mac だけに残る物が画面で分かり，共有に戻せる�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T14:30:38Z'
-updated_date: '2026-12-28T02:13:26Z'
+updated_date: '2026-12-28T02:51:05Z'
 labels: []
 dependencies:
   - TASK-289
@@ -48,4 +48,6 @@ TASK-048 のレビューで見つかった．この Mac だけのフォルダに
 2026-12-28: 確認で止める 1 件（送れない編集があると，組み直しで戻す操作が弱まり，タブが両方から消える．送信も 2 秒→122 秒に延びる）．include-rebase（Codex medium）が直している
 
 2026-12-28: 組み直しでも戻す操作を保つ直し（8d5a71d58．core 1,392，ffi 217 合格．40 件の送信は 2 秒に戻った）を 0.0.14 の束に合流．短い確認中（include-rebase-check，medium）
+
+2026-12-28: 最後の確認に合格（reports/include-rebase-check-final.txt．504 通りで，止まり，不一致，意図しない消失は 0）．残り: 0.0.14 の全 VM
 <!-- SECTION:NOTES:END -->

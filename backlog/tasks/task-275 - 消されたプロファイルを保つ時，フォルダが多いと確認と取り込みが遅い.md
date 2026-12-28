@@ -1,9 +1,10 @@
 ---
 id: TASK-275
 title: 消されたプロファイルを保つ時，フォルダが多いと確認と取り込みが遅い
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T06:35:56Z'
+updated_date: '2026-12-28T02:51:08Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,3 +21,9 @@ ordinal: 281000
 <!-- AC:BEGIN -->
 - [ ] #1 フォルダ 1,500 個で，確認が 3 秒以内
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-28: Codex（folder-size-scan，medium）に出した．0.0.15 向け
+<!-- SECTION:NOTES:END -->
