@@ -4,7 +4,7 @@ title: 復旧の途中で DB だけを古いバックアップに戻すと，グ
 status: In Progress
 assignee: []
 created_date: '2026-12-28T16:01:32Z'
-updated_date: '2026-12-28T16:46:48Z'
+updated_date: '2026-12-28T17:25:33Z'
 labels: []
 dependencies: []
 priority: low
@@ -30,4 +30,6 @@ TASK-306 のレビュー（reports/recovery-approval-review-final.txt）から�
 2026-12-29: 直しが届いた（recovery-last-exits，d19103a25．Rust 1,633 件合格．311 は試験で再現した）．レビュー中（recovery-last-review，Claude medium）
 
 2026-12-29: レビュー: 鍵とデータを失う道と，ほかの Mac を巻き戻す道は無し．抜けられない道が 1 つずつ残る（前からある）→ recovery-last-exits-2（Codex medium）．さらにまれな組み合わせは表に書いて区切る
+
+2026-12-29: レビューの 2 件の直しが届いた（recovery-last-exits-2，d51321c53．Rust 1,636 件合格）．直した差分の再レビュー中（recovery-last-review-2，Claude medium）
 <!-- SECTION:NOTES:END -->
