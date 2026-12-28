@@ -4,7 +4,7 @@ title: フレーズでの復旧の途中で前の鍵が戻ると，続けも取�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T13:06:29Z'
-updated_date: '2026-12-28T03:12:01Z'
+updated_date: '2026-12-28T03:19:39Z'
 labels: []
 dependencies: []
 priority: low
@@ -28,4 +28,6 @@ TASK-141 のレビューで見つかった．前からある．鍵と編集は�
 2026-12-28: owner が Low にも取り組む方針を示した．0.0.15 向けに Codex（recovery-pin-return，medium）に出した．鍵に触るのでレビューを通す
 
 2026-12-28: 直しが届いた（54cb2f853．core 1,393，ffi 217 合格）．Claude（recovery-pin-review，medium）がレビュー中．中継の試験と Swift は親が流す．0.0.15 向け
+
+2026-12-28: 中継を使う復旧の試験 292 件のうち 1 件が不合格（new_group_recovery_after_a_cancelled_rejoin_resumes_after_a_relaunch．取り消した参加の後の，新しいグループへの復旧で，前は断られていた続きが進むようになった）．期待が古いのか後退かを，レビューで見ている
 <!-- SECTION:NOTES:END -->
