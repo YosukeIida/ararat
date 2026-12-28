@@ -218,7 +218,7 @@ ProtectedMediaRecord::ProtectedMediaRecord(const base::FilePath& file)
 ProtectedMediaRecord::~ProtectedMediaRecord() = default;
 
 void ProtectedMediaRecord::Add(std::string_view event, Values values) {
-  if (lines_ == kMaxLines) {
+  if (lines_ + 1 == kMaxLines) {
     Fail("record-full");
     return;
   }

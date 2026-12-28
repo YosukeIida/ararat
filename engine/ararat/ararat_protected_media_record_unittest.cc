@@ -206,7 +206,7 @@ TEST_F(ProtectedMediaRecordFileTest, AddsOneLineForEachEvent) {
 TEST_F(ProtectedMediaRecordFileTest, AFullRecordIsAFailureItsLastLineNames) {
   const base::FilePath file = folder_.GetPath().Append("record.txt");
   ProtectedMediaRecord record(file);
-  for (int i = 0; i < 2000; ++i) {
+  for (int i = 0; i < 1999; ++i) {
     record.Add("x");
   }
   EXPECT_FALSE(record.failed());
@@ -214,7 +214,7 @@ TEST_F(ProtectedMediaRecordFileTest, AFullRecordIsAFailureItsLastLineNames) {
     record.Add("x");
   }
   EXPECT_TRUE(record.failed());
-  EXPECT_EQ(std::ranges::count(Read(file), '\n'), 2001);
+  EXPECT_EQ(std::ranges::count(Read(file), '\n'), 2000);
   EXPECT_TRUE(Read(file).ends_with("0 x\n0 stopped record-full\n"));
 }
 
