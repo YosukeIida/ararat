@@ -4,7 +4,7 @@ title: 復旧の承認待ちの間にグループが退役すると，続けも�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T15:11:25Z'
-updated_date: '2026-12-28T15:31:28Z'
+updated_date: '2026-12-28T15:56:06Z'
 labels: []
 dependencies:
   - TASK-301
@@ -31,4 +31,6 @@ TASK-301 の確認（reports/recovery-exit-check-final.txt）から．前から�
 2026-12-29 保留: TASK-301 の仕上げ（recovery-exit-finish）と同じ recovery_commit.rs と SyncDeviceReview.swift を触る．301 が束に入ったら出す
 
 2026-12-29: 301 が束に入ったので，Codex（recovery-approval-retired，medium）に出した．統合の前にレビューを付ける
+
+2026-12-29: 直しが届いた（recovery-approval-retired，a5c680f91．Rust 1,625 件合格）．退役を確かめ，資格情報が候補と一致した時だけ，記録 → 資格情報 → 計画と鍵の順に片付ける．一致しない記録は残して案内する．レビュー中（recovery-approval-review，Claude medium）
 <!-- SECTION:NOTES:END -->
