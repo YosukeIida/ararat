@@ -132,7 +132,7 @@ constexpr char kFingerprint[] = R"JS((async () => {
   };
   for (const system of ['com.widevine.alpha', 'org.w3.clearkey',
                         'com.apple.fps', 'com.apple.fps.1_0']) {
-    for (const type of ['cenc', 'keyids', 'webm', 'skd']) {
+    for (const type of ['cenc', 'keyids', 'webm', 'sinf', 'skd']) {
       out[system + ' ' + type] = await navigator
           .requestMediaKeySystemAccess(system, [{
             initDataTypes: [type],
@@ -418,6 +418,29 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaPlaybackTest, SaysSafariAndMakesACdm) {
 
   pages_.Uninstall();
   EXPECT_NE(Run(kMakeKeys), "MediaKeys");
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaPlaybackTest, OffersFairPlayAsSafariDoes) {
+  Open(kPlayer);
+  EXPECT_EQ(Run(R"(
+    const audio = [{contentType: 'audio/mp4; codecs="mp4a.40.2"'}];
+    const video = [{contentType: 'video/mp4; codecs="avc1.4d401f"'}];
+    const seen = [];
+    for (const config of [
+           {initDataTypes: ['skd'], audioCapabilities: audio},
+           {initDataTypes: ['sinf'], audioCapabilities: audio},
+           {initDataTypes: ['cenc'], audioCapabilities: audio},
+           {initDataTypes: ['cenc', 'sinf', 'skd'], audioCapabilities: audio},
+           {initDataTypes: ['cenc'], audioCapabilities: audio,
+            videoCapabilities: video},
+           {initDataTypes: ['keyids'], audioCapabilities: audio}]) {
+      seen.push(await navigator
+          .requestMediaKeySystemAccess('com.apple.fps', [config])
+          .then((access) => access.getConfiguration().initDataTypes.join('+'),
+                (error) => error.name));
+    }
+    return seen.join();
+  )"), "skd,sinf,cenc,cenc+sinf+skd,cenc,NotSupportedError");
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaPlaybackTest, KeyRequestsArriveOnce) {

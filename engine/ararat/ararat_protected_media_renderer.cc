@@ -173,7 +173,9 @@ class FairPlayInProtectedDocuments : public media::KeySystemInfo {
   }
   bool ShouldUseBaseKeySystemName() const override { return true; }
   bool IsSupportedInitDataType(media::EmeInitDataType type) const override {
-    return type == media::EmeInitDataType::SKD;
+    return type == media::EmeInitDataType::CENC ||
+           type == media::EmeInitDataType::SINF ||
+           type == media::EmeInitDataType::SKD;
   }
   media::EmeConfig::Rule GetEncryptionSchemeConfigRule(
       media::EncryptionScheme scheme) const override {
@@ -182,7 +184,8 @@ class FairPlayInProtectedDocuments : public media::KeySystemInfo {
                : media::EmeConfig::SupportedRule();
   }
   media::SupportedCodecs GetSupportedCodecs() const override {
-    return media::EME_CODEC_AAC;
+    return media::EME_CODEC_AVC1 | media::EME_CODEC_HEVC_PROFILE_MAIN |
+           media::EME_CODEC_HEVC_PROFILE_MAIN10 | media::EME_CODEC_AAC;
   }
   media::EmeConfig::Rule GetRobustnessConfigRule(
       const std::string& key_system,

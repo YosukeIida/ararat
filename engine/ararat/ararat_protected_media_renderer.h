@@ -2,7 +2,7 @@
 // Derived from Compass 647cb87e, media/webkit/renderer/webkit_renderer_hooks.{h,cc},
 // webkit_cdm_factory.{h,cc}, fairplay_key_system_info.{h,cc} and safari_page.{h,cc}.
 // Changes: the browser decides per document, not the user agent; the key systems ask
-// again at each use, so a reused frame gets its own back; only "skd" and AAC.
+// again at each use, so a reused frame gets its own back.
 
 #ifndef ARARAT_ARARAT_PROTECTED_MEDIA_RENDERER_H_
 #define ARARAT_ARARAT_PROTECTED_MEDIA_RENDERER_H_
