@@ -4,10 +4,10 @@ title: タブが多いときの最初の同期を速くする
 status: To Do
 assignee: []
 created_date: '2026-12-17T12:24:53Z'
-updated_date: '2026-12-27T12:15:53Z'
+updated_date: '2026-12-28T10:55:26Z'
 labels: []
 dependencies: []
-priority: low
+priority: medium
 ordinal: 82000
 ---
 

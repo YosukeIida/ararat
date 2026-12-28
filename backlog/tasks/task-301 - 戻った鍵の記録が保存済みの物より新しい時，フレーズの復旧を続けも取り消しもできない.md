@@ -4,11 +4,11 @@ title: 戻った鍵の記録が保存済みの物より新しい時，フレー�
 status: To Do
 assignee: []
 created_date: '2026-12-28T03:24:58Z'
-updated_date: '2026-12-28T04:08:29Z'
+updated_date: '2026-12-28T10:55:26Z'
 labels: []
 dependencies:
   - TASK-284
-priority: low
+priority: medium
 ordinal: 307000
 ---
 

@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-26T21:05:21Z'
+updated_date: '2026-12-28T10:55:26Z'
 labels:
   - unit:old-log-4-5
 dependencies:
@@ -12,7 +12,7 @@ dependencies:
 references:
   - >-
     /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/old-sync-removal.md
-priority: low
+priority: medium
 ordinal: 220000
 ---
 
