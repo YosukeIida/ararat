@@ -139,23 +139,12 @@ fn rejects_noncanonical_and_oversized_encodings_before_allocating() {
     deep.push(0xf6);
     assert!(decode(&deep, 4096).is_err());
     assert!(decode(&[0x80], 0).is_err());
-    assert!(
-        Log::parse(&array([
-            bytes([0; 32]),
-            array([]),
-            Clock::default().value(),
-            array(vec![
-                Operation {
-                    key: Key::v1("settings", "workspace"),
-                    verb: Verb::Delete,
-                    body: None
-                }
-                .value();
-                2
-            ])
-        ]))
-        .is_err()
-    );
+    let device = [1; 32];
+    let op = Operation { key: Key::v1("settings", "workspace"), verb: Verb::Delete, body: None };
+    assert!(ararat_core::sync::merge::State::default().merge_verified(
+        ararat_core::sync::merge::Dot { epoch: 1, device, incarnation: [1; 16], seq: 1 },
+        &[], Clock { millis: 1, counter: 0, device }, vec![op; 2],
+    ).is_err());
 }
 
 #[test]
@@ -415,17 +404,19 @@ fn golden_nested_archive_and_restore_carry_the_root_and_one_root_stamp() {
     ] {
         let fixture = &data[case];
         let bytes = unhex_vec(fixture["hex"].as_str().unwrap());
-        let log = Log::parse(&decode(&bytes, LOG_LIMIT).unwrap()).unwrap();
-        assert_eq!(encode(&log.value()), bytes);
-        assert_eq!(log.operations.len(), if archived { 1 } else { 2 });
-        let root = &log.operations[0];
+        let value = decode(&bytes, LOG_LIMIT).unwrap();
+        let rows = value.as_array().unwrap()[3].as_array().unwrap();
+        let ops: Vec<_> = rows.iter().map(|row| Operation::parse(row).unwrap()).collect();
+        assert_eq!(array(ops.iter().map(Operation::value)), array(rows.clone()));
+        assert_eq!(ops.len(), if archived { 1 } else { 2 });
+        let root = &ops[0];
         assert_eq!(root.key, Key::v1("item_place", "outer"));
         assert_eq!(root.verb, Verb::Put);
         let place: Json = serde_json::from_slice(root.body.as_deref().unwrap()).unwrap();
         assert_eq!(place["state"] == "archived", archived);
         assert!(place.get("kind").is_none() && place.get("title").is_none());
         if !archived {
-            assert_eq!(log.operations[1].key, Key::v1("last_selected", "outer"));
+            assert_eq!(ops[1].key, Key::v1("last_selected", "outer"));
         }
     }
 }

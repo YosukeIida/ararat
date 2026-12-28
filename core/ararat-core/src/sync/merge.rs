@@ -8,16 +8,8 @@ use super::{
     Result,
     invalid,
     records::{self, Body, ItemBodyKind, ItemState, Target, fields},
-    wire::{
-        self, Clock, Device, Digest, Group, Head, Key, Log, Operation, Value, Verb,
-    },
+    wire::{self, Clock, Device, Group, Key, Operation, Value, Verb},
 };
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Batch {
-    pub head: Head,
-    pub log: Log,
-}
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
@@ -29,6 +21,7 @@ pub struct Dot {
     pub seq: u64,
 }
 
+#[cfg(test)]
 impl From<wire::Dot> for Dot {
     fn from(dot: wire::Dot) -> Self {
         Self {
@@ -39,7 +32,6 @@ impl From<wire::Dot> for Dot {
         }
     }
 }
-
 
 type Dependencies = BTreeMap<(Device, Group), u64>;
 type Frontiers = BTreeMap<Key, Vec<Entry>>;
@@ -500,86 +492,6 @@ pub(super) fn dependent_owner(key: &Key) -> Option<&str> {
     } else {
         fields::owner(&key.kind).filter(|kind| *kind != key.kind && *kind != "settings")
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Proof {
-    head: Head,
-    base: Digest,
-    clock: Clock,
-    dependencies: Vec<Head>,
-    order: Vec<Key>,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct LogState {
-    state: State,
-    proofs: BTreeMap<wire::Dot, Proof>,
-    validation_versions: Frontiers,
-    heads: BTreeMap<Device, Head>,
-    pub(super) checkpoint: Option<Digest>,
-    checkpoint_clock: Clock,
-    pub(super) checkpoint_heads: Vec<Head>,
-}
-
-impl std::ops::Deref for LogState {
-    type Target = State;
-    fn deref(&self) -> &State {
-        &self.state
-    }
-}
-
-impl LogState {
-    pub fn head(&self, device: &Device) -> Option<Head> {
-        self.heads.get(device).copied()
-    }
-    pub fn heads(&self) -> Vec<Head> {
-        self.heads.values().copied().collect()
-    }
-
-    fn stage(&mut self, head: Head, log: Log) -> Result<()> {
-        let order = log.operations.iter().map(|op| op.key.clone()).collect();
-        self.state.insert(
-            head.dot.into(),
-            log.dependencies.iter().map(|h| h.dot.into()),
-            log.clock,
-            log.operations,
-        )?;
-        self.proofs.insert(
-            head.dot,
-            Proof {
-                head,
-                base: log.base,
-                clock: log.clock,
-                dependencies: log.dependencies,
-                order,
-            },
-        );
-        Ok(())
-    }
-
-    pub(super) fn load_batch(&mut self, batch: Batch) -> BTreeSet<Key> {
-        let mut changed = BTreeSet::new();
-        let head = batch.head;
-        self.state.epoch = head.dot.epoch;
-        self.state.high_water = self.high_water().max(batch.log.clock);
-        self.heads.insert(head.dot.device, head);
-        self.stage(head, batch.log).expect("fresh verified log");
-        self.state.compact(|entry| {
-            let key = &entry.operation.key;
-            changed.insert(key.clone());
-            if key.schema == 1 && (key.kind == "profile_name" || fields::owner(&key.kind).is_some())
-            {
-                self.validation_versions
-                    .entry(key.clone())
-                    .or_default()
-                    .push(entry);
-            }
-        });
-        changed.extend(self.proofs[&head.dot].order.iter().cloned());
-        changed
-    }
-
 }
 
 fn max_activity(entries: &[Entry]) -> Option<&Entry> {

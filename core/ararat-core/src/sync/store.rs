@@ -509,11 +509,8 @@ pub(super) fn cleanup_removed_items(
 }
 
 #[cfg(test)]
-use super::merge::LogState;
-
-#[cfg(test)]
 mod purge_tests {
-    use crate::sync::{merge::Batch, wire::{Clock, Dot, Head, Log}};
+    use crate::sync::{merge::{Dot, State}, wire::Clock};
     use super::*;
 
     #[test]
@@ -531,37 +528,23 @@ mod purge_tests {
         let after = before.clone();
         before.create_tab("w", "https://history.test").unwrap();
         let id = before.selected("w").unwrap();
-        let mut state = LogState::default();
+        let mut state = State::default();
         let device = [1; 32];
         for schema in [1, 2] {
             let seq = schema as u64;
-            state.load_batch(Batch {
-                head: Head {
-                    dot: Dot {
-                        epoch: 1,
-                        device,
-                        seq,
+            state.merge_verified(
+                Dot { epoch: 1, device, incarnation: [1; 16], seq },
+                &[],
+                Clock { millis: seq, counter: 0, device },
+                vec![wire::Operation {
+                    key: Key {
+                        schema,
+                        ..Key::v1("item", id)
                     },
-                    digest: [schema as u8; 32],
-                },
-                log: Log {
-                    base: [0; 32],
-                    dependencies: state.heads(),
-                    clock: Clock {
-                        millis: seq,
-                        counter: 0,
-                        device,
-                    },
-                    operations: vec![wire::Operation {
-                        key: Key {
-                            schema,
-                            ..Key::v1("item", id)
-                        },
-                        verb: Verb::Delete,
-                        body: None,
-                    }],
-                },
-            });
+                    verb: Verb::Delete,
+                    body: None,
+                }],
+            ).unwrap();
             if schema == 1 {
                 assert!(deleted_items(&state).contains(id));
                 tx.execute(

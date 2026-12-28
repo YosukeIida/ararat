@@ -1,5 +1,3 @@
-#[cfg(test)]
-use super::merge::LogState;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -15,7 +13,7 @@ use super::{
     invalid,
     merge::State,
     records::{self, Body, ItemBody, ItemBodyKind, Projection, Target},
-    wire::{self, Clock, Digest, Dot, Head, Key, LOG_LIMIT, Log, MAX_MEMBERS, Operation, Verb},
+    wire::{self, Clock, Digest, Dot, Head, Key, LOG_LIMIT, MAX_MEMBERS, Operation, Verb},
 };
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -695,7 +693,7 @@ fn preview_state(
     dependents(&source, &local_items, &mut original_exclusions, Some(&saved_local))?;
     let mut sendable = source.clone();
     sendable.retain(|key, _| !original_exclusions.contains(key) || !saved_local.contains(key));
-    let implicit = preflight_batches(&sendable)?.1;
+    let implicit = oversized_groups(&sendable)?;
     for (id, item) in &local.items {
         if !matches!(item.kind, ItemKind::Container) && !source.contains_key(&Key::v1("item", id)) {
             original_exclusions.insert(Key::v1("item", id));
@@ -2036,10 +2034,6 @@ fn adjust_archive(
     Ok(())
 }
 
-fn preflight_batches(records: &Projection) -> Result<(Vec<Vec<Operation>>, BTreeSet<Key>)> {
-    prepare_batches(records, &Projection::new(), &BTreeMap::new())
-}
-
 fn operation_groups(
     records: &Projection,
     previous: &Projection,
@@ -2202,35 +2196,16 @@ pub(super) fn replica_batches(
     Ok((batches, too_large))
 }
 
-fn prepare_batches(
-    records: &Projection,
-    previous: &Projection,
-    rebinds: &BTreeMap<Key, String>,
-) -> Result<(Vec<Vec<Operation>>, BTreeSet<Key>)> {
-    let overhead = wire::encode(
-        &Log {
-            base: [255; 32],
-            dependencies: (0..MAX_MEMBERS)
-                .map(|i| Head {
-                    dot: Dot {
-                        epoch: u64::MAX,
-                        device: [i as u8; 32],
-                        seq: u64::MAX,
-                    },
-                    digest: [255; 32],
-                })
-                .collect(),
-            clock: Clock {
-                millis: u64::MAX,
-                counter: u32::MAX,
-                device: [255; 32],
-            },
-            operations: Vec::new(),
-        }
-        .value(),
-    )
-    .len()
-        - 1;
+fn oversized_groups(records: &Projection) -> Result<BTreeSet<Key>> {
+    let previous = &Projection::new();
+    let largest_clock = Clock { millis: u64::MAX, counter: u32::MAX, device: [255; 32] };
+    let heads = (0..MAX_MEMBERS).map(|i| Head {
+        dot: Dot { epoch: u64::MAX, device: [i as u8; 32], seq: u64::MAX },
+        digest: [255; 32],
+    }.value());
+    let overhead = wire::encode(&wire::array([
+        wire::bytes([255; 32]), wire::array(heads), largest_clock.value(), wire::array([]),
+    ])).len() - 1;
     let padding_fits = |size: usize, count: usize| {
         let array_header = match count {
             0..24 => 1,
@@ -2240,51 +2215,26 @@ fn prepare_batches(
         };
         (overhead + array_header + size + 4).div_ceil(1024) * 1024 <= LOG_LIMIT
     };
-    let mut batches = Vec::new();
     let mut oversized = BTreeSet::new();
-    let mut batch: Vec<Operation> = Vec::new();
-    let mut batch_size = 0;
-    let mut count = 0;
-    let largest_clock = Clock {
-        millis: u64::MAX,
-        counter: u32::MAX,
-        device: [255; 32],
-    };
-    for (_, group) in operation_groups(records, previous, rebinds, None)? {
+    for (_, group) in operation_groups(records, previous, &BTreeMap::new(), None)? {
         let mut group_size = 0;
         let mut group_count = 0;
         for op in publication_operations(group.clone(), previous, largest_clock)? {
-            for field in records::expand(&op, previous.get(&op.key).map(Vec::as_slice))? {
+            for field in records::expand(&op, None)? {
                 group_size += wire::encode(&field.value()).len();
                 group_count += 1;
             }
         }
         if !padding_fits(group_size, group_count) {
-            if let Some(space) = group.iter().find_map(|op| rebinds.get(&op.key)) {
-                oversized.insert(Key::v1("space", space));
-                continue;
-            }
             oversized.extend(
                 group
                     .into_iter()
                     .filter(|op| op.key.kind != "last_selected")
                     .map(|op| op.key),
             );
-            continue;
         }
-        if !padding_fits(batch_size + group_size, count + group_count) {
-            batches.push(std::mem::take(&mut batch));
-            batch_size = 0;
-            count = 0;
-        }
-        count += group_count;
-        batch.extend(group);
-        batch_size += group_size;
     }
-    if !batch.is_empty() {
-        batches.push(batch);
-    }
-    Ok((batches, oversized))
+    Ok(oversized)
 }
 
 #[test]
@@ -2452,7 +2402,7 @@ fn second_approval_places_the_local_space_between_updated_neighbours() {
     }
     let mut shared = local.clone();
     shared.spaces.remove(1);
-    let mut state = LogState::default();
+    let mut state = State::default();
     for (seq, lo, hi) in [(1, "A", "B"), (2, "X", "Y")] {
         shared.spaces[0].order = lo.into();
         shared.spaces[1].order = hi.into();
@@ -2468,8 +2418,7 @@ fn second_approval_places_the_local_space_between_updated_neighbours() {
 }
 
 #[cfg(test)]
-fn publish_for_preview(state: &mut LogState, shared: &Workspace, seq: u64) {
-    use crate::sync::merge::Batch;
+fn publish_for_preview(state: &mut State, shared: &Workspace, seq: u64) {
     let device = [1; 32];
     let clock = Clock {
         millis: seq,
@@ -2487,22 +2436,15 @@ fn publish_for_preview(state: &mut LogState, shared: &Workspace, seq: u64) {
             body: Some(raw),
         })
         .collect();
-    state.load_batch(Batch {
-        head: Head {
-            dot: Dot { epoch: 1, device, seq },
-            digest: [seq as u8; 32],
-        },
-        log: Log {
-            base: [0; 32],
-            dependencies: state.heads(),
-            clock,
-            operations: publication_operations(ops, &current, clock)
-                .unwrap()
-                .iter()
-                .flat_map(|op| records::expand(op, current.get(&op.key).map(Vec::as_slice)).unwrap())
-                .collect(),
-        },
-    });
+    state.merge_verified(
+        super::merge::Dot { epoch: 1, device, incarnation: [0; 16], seq },
+        &[], clock,
+        publication_operations(ops, &current, clock)
+            .unwrap()
+            .iter()
+            .flat_map(|op| records::expand(op, current.get(&op.key).map(Vec::as_slice)).unwrap())
+            .collect(),
+    ).unwrap();
 }
 
 #[test]
@@ -2541,7 +2483,7 @@ fn joining_with_a_shared_rule_of_another_owner_profile_accepts_either_choice() {
         for choice in [Choice::Local, Choice::Remote] {
             let local = make([1; 16], [2; 16], Profile::Named("Profile 1".into()), destination.clone());
             let shared = make([3; 16], [4; 16], Profile::Default, destination.clone());
-            let mut state = LogState::default();
+            let mut state = State::default();
             publish_for_preview(&mut state, &shared, 1);
             let mut choices = Choices {
                 profiles: BTreeMap::from([
@@ -2627,7 +2569,7 @@ fn first_sync_keeps_the_chosen_position_after_moving_to_another_list() {
         } else if case != "folder" {
             shared.move_item(row, "home:today", 0, false).unwrap();
         }
-        let mut state = LogState::default();
+        let mut state = State::default();
         publish_for_preview(&mut state, &shared, 1);
         let question = replica_preview([1; 16], &local, &Choices::default(), &state, None).unwrap();
         assert!(question.conflicts.iter().any(|c| c.key.id == row && c.field == "membership"), "{case}: {:?}", question.conflicts);
@@ -2659,7 +2601,7 @@ fn first_sync_keeps_the_chosen_position_after_moving_to_another_list() {
 }
 
 #[cfg(test)]
-pub(super) fn retired_tab() -> (LogState, Workspace, String) {
+pub(super) fn retired_tab() -> (State, Workspace, String) {
     let profile = ProfileId([4; 16]);
     let mut shared = Workspace::default();
     shared.profile_bindings.insert("Default".into(), profile);
@@ -2667,7 +2609,7 @@ pub(super) fn retired_tab() -> (LogState, Workspace, String) {
     shared.create_tab("w", "https://example.test/").unwrap();
     let id = shared.selected("w").unwrap().to_owned();
     shared.retired_profiles.insert(profile);
-    let mut state = LogState::default();
+    let mut state = State::default();
     publish_for_preview(&mut state, &shared, 1);
     let local = state.workspace(&Workspace::default()).unwrap();
     assert!(local.is_archived(&id));
@@ -2737,7 +2679,7 @@ fn rejoining_a_retired_profile_honors_the_url_choice() {
 #[test]
 fn rejoining_respects_a_remote_deletion_unless_the_archived_tab_was_edited() {
     let (state, previous, id) = retired_tab();
-    let mut remote = (*state).clone();
+    let mut remote = state.clone();
     let key = Key::v1("item", &id);
     let delete = Operation { key: key.clone(), verb: Verb::Delete, body: None };
     let device = [2; 32];
@@ -2766,7 +2708,7 @@ fn rejoining_keeps_a_live_tab_of_another_profile_separate() {
     tab.profile_id = Some(ProfileId([5; 16]));
     tab.lifecycle = crate::model::Lifecycle::Open;
     tab.membership.parent = Some("new:today".into());
-    let mut remote = LogState::default();
+    let mut remote = State::default();
     publish_for_preview(&mut remote, &shared, 1);
     let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
     assert!(review.added.contains(&Key::v1("item", &review.mapping.id(&id))));
@@ -2776,7 +2718,7 @@ fn rejoining_keeps_a_live_tab_of_another_profile_separate() {
 #[test]
 fn rejoining_keeps_the_shared_placement_of_an_already_archived_tab() {
     let (previous, mut local, id) = retired_tab();
-    let mut remote = LogState::default();
+    let mut remote = State::default();
     publish_for_preview(&mut remote, &local, 1);
     local.items.get_mut(&id).unwrap().membership.previous_parent = Some("other:pinned".into());
     let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
@@ -2807,7 +2749,7 @@ fn rejoining_preserves_archived_folders_splits_and_their_ordered_tabs() {
         let order = children(&shared);
         assert_eq!(order.len(), 2);
         shared.retired_profiles.insert(profile);
-        let mut previous = LogState::default();
+        let mut previous = State::default();
         publish_for_preview(&mut previous, &shared, 1);
         let mut local = previous.workspace(&Workspace::default()).unwrap();
         for _ in 0..3 {
@@ -2821,7 +2763,7 @@ fn rejoining_preserves_archived_folders_splits_and_their_ordered_tabs() {
         }
         local.items.get_mut(&tabs[0]).unwrap().title = Some("Local".into());
         shared.items.get_mut(&tabs[1]).unwrap().title = Some("Shared".into());
-        let mut remote = LogState::default();
+        let mut remote = State::default();
         publish_for_preview(&mut remote, &shared, 1);
         let merged_items = |review: &Preview| {
             assert!(review.ready(), "{:?}", review.conflicts);
@@ -2888,7 +2830,7 @@ fn rejoining_keeps_only_an_edited_tab_that_inherits_archive_after_a_remote_delet
     shared.move_item(&tab, "extra:pinned", 0, false).unwrap();
     shared.create_folder("folder", "Folder", "extra:pinned", 0, &[tab.clone()]).unwrap();
     shared.retired_profiles.insert(profile);
-    let mut previous = LogState::default();
+    let mut previous = State::default();
     publish_for_preview(&mut previous, &shared, 1);
     let mut local = previous.workspace(&Workspace::default()).unwrap();
     let before = items(&records::project(&local).unwrap()).unwrap();
@@ -2915,7 +2857,7 @@ fn rejoining_keeps_only_edited_archived_folders_and_splits_after_a_remote_deleti
         } else {
             ItemKind::Folder
         };
-        let mut previous = LogState::default();
+        let mut previous = State::default();
         publish_for_preview(&mut previous, &local, 1);
         let key = Key::v1("item", &id);
         let remote = deleted_item_remote(&previous, &key);
@@ -2938,7 +2880,7 @@ fn rejoining_restores_the_split_and_both_panes_in_place() {
     let first = local.selected("w").unwrap().to_owned();
     let (_, split) = local.add_split_pane(&first, crate::model::SplitSide::Right).unwrap();
     local.archive_item(&split.split).unwrap();
-    let mut previous = LogState::default();
+    let mut previous = State::default();
     publish_for_preview(&mut previous, &local, 1);
     local.restore_item("w", &split.split).unwrap();
     let review = replica_preview([1; 16], &local, &Choices::default(), &previous, Some(&previous)).unwrap();
@@ -2954,7 +2896,7 @@ fn rejoining_does_not_match_an_archived_tab_from_a_previous_profile() {
     let new_profile = ProfileId([5; 16]);
     let mut previous_local = base_local.clone();
     previous_local.retired_profiles.insert(new_profile);
-    let mut previous = LogState::default();
+    let mut previous = State::default();
     publish_for_preview(&mut previous, &previous_local, 1);
     let mut local = base_local;
     local.retired_profiles.insert(new_profile);
@@ -2972,14 +2914,14 @@ fn rejoining_does_not_match_an_archived_tab_from_a_previous_record_of_another_ki
     let (_, local, id) = retired_tab();
     let mut previous_workspace = local.clone();
     previous_workspace.items.get_mut(&id).unwrap().kind = ItemKind::Folder;
-    let mut previous = LogState::default();
+    let mut previous = State::default();
     publish_for_preview(&mut previous, &previous_workspace, 1);
     let mut remote_workspace = local.clone();
     let tab = remote_workspace.items.get_mut(&id).unwrap();
     tab.lifecycle = crate::model::Lifecycle::Open;
     tab.archive = None;
     tab.membership.parent = Some("extra:today".into());
-    let mut remote = LogState::default();
+    let mut remote = State::default();
     publish_for_preview(&mut remote, &remote_workspace, 1);
     let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
     let mapped = review.mapping.id(&id);
@@ -2996,7 +2938,7 @@ fn rejoining_does_not_match_an_archived_tab_with_a_live_shared_record_of_another
     peer.lifecycle = crate::model::Lifecycle::Open;
     peer.archive = None;
     peer.membership.parent = Some("extra:today".into());
-    let mut remote = LogState::default();
+    let mut remote = State::default();
     publish_for_preview(&mut remote, &remote_workspace, 1);
     let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
     let mapped = review.mapping.id(&id);
@@ -3013,7 +2955,7 @@ fn rejoining_a_restored_tab_reviews_concurrent_edits_and_survives_permanent_dele
     let id = local.selected("w").unwrap().to_owned();
     local.rename_tab(&id, "One").unwrap();
     local.archive_item(&id).unwrap();
-    let mut previous = LogState::default();
+    let mut previous = State::default();
     publish_for_preview(&mut previous, &local, 1);
     let mut shared = local.clone();
     local.restore_item("w", &id).unwrap();
@@ -3021,7 +2963,7 @@ fn rejoining_a_restored_tab_reviews_concurrent_edits_and_survives_permanent_dele
     tab.title = Some("Two".into());
     tab.kind = ItemKind::Tab { url: "https://two.test/".into(), saved_title: None };
     tab.membership.parent = Some("extra:pinned".into());
-    let mut remote = LogState::default();
+    let mut remote = State::default();
     publish_for_preview(&mut remote, &shared, 1);
     let preview = |state: &State, prior| replica_preview([1; 16], &local, &Choices::default(), state, prior).unwrap();
     let review = preview(&remote, Some(&previous));
@@ -3030,7 +2972,7 @@ fn rejoining_a_restored_tab_reviews_concurrent_edits_and_survives_permanent_dele
         assert!(review.conflicts.iter().any(|c| c.field == field), "{:?}", review.conflicts);
     }
     assert_ne!(preview(&remote, None).mapping.id(&id), id);
-    let mut deleted = (*previous).clone();
+    let mut deleted = previous.clone();
     let key = Key::v1("item", &id);
     let op = Operation { key: key.clone(), verb: Verb::Delete, body: None };
     let device = [2; 32];
@@ -3074,7 +3016,7 @@ fn deleted_rule_summary() {
     for op in &ops {
         local.apply(op);
     }
-    let mut state = LogState::default();
+    let mut state = State::default();
     publish_for_preview(&mut state, &local, 1);
     let key = Key::v1("routing_rule", crate::storage::INITIAL_MEET_RULE_ID);
     let remote = deleted_item_remote(&state, &key);
@@ -3104,7 +3046,7 @@ fn saved_answers_follow_only_unchanged_questions() {
     if let ItemKind::Tab { url, .. } = &mut shared.items.get_mut(&tab).unwrap().kind {
         *url = "https://shared.test/".into();
     }
-    let mut state = LogState::default();
+    let mut state = State::default();
     publish_for_preview(&mut state, &shared, 1);
     let first = replica_preview([1; 16], &local, &Choices::default(), &state, None).unwrap();
     let fields: BTreeSet<_> = first.conflicts.iter().map(|c| c.field.clone()).collect();
@@ -3126,7 +3068,7 @@ fn saved_answers_follow_only_unchanged_questions() {
     let saved = accepted.choices.clone();
     let mut changed = shared.clone();
     changed.items.get_mut(&tab).unwrap().title = Some("Changed".into());
-    let mut state2 = LogState::default();
+    let mut state2 = State::default();
     publish_for_preview(&mut state2, &changed, 1);
     let review = replica_preview([1; 16], &local, &saved, &state2, None).unwrap();
     assert_eq!(review.conflicts.len(), 1);
@@ -3137,7 +3079,7 @@ fn saved_answers_follow_only_unchanged_questions() {
     if let ItemKind::Tab { url, .. } = &mut changed.items.get_mut(&tab).unwrap().kind {
         *url = "https://changed.test/".into();
     }
-    let mut state3 = LogState::default();
+    let mut state3 = State::default();
     publish_for_preview(&mut state3, &changed, 1);
     let review = replica_preview([1; 16], &local, &saved, &state3, None).unwrap();
     let fields: BTreeSet<_> = review.conflicts.iter().map(|c| c.field.clone()).collect();
@@ -3177,7 +3119,7 @@ fn oversized_profile_change_can_be_replaced_before_approval() {
     for op in &ops {
         remote.apply(op);
     }
-    let mut state = LogState::default();
+    let mut state = State::default();
     publish_for_preview(&mut state, &remote, 1);
     let remote_profile = wire::hex(&[1u8; 16]);
     let mut choices = Choices {
@@ -3259,7 +3201,7 @@ fn fresh_imports_review_archive_edits_after_deleting_work() {
     local.set_tab_url(&tab, "https://local.test/").unwrap();
     remote.delete_space("work").unwrap();
     local.delete_space("work").unwrap();
-    let mut state = LogState::default();
+    let mut state = State::default();
     publish_for_preview(&mut state, &remote, 1);
     let preview = replica_preview([1; 16], &local, &Choices::default(), &state, None).unwrap();
     assert_eq!(preview.conflicts.len(), 2, "{:?}", preview.conflicts);
@@ -3291,7 +3233,7 @@ fn archived_tab_in_an_existing_space_still_asks_about_a_move() {
         .unwrap();
     local.move_item(&tab, "pin-work", 0, false).unwrap();
     local.archive_item(&tab).unwrap();
-    let mut state = LogState::default();
+    let mut state = State::default();
     publish_for_preview(&mut state, &remote, 1);
     let preview = replica_preview([1; 16], &local, &Choices::default(), &state, None).unwrap();
     assert_eq!(preview.conflicts.len(), 1);
@@ -3332,7 +3274,7 @@ fn joining_windows_and_routes_follow_the_shared_space_on_three_macs() {
         .set_default_destination(Destination::Space(SpaceTarget::Space("third".into())))
         .unwrap();
     local.windows.get_mut("owner").unwrap().shown_space = Some("third".into());
-    let mut state = LogState::default();
+    let mut state = State::default();
     publish_for_preview(&mut state, &remote, 1);
     let choices = Choices {
         profiles: BTreeMap::from([(wire::hex(&[2u8; 16]), wire::hex(&[1u8; 16]))]),
@@ -3367,7 +3309,7 @@ fn initial_join_preserves_a_later_field() {
     local.create_space("w", "Home", "home").unwrap();
     local.create_tab("w", "https://later.test/").unwrap();
     let tab = local.selected("w").unwrap().to_owned();
-    let mut state = LogState::default();
+    let mut state = State::default();
     publish_for_preview(&mut state, &local, 1);
     let key = Key::v1("ext_item_note", &tab);
     let note = Operation {
@@ -3376,10 +3318,10 @@ fn initial_join_preserves_a_later_field() {
         body: Some(br#"{"note":"later"}"#.to_vec()),
     };
     let device = [1; 32];
-    let mut remote = (*state).clone();
+    let mut remote = state.clone();
     remote
         .merge_verified(
-            Dot { epoch: 1, device, seq: 1 }.into(),
+            Dot { epoch: 1, device, seq: 2 }.into(),
             &[],
             Clock { millis: 2, counter: 0, device },
             vec![note],
@@ -3402,9 +3344,9 @@ fn rejoining_drops_unchanged_records_before_and_after_collection() {
     local.profile_bindings.insert("Default".into(), ProfileId([4; 16]));
     local.create_space("w", "Extra", "extra").unwrap();
     local.create_tab("w", "https://extra.test/").unwrap();
-    let mut previous = LogState::default();
+    let mut previous = State::default();
     publish_for_preview(&mut previous, &local, 1);
-    let mut remote = (*previous).clone();
+    let mut remote = previous.clone();
     let device = [2; 32];
     let rows = remote_records(&previous);
     let deletes = rows.iter().filter(|(k, _)| matches!(k.kind.as_str(), "space" | "item"))
