@@ -12,6 +12,7 @@
 #include "ararat/core/ararat_protected_media_host.h"
 #include "ararat/core/ararat_protected_media_record.h"
 #include "ararat/core/ararat_protected_media_sites.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/numerics/safe_conversions.h"
 #include "content/public/browser/media_session.h"
@@ -23,6 +24,7 @@
 #include "net/http/http_response_headers.h"
 #include "net/http/http_status_code.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
+#include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/fetch_api.mojom.h"
@@ -56,9 +58,7 @@ constexpr net::NetworkTrafficAnnotationTag kTraffic =
 bool IsWhole(const ProtectedMediaSegment& segment,
              const network::mojom::URLResponseHead* head,
              size_t size) {
-  if (!head || !head->headers || size == 0 ||
-      (GetProtectedMediaSources().public_addresses_only &&
-       !head->proxy_chain.is_direct())) {
+  if (!head || !head->headers || size == 0) {
     return false;
   }
   if (!segment.range) {
@@ -130,7 +130,10 @@ void ProtectedMediaPlayer::LoadSegment(int task, size_t index) {
           ? segments_[index].range->last_byte_position() -
                 segments_[index].range->first_byte_position() + 1
           : kMaxProtectedMediaSegment;
-  if (!client_ || size == 0 || !document_->HasRoomFor(size)) {
+  const bool checked = !GetProtectedMediaSources().public_addresses_only ||
+                       base::FeatureList::IsEnabled(
+                           network::features::kLocalNetworkAccessChecks);
+  if (!client_ || size == 0 || !checked || !document_->HasRoomFor(size)) {
     document_->AnswerSegment(task, std::nullopt);
     End("segment");
     return;

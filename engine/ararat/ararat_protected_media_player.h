@@ -2,8 +2,9 @@
 // Derived from Compass 647cb87e, media/webkit/browser/webkit_player_impl.{h,cc}.
 // Changes: only URL players; the document sends, times out and generation-checks the
 // messages; an error is reported once, without the page's text; Chromium fetches the
-// media segments, and follows no redirect; a key request whose key does not become
-// usable in time is an error, each on its own clock.
+// media segments, follows no redirect, and asks for nothing while the check of the
+// address it connects to is off; a key request whose key does not become usable in time
+// is an error, each on its own clock.
 
 #ifndef ARARAT_ARARAT_PROTECTED_MEDIA_PLAYER_H_
 #define ARARAT_ARARAT_PROTECTED_MEDIA_PLAYER_H_

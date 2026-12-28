@@ -982,9 +982,9 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaLateProxyTest,
   ExpectNothingThroughTheProxy();
 }
 
-class ProtectedMediaProxiedAnswerTest : public ProtectedMediaProxyTest {
+class ProtectedMediaUncheckedAddressTest : public ProtectedMediaProxyTest {
  public:
-  ProtectedMediaProxiedAnswerTest() {
+  ProtectedMediaUncheckedAddressTest() {
     unchecked_.InitAndDisableFeature(
         network::features::kLocalNetworkAccessChecks);
   }
@@ -993,12 +993,17 @@ class ProtectedMediaProxiedAnswerTest : public ProtectedMediaProxyTest {
   base::test::ScopedFeatureList unchecked_;
 };
 
-IN_PROC_BROWSER_TEST_F(ProtectedMediaProxiedAnswerTest,
-                       DropsWhatCameThroughAProxy) {
+IN_PROC_BROWSER_TEST_F(ProtectedMediaUncheckedAddressTest, AsksNothingAtAll) {
+  Start(Playlist(2));
+  ASSERT_TRUE(WaitForTime(1));
+  const size_t before = AskedOutsideThePlayer();
+  const int connected = tunnel_->media();
+  ASSERT_GT(before, 0u);
   GetProtectedMediaSources().public_addresses_only = true;
   Start(Playlist(2));
   EXPECT_TRUE(WaitForError());
-  EXPECT_GT(AskedOutsideThePlayer(), 0u);
+  EXPECT_EQ(AskedOutsideThePlayer(), before);
+  EXPECT_EQ(tunnel_->media(), connected);
 }
 
 class ProtectedMediaExtensionTest : public ProtectedMediaWebKitTest {
