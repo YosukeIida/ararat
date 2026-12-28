@@ -4535,6 +4535,10 @@ fn movement_clock_needs_history_on_send_and_receive() -> Result<()> {
     let dot = Dot { epoch: 1, device, incarnation: [4; 16], seq: 1 };
     let clock = Clock { millis: 11, counter: 0, device };
     let prior = State::default();
+    let receive = |state: &State, clocks: &BTreeSet<Clock>| {
+        let changed = state.winning().keys().map(|key| key.id.clone()).collect();
+        state.check_received_changes(&prior, clocks, &changed, &mut None)
+    };
     for millis in [10, 11, 12] {
         let movement = Clock { millis, ..clock };
         ws.items.get_mut(&tab).unwrap().membership.hlc =
@@ -4549,7 +4553,7 @@ fn movement_clock_needs_history_on_send_and_receive() -> Result<()> {
             let mut orphan = State::default();
             let partial = ops.iter().filter(|op| !op.key.kind.starts_with("space")).cloned().collect();
             orphan.merge_verified(dot, &[], clock, partial)?;
-            assert_eq!(orphan.check_received(&prior, &clocks).unwrap_err().0, "Unverified item reference");
+            assert_eq!(receive(&orphan, &clocks).unwrap_err().0, "Unverified item reference");
             orphan.check_current(&prior, &clocks)?;
             assert!(orphan.check_sent(&prior, clock).is_err());
             let mut other = ws.clone();
@@ -4577,10 +4581,10 @@ fn movement_clock_needs_history_on_send_and_receive() -> Result<()> {
                 assert!(merged.check_changes(&prior, clock).is_err());
                 assert!(merged.check_sent(&prior, clock).is_err());
                 if target == leaf {
-                    assert!(merged.check_received(&prior, &clocks).is_err());
+                    assert!(receive(&merged, &clocks).is_err());
                     assert!(merged.check_current(&prior, &clocks).is_err());
                 } else {
-                    merged.check_received(&prior, &clocks)?;
+                    receive(&merged, &clocks)?;
                     merged.check_current(&prior, &clocks)?;
                     let view = merged.workspace(&other)?;
                     assert_eq!(view.space_of(&tab).unwrap().id, "other");
@@ -4609,7 +4613,7 @@ fn movement_clock_needs_history_on_send_and_receive() -> Result<()> {
                 assert!(invalid.check_changes(&prior, clock).is_err());
                 assert!(invalid.check_sent(&prior, clock).is_err());
                 if cycle {
-                    invalid.check_received(&prior, &clocks)?;
+                    receive(&invalid, &clocks)?;
                     invalid.check_current(&prior, &clocks)?;
                     let view = invalid.workspace(&ws)?;
                     view.check_tree().unwrap();
@@ -4617,19 +4621,19 @@ fn movement_clock_needs_history_on_send_and_receive() -> Result<()> {
                         assert_eq!(view.space_of(id).map(|s| s.id.as_str()), Some("home"), "{:?}", view.items.get(id));
                     }
                 } else {
-                    assert!(invalid.check_received(&prior, &clocks).is_err());
+                    assert!(receive(&invalid, &clocks).is_err());
                     assert!(invalid.check_current(&prior, &clocks).is_err());
                 }
             }
         }
         state.merge_verified(dot, &[], clock, ops)?;
-        let received = state.check_received(&prior, &clocks);
+        let received = receive(&state, &clocks);
         if millis == 11 {
             received?;
         } else {
             assert_eq!(received.unwrap_err().0, "Unverified membership clock");
         }
-        assert_eq!(state.check_received(&prior, &BTreeSet::from([clock, movement])).is_ok(), millis <= 11);
+        assert_eq!(receive(&state, &BTreeSet::from([clock, movement])).is_ok(), millis <= 11);
         assert_eq!(state.check_current(&prior, &clocks).is_ok(), millis <= 11);
     }
     Ok(())

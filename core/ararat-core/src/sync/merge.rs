@@ -1501,11 +1501,6 @@ impl State {
         self.check_rows(prior, &BTreeSet::from([clock]), ReferenceCheck::Author)
     }
 
-    #[cfg(test)]
-    pub(super) fn check_received(&self, prior: &State, clocks: &BTreeSet<Clock>) -> Result<()> {
-        self.check_rows(prior, clocks, ReferenceCheck::Received)
-    }
-
     pub(super) fn check_received_changes(
         &self, prior: &State, clocks: &BTreeSet<Clock>, changed: &BTreeSet<String>,
         cache: &mut super::replica::ReceivedReferences,
