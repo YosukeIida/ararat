@@ -1,10 +1,10 @@
 ---
 id: TASK-309
 title: 大きすぎる分割の一覧に，中のタブの活動時刻が「Workspace change」として余分に並ぶ
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-28T15:41:15Z'
-updated_date: '2026-12-28T16:03:04Z'
+updated_date: '2026-12-28T16:34:19Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,11 +19,13 @@ TASK-214 のレビュー（reports/old-log-final-review-final.txt）から．前
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 大きすぎる分割の一覧に，利用者が知っている物の名前だけが出る
+- [x] #1 大きすぎる分割の一覧に，利用者が知っている物の名前だけが出る
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-29: owner の「Low のものについても取り組み始めて良い」に基づき，Codex（oversized-names，medium）に出した．0.0.16 には入れない
+
+2026-12-29: 直しが届いた（2a2be748b）．大きすぎる分割は，分割とペインの 3 行だけを見せ，外す記録（5 件）は変えない．活動時刻だけが大きすぎる時は，属するタブの名前で出す．親が差分を読み，core 1,415 件が合格．0.0.17 の束（pstack/batch-017/work）に入れた．残り: Swift の画面の試験と全検査
 <!-- SECTION:NOTES:END -->
