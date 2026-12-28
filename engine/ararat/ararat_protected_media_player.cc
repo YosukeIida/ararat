@@ -92,26 +92,27 @@ ProtectedMediaPlayer::ProtectedMediaPlayer(
 ProtectedMediaPlayer::~ProtectedMediaPlayer() = default;
 
 void ProtectedMediaPlayer::Fail() {
-  if (client_) {
-    client_->OnError();
-    client_.reset();
+  if (!client_) {
+    return;
   }
-  key_timer_.Stop();
+  client_->OnError();
+  client_.reset();
+  key_timers_.clear();
   audible_.RunAndReset();
+  document_->Post(base::DictValue().Set("op", "stop"));
 }
 
-void ProtectedMediaPlayer::OnKeyRequest(const std::vector<uint8_t>& init_data) {
+void ProtectedMediaPlayer::OnKeyRequest(uint32_t number,
+                                        const std::vector<uint8_t>& init_data) {
   if (client_) {
     client_->OnKeyRequest(init_data);
-    if (!key_timer_.IsRunning()) {
-      key_timer_.Start(FROM_HERE, kKeyTimeout, this,
-                       &ProtectedMediaPlayer::Fail);
-    }
+    key_timers_[number].Start(FROM_HERE, kKeyTimeout,
+                              this, &ProtectedMediaPlayer::Fail);
   }
 }
 
-void ProtectedMediaPlayer::OnKeyUsable() {
-  key_timer_.Stop();
+void ProtectedMediaPlayer::OnKeyUsable(uint32_t number) {
+  key_timers_.erase(number);
 }
 
 void ProtectedMediaPlayer::LoadSegment(int task, size_t index) {
@@ -216,15 +217,20 @@ void ProtectedMediaPlayer::OnPageMessage(std::string_view op,
     return;
   }
   if (op == "state") {
-    page_rate_ = message.FindDouble("rate").value_or(0);
+    const std::optional<double> time = message.FindDouble("time");
+    const std::optional<double> rate = message.FindDouble("rate");
+    const std::optional<bool> enough = message.FindBool("enough");
+    if (!time || !rate || !enough) {
+      return;
+    }
+    page_rate_ = *rate;
     UpdateAudible();
     std::optional<base::TimeDelta> duration;
     if (std::optional<double> seconds = message.FindDouble("duration")) {
       duration = base::Seconds(*seconds);
     }
     client_->OnState(mojom::ProtectedMediaState::New(
-        base::Seconds(message.FindDouble("time").value_or(0)), page_rate_,
-        message.FindBool("enough").value_or(false), duration));
+        base::Seconds(*time), page_rate_, *enough, duration));
   } else if (op == "ended") {
     client_->OnEnded();
   } else if (op == "paused") {

@@ -2,10 +2,11 @@
 // Derived from Compass 647cb87e, media/webkit/browser/webkit_player.html.
 // Changes: only the legacy keys of an HLS URL; a video element and its keys for every
 // load, which the browser numbers along with the sessions; silence is a tiny volume,
-// because WebKit does not play a muted element in a page that is not shown; a call
-// from the browser ends when the element can play, because until then WebKit runs the
-// page at the priority of background work and gives up on a segment after 10 seconds;
-// the browser hears of a pause or a start that it did not ask for.
+// because WebKit does not play a muted element in a page that is not shown; one call
+// from the browser at a time lasts until the element can play or is unloaded, because
+// WebKit otherwise runs the page at the priority of background work and gives up on a
+// segment after 10 seconds; the browser hears of a pause or a start that it did not
+// ask for.
 R"HTML(<!doctype html>
 <meta charset="utf-8">
 <script>
@@ -29,6 +30,7 @@ let seeks = [];
 let wanted = false;
 let volume = 1;
 let muted = false;
+let endWait;
 const keysOfCdms = new Map();
 const sessions = new Map();
 
@@ -42,6 +44,36 @@ const close = (id) => {
   const known = sessions.get(id);
   sessions.delete(id);
   known?.session.close();
+};
+
+const waitUntilPlayable = () => {
+  if (endWait || !video || video.error ||
+      video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+    return undefined;
+  }
+  return new Promise((resolve) => {
+    const end = () => {
+      if (endWait === end) {
+        endWait = undefined;
+      }
+      resolve();
+    };
+    endWait = end;
+    for (const type of ['canplay', 'error', 'emptied']) {
+      video.addEventListener(type, end, {once: true});
+    }
+  });
+};
+
+const unload = () => {
+  endWait?.();
+  wanted = false;
+  if (video) {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    video = undefined;
+  }
 };
 
 const makeVideo = (generation) => {
@@ -95,21 +127,17 @@ const makeVideo = (generation) => {
 
 const operations = {
   load(message) {
-    if (video) {
-      [...sessions.keys()].forEach(close);
-      keysOfCdms.clear();
-      video.pause();
-      video.removeAttribute('src');
-      video.load();
-    }
+    [...sessions.keys()].forEach(close);
+    keysOfCdms.clear();
+    unload();
     video = makeVideo(message.generation);
-    wanted = false;
     muted = message.muted;
     volume = 1;
     applyVolume();
     video.preload = 'auto';
     video.src = message.url;
   },
+  stop: unload,
   rate({rate}) {
     wanted = rate !== 0;
     if (rate === 0) {
@@ -171,23 +199,12 @@ const operations = {
         close(id);
       }
     }
-    if (video.webkitKeys && video.webkitKeys === keysOfCdms.get(cdm)) {
+    if (video?.webkitKeys && video.webkitKeys === keysOfCdms.get(cdm)) {
       video.webkitSetMediaKeys(null);
     }
     keysOfCdms.delete(cdm);
   },
 };
-
-const playable = () => new Promise((resolve) => {
-  if (!video || video.error ||
-      video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
-    resolve();
-    return;
-  }
-  for (const type of ['canplay', 'error', 'emptied']) {
-    video.addEventListener(type, resolve, {once: true});
-  }
-});
 
 const receive = (json) => {
   const message = JSON.parse(json);
@@ -200,7 +217,7 @@ const receive = (json) => {
   if ('seq' in message && (message.op !== 'seek' || !ok)) {
     post({op: 'reply', generation: message.generation, seq: message.seq, ok});
   }
-  return playable();
+  return waitUntilPlayable();
 };
 </script>
 )HTML"

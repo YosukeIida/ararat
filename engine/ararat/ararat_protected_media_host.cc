@@ -183,9 +183,9 @@ void ProtectedMediaDocument::AnswerSegment(int task,
 }
 
 void ProtectedMediaDocument::PlayerGone(const base::UnguessableToken& id) {
+  player_->Fail();
   FailRequests(&id);
   player_.reset();
-  Post(base::DictValue().Set("op", "rate").Set("rate", 0.0));
 }
 
 void ProtectedMediaDocument::RemoveCdm(const base::UnguessableToken& id) {
@@ -274,10 +274,14 @@ bool ProtectedMediaDocument::EnsurePage() {
   page_started_ = true;
   DisableBackForwardCache();
   page_ = PageFactory().Run(web_contents()->GetBrowserContext(), this);
+  page_timer_.Start(FROM_HERE, kRequestTimeout,
+                    base::BindOnce(&ProtectedMediaDocument::DestroyPage,
+                                   base::Unretained(this)));
   return page_ != nullptr;
 }
 
 void ProtectedMediaDocument::DestroyPage() {
+  page_timer_.Stop();
   page_ready_ = false;
   page_.reset();
   EndGeneration();
@@ -299,6 +303,7 @@ void ProtectedMediaDocument::EndGeneration() {
 }
 
 void ProtectedMediaDocument::OnPageReady() {
+  page_timer_.Stop();
   page_ready_ = true;
   queue_payload_ = 0;
   for (const std::string& json : std::exchange(queue_, {})) {
@@ -318,8 +323,11 @@ void ProtectedMediaDocument::OnPageMessage(std::string_view json) {
     return;
   }
   if (*op == "reply") {
-    FinishRequest(message->FindInt("seq").value_or(0),
-                  message->FindBool("ok").value_or(false));
+    const std::optional<int> sequence = message->FindInt("seq");
+    const std::optional<bool> ok = message->FindBool("ok");
+    if (sequence && ok) {
+      FinishRequest(*sequence, *ok);
+    }
   } else if (*op == "needkey") {
     const std::string* data = message->FindString("data");
     std::optional<std::vector<uint8_t>> bytes =
@@ -332,13 +340,13 @@ void ProtectedMediaDocument::OnPageMessage(std::string_view json) {
           base::ToVector(base::U32ToBigEndian(number));
       base::Extend(numbered, *bytes);
       key_requests_.emplace(number, std::move(*bytes));
-      player_->OnKeyRequest(numbered);
+      player_->OnKeyRequest(number, numbered);
     }
   } else if (const std::string* session = message->FindString("session")) {
     for (auto& [id, cdm] : cdms_) {
       if (cdm->HasSession(*session)) {
         if (player_ && *op == "keys" && message->FindBool("usable") == true) {
-          player_->OnKeyUsable();
+          player_->OnKeyUsable(cdm->KeyRequestOf(*session));
         }
         cdm->OnPageMessage(*op, *session, *message);
         break;

@@ -2,7 +2,8 @@
 // Derived from Compass 647cb87e, media/webkit/browser/webkit_player_impl.{h,cc}.
 // Changes: only URL players; the document sends, times out and generation-checks the
 // messages; an error is reported once, without the page's text; Chromium fetches the
-// media segments; a key that does not become usable in time is an error.
+// media segments; a key request whose key does not become
+// usable in time is an error, each on its own clock.
 
 #ifndef ARARAT_ARARAT_PROTECTED_MEDIA_PLAYER_H_
 #define ARARAT_ARARAT_PROTECTED_MEDIA_PLAYER_H_
@@ -46,8 +47,8 @@ class ProtectedMediaPlayer : public mojom::ProtectedMediaPlayer {
   ~ProtectedMediaPlayer() override;
 
   void Fail();
-  void OnKeyRequest(const std::vector<uint8_t>& init_data);
-  void OnKeyUsable();
+  void OnKeyRequest(uint32_t number, const std::vector<uint8_t>& init_data);
+  void OnKeyUsable(uint32_t number);
   void LoadSegment(int task, size_t index);
   void CancelSegment(int task);
   void OnPageMessage(std::string_view op, const base::DictValue& message);
@@ -77,7 +78,7 @@ class ProtectedMediaPlayer : public mojom::ProtectedMediaPlayer {
   double page_rate_ = 0;
   double volume_ = 1;
   base::ScopedClosureRunner audible_;
-  base::OneShotTimer key_timer_;
+  std::map<uint32_t, base::OneShotTimer> key_timers_;
   const std::vector<ProtectedMediaSegment> segments_;
   mojo::Remote<network::mojom::URLLoaderFactory> network_;
   std::map<int, Fetch> fetches_;

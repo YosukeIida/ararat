@@ -33,6 +33,7 @@ class ProtectedMediaCdm : public media::mojom::ContentDecryptionModule {
   ~ProtectedMediaCdm() override;
 
   bool HasSession(const std::string& session) const;
+  uint32_t KeyRequestOf(const std::string& session) const;
   void CloseSessions();
   void OnPageMessage(std::string_view op,
                      const std::string& session,
@@ -62,7 +63,10 @@ class ProtectedMediaCdm : public media::mojom::ContentDecryptionModule {
                      RemoveSessionCallback callback) override;
 
  private:
-  enum class Session { kCreating, kUsable };
+  struct Session {
+    uint32_t key_request;
+    bool created = false;
+  };
 
   const raw_ref<ProtectedMediaDocument> document_;
   const base::UnguessableToken id_;

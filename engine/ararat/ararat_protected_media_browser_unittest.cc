@@ -246,9 +246,10 @@ TEST_F(ProtectedMediaBrowserTest, ANewLoadEndsThePreviousOnesSessions) {
   EXPECT_EQ(pages_.Count("update"), 0);
   EXPECT_EQ(pages_.Count("close"), 0);
 
+  const int stops = pages_.Count("stop");
   first.reset();
   Settle();
-  EXPECT_EQ(pages_.Count("rate"), 0);
+  EXPECT_EQ(pages_.Count("stop"), stops);
   EXPECT_TRUE(cdm->Create(SessionData("skd://key-2", 2)).first->success);
 }
 
@@ -573,7 +574,100 @@ TEST_F(ProtectedMediaBrowserTest, AClosedPlayerStopsTheSound) {
   EXPECT_TRUE(web_contents()->IsCurrentlyAudible());
   player.reset();
   Settle();
-  EXPECT_EQ(pages_.Last("rate").FindDouble("rate"), 0);
+  EXPECT_EQ(pages_.Count("stop"), 1);
+  EXPECT_FALSE(web_contents()->IsCurrentlyAudible());
+}
+
+TEST_F(ProtectedMediaBrowserTest, AFailedPlayerStopsTheSound) {
+  auto player = Load();
+  player->remote->SetRate(1);
+  Settle();
+  pages_.Send(base::DictValue().Set("op", "error"));
+  Settle();
+  EXPECT_EQ(player->errors, 1);
+  EXPECT_EQ(pages_.Count("stop"), 1);
+  EXPECT_FALSE(web_contents()->IsCurrentlyAudible());
+  player.reset();
+  Settle();
+  EXPECT_EQ(pages_.Count("stop"), 1);
+}
+
+TEST_F(ProtectedMediaBrowserTest, OneUsableKeyDoesNotAnswerForAnother) {
+  auto cdm = CreateCdm();
+  auto player = Load();
+  task_environment()->FastForwardBy(base::Seconds(5));
+  AskForKey("skd://second");
+  const std::string session =
+      cdm->Create(SessionData("skd://second", 2)).second;
+  EXPECT_TRUE(cdm->Update(session, Bytes("ckc"))->success);
+  Settle();
+  EXPECT_EQ(cdm->usable, 1);
+  task_environment()->FastForwardBy(base::Seconds(9));
+  EXPECT_EQ(player->errors, 0);
+  task_environment()->FastForwardBy(base::Seconds(2));
+  EXPECT_EQ(player->errors, 1);
+  EXPECT_EQ(pages_.Count("stop"), 1);
+}
+
+TEST_F(ProtectedMediaBrowserTest, KeysMayBecomeUsableInAnyOrder) {
+  pages_.silent = {"update"};
+  auto cdm = CreateCdm();
+  auto player = Load();
+  AskForKey("skd://second");
+  const std::string first = cdm->Create(SessionData("skd://key-1")).second;
+  const std::string second =
+      cdm->Create(SessionData("skd://second", 2)).second;
+  for (const std::string& session : {second, first}) {
+    task_environment()->FastForwardBy(base::Seconds(6));
+    pages_.Send(base::DictValue().Set("op", "keys").Set("session", session).Set(
+        "usable", true));
+    Settle();
+  }
+  task_environment()->FastForwardBy(base::Minutes(1));
+  EXPECT_EQ(cdm->usable, 2);
+  EXPECT_EQ(player->errors, 0);
+}
+
+TEST_F(ProtectedMediaBrowserTest, ASessionWithoutAKeyIsAnErrorEvenIfClosed) {
+  auto cdm = CreateCdm();
+  auto player = Load();
+  const std::string session = cdm->Create(SessionData("skd://key-1")).second;
+  pages_.Send(base::DictValue().Set("op", "keys").Set("session", session).Set(
+      "usable", false));
+  Settle();
+  EXPECT_TRUE(cdm->Close(session)->success);
+  task_environment()->FastForwardBy(base::Seconds(14));
+  EXPECT_EQ(player->errors, 0);
+  task_environment()->FastForwardBy(base::Seconds(2));
+  EXPECT_EQ(player->errors, 1);
+}
+
+TEST_F(ProtectedMediaBrowserTest, ANewLoadHasDeadlinesOfItsOwn) {
+  auto first = Load();
+  task_environment()->FastForwardBy(base::Seconds(10));
+  auto second = Load();
+  task_environment()->FastForwardBy(base::Seconds(10));
+  EXPECT_EQ(second->errors, 0);
+  task_environment()->FastForwardBy(base::Seconds(6));
+  EXPECT_EQ(second->errors, 1);
+  EXPECT_EQ(first->errors, 1);
+}
+
+TEST_F(ProtectedMediaBrowserTest, APageThatIsNeverReadyIsAnError) {
+  pages_.ready_at_once = false;
+  auto player = Load();
+  task_environment()->FastForwardBy(base::Seconds(14));
+  EXPECT_EQ(player->errors, 0);
+  EXPECT_TRUE(pages_.alive());
+  task_environment()->FastForwardBy(base::Seconds(2));
+  EXPECT_EQ(player->errors, 1);
+  EXPECT_FALSE(pages_.alive());
+
+  auto again = Load();
+  pages_.MakeReady();
+  Settle();
+  task_environment()->FastForwardBy(base::Minutes(1));
+  EXPECT_TRUE(pages_.alive());
 }
 
 TEST_F(ProtectedMediaBrowserTest, PlaylistsThatAreNotHlsDataOrTooLongAreRefused) {
@@ -869,10 +963,39 @@ TEST_F(ProtectedMediaBrowserTest, BrokenMessagesAreIgnored) {
                                                                       true));
   pages_.Send(base::DictValue().Set("op", "closed").Set("session", "unknown"));
   Settle();
+  const size_t states = player->states.size();
+  const auto state = base::DictValue().Set("op", "state").Set("time", 1.0).Set(
+      "rate", 1.0).Set("enough", true);
+  for (const char* required : {"time", "rate", "enough"}) {
+    base::DictValue without = state.Clone();
+    without.Remove(required);
+    pages_.Send(std::move(without));
+    pages_.Send(state.Clone().Set(required, "text"));
+  }
+  Settle();
+  EXPECT_EQ(player->states.size(), states);
   EXPECT_TRUE(pages_.alive());
   EXPECT_EQ(player->ended, 0);
   EXPECT_EQ(player->errors, 0);
   EXPECT_EQ(player->key_requests.size(), 1u);
+}
+
+TEST_F(ProtectedMediaBrowserTest, AnAnswerWithoutAResultIsIgnored) {
+  pages_.silent = {"seek"};
+  auto player = Load();
+  std::vector<bool> answers;
+  player->remote->Seek(base::Seconds(5),
+                       base::BindLambdaForTesting(
+                           [&](bool done) { answers.push_back(done); }));
+  Settle();
+  const int seq = pages_.Last("seek").FindInt("seq").value();
+  pages_.Send(base::DictValue().Set("op", "reply").Set("seq", seq));
+  Settle();
+  EXPECT_TRUE(answers.empty());
+  pages_.Send(
+      base::DictValue().Set("op", "reply").Set("seq", seq).Set("ok", true));
+  Settle();
+  EXPECT_EQ(answers, std::vector<bool>{true});
 }
 
 TEST_F(ProtectedMediaBrowserTest, APageComesBackThreeTimesAMinute) {

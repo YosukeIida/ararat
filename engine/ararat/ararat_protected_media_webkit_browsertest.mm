@@ -79,7 +79,11 @@ namespace {
 constexpr char kPlayer[] = "https://open.spotify.com/player";
 constexpr char kMedia[] = "https://media.example/media.mp4";
 constexpr char kMarker[] = "ARARAT-MARKER";
+constexpr char kKey[] =
+    "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://ararat-key\","
+    "KEYFORMAT=\"com.apple.streamingkeydelivery\",KEYFORMATVERSIONS=\"1\"\n";
 constexpr double kSegmentSeconds = 172 * 1024 / 44100.0;
+constexpr int kInUse = 31;
 
 constexpr char kInit[] =
     "AAAAHGZ0eXBpc281AAACAGlzbzVpc282bXA0MQAAAn9tb292AAAAbG12aGQAAAAAAAAAAA"
@@ -437,6 +441,14 @@ class ProtectedMediaWebKitTest : public InProcessBrowserTest {
   }
 
   static double PageTime() { return InPage("video.currentTime"); }
+
+  bool PageRests() {
+    return Wait(5, [] { return InPage("endWait || video ? 1 : 0") == 0; }) &&
+           Wait(30, [] {
+             const int priority = PagePriority();
+             return priority > 0 && priority < kInUse;
+           });
+  }
 
   double Difference() {
     const double before = PageTime();
@@ -900,7 +912,6 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, WaitsForSlowSegments) {
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest,
                        LoadsAtThePriorityOfAPageInUse) {
-  constexpr int kInUse = 31;
   Start(Playlist(2, "https://media.example/slow.mp4"), "{paused: true}");
   ASSERT_TRUE(Wait(10, [] { return View() && InPage("video ? 1 : 0") == 1; }));
   int lowest = kInUse;
@@ -1001,13 +1012,23 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest,
   Start(playlist);
   ASSERT_TRUE(WaitForTime(1));
   EXPECT_TRUE(WaitForError());
+  EXPECT_TRUE(PageRests());
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest,
+                       AnAbandonedTrackLeavesNothingWaiting) {
+  Start(Playlist(2, "https://media.example/never.mp4"), "{paused: true}");
+  ASSERT_TRUE(Wait(10, [] { return View() && InPage("video ? 1 : 0") == 1; }));
+  Pass(1);
+  EXPECT_EQ(InPage("endWait ? 1 : 0"), 1);
+  EXPECT_GE(PagePriority(), kInUse);
+  EXPECT_TRUE(content::ExecJs(
+      tab(), "element.removeAttribute('src'); element.load()"));
+  EXPECT_TRUE(PageRests());
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, AKeyThatNeverComesIsAnError) {
-  Start(Playlist(
-      3, kMedia,
-      "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://ararat-key\","
-      "KEYFORMAT=\"com.apple.streamingkeydelivery\",KEYFORMATVERSIONS=\"1\"\n"));
+  Start(Playlist(3, kMedia, kKey));
   ASSERT_TRUE(Wait(10, [&] { return Seen().contains("webkitneedkey"); }));
   const base::ElapsedTimer timer;
   EXPECT_EQ(Run(R"(
@@ -1045,6 +1066,7 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, AKeyThatNeverComesIsAnError) {
   EXPECT_EQ(Run("return element.outcome"), "NotSupportedError");
   EXPECT_EQ(Run("return element.play().then(() => 'played', (e) => e.name)"),
             "NotSupportedError");
+  EXPECT_TRUE(PageRests());
 }
 
 class ProtectedMediaCrashTest : public ProtectedMediaWebKitTest {

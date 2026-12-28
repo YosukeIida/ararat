@@ -93,7 +93,11 @@ ProtectedMediaCdm::~ProtectedMediaCdm() = default;
 
 bool ProtectedMediaCdm::HasSession(const std::string& session) const {
   auto it = sessions_.find(session);
-  return it != sessions_.end() && it->second == Session::kUsable;
+  return it != sessions_.end() && it->second.created;
+}
+
+uint32_t ProtectedMediaCdm::KeyRequestOf(const std::string& session) const {
+  return sessions_.at(session).key_request;
 }
 
 void ProtectedMediaCdm::CloseSessions() {
@@ -114,14 +118,17 @@ void ProtectedMediaCdm::OnPageMessage(std::string_view op,
           session, media::CdmMessageType::LICENSE_REQUEST, *bytes);
     }
   } else if (op == "keys") {
-    const bool usable = message.FindBool("usable").value_or(false);
+    const std::optional<bool> usable = message.FindBool("usable");
+    if (!usable) {
+      return;
+    }
     std::vector<std::unique_ptr<media::CdmKeyInformation>> keys;
     keys.push_back(std::make_unique<media::CdmKeyInformation>(
         base::ToVector(base::as_byte_span(session)),
-        usable ? media::CdmKeyInformation::USABLE
-               : media::CdmKeyInformation::INTERNAL_ERROR,
+        *usable ? media::CdmKeyInformation::USABLE
+                : media::CdmKeyInformation::INTERNAL_ERROR,
         0));
-    client_->OnSessionKeysChange(session, usable, std::move(keys));
+    client_->OnSessionKeysChange(session, *usable, std::move(keys));
   } else if (op == "closed") {
     sessions_.erase(session);
     client_->OnSessionClosed(session, media::CdmSessionClosedReason::kClose);
@@ -181,7 +188,7 @@ void ProtectedMediaCdm::CreateSessionAndGenerateRequest(
     return;
   }
   const std::string session = document_->NextSessionId();
-  sessions_.emplace(session, Session::kCreating);
+  sessions_.emplace(session, Session(request->key_request));
   document_->Request(
       base::DictValue()
           .Set("op", "create")
@@ -195,7 +202,7 @@ void ProtectedMediaCdm::CreateSessionAndGenerateRequest(
           [](ProtectedMediaCdm* cdm, std::string session,
              CreateSessionAndGenerateRequestCallback callback, bool done) {
             if (done) {
-              cdm->sessions_[session] = Session::kUsable;
+              cdm->sessions_.at(session).created = true;
               std::move(callback).Run(Success(), session);
               return;
             }

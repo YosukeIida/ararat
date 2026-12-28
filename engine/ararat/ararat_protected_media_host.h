@@ -104,6 +104,7 @@ class ProtectedMediaDocument
   bool page_ready_ = false;
   bool page_started_ = false;
   bool page_refused_ = false;
+  base::OneShotTimer page_timer_;
   base::circular_deque<base::TimeTicks> page_restarts_;
   std::vector<std::string> queue_;
   size_t queue_payload_ = 0;
