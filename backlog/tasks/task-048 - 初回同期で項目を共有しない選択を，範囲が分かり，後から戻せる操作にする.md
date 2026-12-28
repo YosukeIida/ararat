@@ -67,5 +67,5 @@ TASK-041 の報告（syncstall-3.md）では，この Mac だけの space で開
 
 ��Done にする前に，受け入れ条件ごとの証拠を確かめる
 
-2026-12-28: 0.0.14（7a9f4e628）で公開済み．条件ごとの証拠: #1 と #2 は最初の確認の画面（SyncReview.swift）で，この Mac だけに残る物が名前の一覧で出て，同期を始める前なら Include … Again で戻せる．始めた後は Settings > Sync の Only on This Mac から戻せる（TASK-287）．中に物が入る大きすぎる記録は外せない（TASK-045）ので，押した結果で隠れて外れる物は無い．#3 は，外す計算（initial.rs の dependents）を参加と送信の両方が使い，core の build に使われない code の警告が無い．#4〜#6 は keep_local_test.rs と sync_stall.rs の 6 件（898bb0c0c．直す前はどれも失敗）．限界: 実際の画面で，本番の中継を使った確認はしていない
+2026-12-28: 0.0.14（7a9f4e628）で公開済み．条件ごとの証拠: #1 と #2 は最初の確認の画面（SyncReview.swift）で，この Mac だけに残る物が名前の一覧で出て，同期を始める前なら Include … Again で戻せる．始めた後は Settings > Sync の Only on This Mac から戻せる（TASK-287）．中に物が入る大きすぎる記録は外せない（TASK-045）ので，押した結果で隠れて外れる物は無い．#3 は，外す計算（initial.rs の dependents）を参加と送信の両方が使い，使われない code の警告（全 24 件）のうち，この機能の code は 0 件（23 件は試験の sync_stall.rs，1 件は TASK-214 で消す merge.rs の advance_checkpoint）．#4〜#6 は keep_local_test.rs と sync_stall.rs の 6 件（898bb0c0c．直す前はどれも失敗）．限界: 実際の画面で，本番の中継を使った確認はしていない
 <!-- SECTION:NOTES:END -->
