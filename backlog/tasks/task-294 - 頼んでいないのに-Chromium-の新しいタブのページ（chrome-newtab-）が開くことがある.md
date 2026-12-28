@@ -4,7 +4,7 @@ title: 頼んでいないのに Chromium の新しいタブのページ（chrome
 status: In Progress
 assignee: []
 created_date: '2026-12-27T22:12:25Z'
-updated_date: '2026-12-27T23:42:58Z'
+updated_date: '2026-12-28T01:07:50Z'
 labels: []
 dependencies: []
 priority: medium
@@ -39,4 +39,6 @@ owner の報告（2026-12-28，画面の写しあり）: 新しいタブを開�
 2026-12-28: レビューで止める 1 件: 行の ID を受け取り損ねた普通のページが，空白のまま戻らない．ページを隠す変更をやめ，ID を渡し直す形と，新しいタブを置き換える拡張機能を通す形に直している（stray-newtab-2，Codex medium）
 
 2026-12-28: 作り直した直しが届いた（0f4eb1758）．ページを隠す変更はやめ，渡し損ねた行の ID を再送する．新しいタブを置き換える拡張機能と，明示した URL は今までどおり．0.0.14 の束（batch-014）に入れた．残り: Swift，エンジンの build，VM（ext-windows の prepare-hidden ほか）
+
+2026-12-28: VM 27 の対象の項目（gate054，37 件）に合格．残り: 0.0.14 の全検査（27，26.4）
 <!-- SECTION:NOTES:END -->

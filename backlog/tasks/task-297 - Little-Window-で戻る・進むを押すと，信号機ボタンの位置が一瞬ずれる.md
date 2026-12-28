@@ -4,7 +4,7 @@ title: Little Window で戻る・進むを押すと，信号機ボタンの位�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T23:02:31Z'
-updated_date: '2026-12-27T23:42:58Z'
+updated_date: '2026-12-28T01:07:50Z'
 labels: []
 dependencies: []
 priority: medium
@@ -35,4 +35,6 @@ owner の報告（2026-12-28，MacBook，0.0.12）: Little Window（x.com）の�
 2026-12-28: 直しが届いた（cf20dab5c）．題の設定の直後に AppKit がボタンを既定の位置へ戻すことを，窓を出さない試験で再現．ボタンの位置を制約で固定した．残り: Swift，VM（screen-window-drag+png，+c2，screen-little-window+png@windows）
 
 2026-12-28: 0.0.14 の束（batch-014）に入れた．Swift 1,665 件合格．残り: VM
+
+2026-12-28: VM 27（gate054）で，題の変更，戻る，進む，再読み込みの間は，描くたびの位置が動かないことを Little Window とプライベートのポップアップで確認．画像も正しい．残り: プライベートのポップアップを開いた直後の最初の記録だけ 11 ポイントずれた（0.138 秒後に 0）．描かれたかは未確認．lights-at-open（Codex medium）が調べている
 <!-- SECTION:NOTES:END -->

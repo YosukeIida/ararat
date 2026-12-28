@@ -4,7 +4,7 @@ title: 裏で音や通話が続いているタブを自動アーカイブしな�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T22:59:59Z'
-updated_date: '2026-12-27T23:45:49Z'
+updated_date: '2026-12-28T01:07:51Z'
 labels: []
 dependencies: []
 priority: medium
@@ -32,4 +32,6 @@ TASK-064 の決定の実装．使用中とみなすのは，音を再生して�
 2026-12-28: Codex（keep-playing-tabs，medium）に出した．0.0.14 向け
 
 2026-12-28: 直しが届いた（f2be15be7．core 1,365，ffi 217 合格）．親が差分を読んだ．同期の追加は，1 タブが 24 時間続いた時に 192 行（1 日の枠 50,000 行の 0.384%），止まった時に 8 行．残り: Swift，中継，エンジンの build，VM
+
+2026-12-28: VM 27 の対象の項目（gate054，37 件）に合格．残り: 0.0.14 の全検査（27，26.4）
 <!-- SECTION:NOTES:END -->
