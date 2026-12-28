@@ -4,7 +4,7 @@ title: 保護された音の再生が，長い時間と曲送りの繰り返し�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T19:52:16Z'
-updated_date: '2026-12-28T19:52:19Z'
+updated_date: '2026-12-28T20:51:13Z'
 labels: []
 dependencies: []
 priority: medium
@@ -29,4 +29,6 @@ owner の依頼（2026-12-29，t27t 経由）: Spotify が安定して再生で�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-29: 検査を protected-media-stability（Codex xhigh）に出した．流すのは，0.0.16 の全検査の後に親が行う
+
+2026-12-29: 検査 7 件が届いた（48f1835e9．まだ build も実行もしていない）．60 分の再生，曲送り 100 回，鍵の交替 100 回（偽の再生ページ），遅れ・503・切断・異常終了からの復帰．メモリの傾きの暫定の合格値は 0.5 MiB/分と 0.3 MiB/回．0.0.16 の全検査の後に chromium-build-drm で流す
 <!-- SECTION:NOTES:END -->
