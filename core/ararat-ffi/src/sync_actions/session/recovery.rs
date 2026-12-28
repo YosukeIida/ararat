@@ -333,9 +333,10 @@ impl WorkspaceStore {
         self.resume_recovery(None, None, true, false, None, platform)
     }
 
-    pub fn preview_recovered_merge(&self, backup: String, choices: String, platform: Arc<dyn SyncPlatform>) -> Result<SyncInitialPreview, CoreError> {
+    pub fn preview_recovered_merge(&self, backup: String, choices: String, platform: Arc<dyn SyncPlatform>) -> Result<Option<SyncInitialPreview>, CoreError> {
         match self.resume_recovery(None, Some((backup, choices)), false, false, None, platform)? {
-            SyncReplicaRecoveryStep::NeedsApproval { initial, .. } => Ok(initial),
+            SyncReplicaRecoveryStep::NeedsApproval { initial, .. } => Ok(Some(initial)),
+            SyncReplicaRecoveryStep::Retired => Ok(None),
             _ => Err(invalid("Recovery changed.")),
         }
     }
@@ -384,6 +385,12 @@ impl WorkspaceStore {
             return Err(invalid("Recovery changed."));
         }
         if !installed {
+            if let Some(saved) = &p.credentials {
+                c.check_group(&saved.origin, saved.generation, saved.operator, saved.group, saved.genesis)?;
+                if saved.signing != c.signing || saved.sealing != c.sealing {
+                    return Err(invalid("Recovery credentials changed."));
+                }
+            }
             let adapter = ReplicaTransport(Platform(platform.clone()));
             let client = Client::new(
                 &adapter,
@@ -436,7 +443,7 @@ impl WorkspaceStore {
                     Path::new(&p.backup),
                     discard,
                     previous.as_ref(),
-                    p.credentials.is_none().then_some(&mut retired),
+                    &mut retired,
                     |fingerprint| {
                         removed = Some(update(&bytes, platform.as_ref(), |saved| saved.removed = Some(fingerprint))?);
                         Ok(())
@@ -452,8 +459,13 @@ impl WorkspaceStore {
                         platform.recovery_clear(bytes.to_vec())?;
                         return Ok(SyncReplicaRecoveryStep::Cancelled);
                     } else if retired {
+                        if p.credentials.is_some() {
+                            update(&bytes, platform.as_ref(), |saved| saved.credentials = None)?;
+                        }
                         return Ok(SyncReplicaRecoveryStep::Retired);
-                    } else if p.credentials.is_none() && p.plan.can_cancel(&self.store, &keys) {
+                    } else if p.credentials.is_some() {
+                        return Err(invalid("Ararat can’t verify the old sync group. Your edits stay on this Mac. Resume recovery to check again."));
+                    } else if p.plan.can_cancel(&self.store, &keys) {
                         let result = p.plan.refresh(
                             &self.store, &client, &keys, &c.operator, Path::new(&p.backup),
                             &parse_json(&p.choices)?, |plan, approval| {

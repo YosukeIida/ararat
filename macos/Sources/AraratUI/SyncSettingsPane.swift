@@ -206,7 +206,7 @@ final class SyncSettingsModel: ObservableObject {
             guard let self else { return }
             switch event {
             case .status(let status):
-                if status.recoverySelection == nil && (self.status.recoverySelection != nil || status.canSetUp || status.recovery == .pending || status.error == WorkspaceSyncStatus.keysReturned) {
+                if status.recoverySelection == nil && (self.status.recoverySelection != nil || status.canSetUp || status.recovery == .pending || status.recovery == .retired || status.error == WorkspaceSyncStatus.keysReturned) {
                     self.preview = nil
                 }
                 if let message = status.operationMessage, message != self.status.operationMessage {
