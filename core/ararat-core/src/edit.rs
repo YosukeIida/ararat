@@ -2061,8 +2061,12 @@ impl Workspace {
     }
 
     pub(crate) fn archive_selection_protection(&self) -> HashSet<Id> {
+        self.archive_protection(self.windows.values().filter_map(|w| w.selected.as_ref()))
+    }
+
+    pub(crate) fn archive_protection<'a>(&self, items: impl Iterator<Item = &'a Id>) -> HashSet<Id> {
         let mut protected = HashSet::new();
-        for id in self.windows.values().filter_map(|w| w.selected.as_ref()) {
+        for id in items {
             protected.insert(id.clone());
             if let Some(split) = self.outermost_split(id) {
                 protected.extend(self.outline_entries(&split).into_iter().map(|(_, i, _)| i.id.clone()));
@@ -2105,22 +2109,30 @@ impl Workspace {
     }
 
     pub fn refresh_selected_today(&mut self, now: u64) -> Vec<Op> {
+        self.refresh_today(now, &self.archive_selection_protection(), &HashSet::new())
+    }
+
+    pub(crate) fn refresh_today(&mut self, now: u64, active: &HashSet<Id>, previous: &HashSet<Id>) -> Vec<Op> {
         if self.is_private() { return Vec::new(); }
         let mut ops = Vec::new();
-        for id in self.archive_selection_protection() {
-            if self.items.get(&id).is_some_and(|i| matches!(i.kind, ItemKind::Tab { .. }))
-                && self.list_for(&id).is_some_and(|(_, today)| today)
-                && self.last_selected.get(&id).is_none_or(|at| now.saturating_sub(*at) >= 3_600_000)
+        for id in active.union(previous) {
+            if self.items.get(id).is_some_and(|i| matches!(i.kind, ItemKind::Tab { .. }))
+                && self.list_for(id).is_some_and(|(_, today)| today)
+                && (!active.contains(id) || self.last_selected.get(id).is_none_or(|at| now.saturating_sub(*at) >= 3_600_000))
             {
-                ops.extend(self.stamp_selection(&id, now));
+                ops.extend(self.stamp_selection(id, now));
             }
         }
         ops
     }
 
     pub fn auto_archive(&mut self, now: u64) -> Result<Vec<Op>, EditError> {
+        self.auto_archive_except(now, HashSet::new())
+    }
+
+    pub(crate) fn auto_archive_except(&mut self, now: u64, mut protected: HashSet<Id>) -> Result<Vec<Op>, EditError> {
         self.check_tree().map_err(EditError)?;
-        let protected = self.archive_selection_protection();
+        protected.extend(self.archive_selection_protection());
         let mut expired = std::collections::HashMap::new();
         let mut stamp = None;
         let mut outlines = Vec::new();

@@ -84,6 +84,18 @@ We did not measure those paths directly or repeat this comparison on hardware, o
 or with Developer ID-signed Ararat. Earlier 26.4 checks reported no prompt in six preview.8
 launches (`1063a8a9`) or on the first launch of Chrome stable or Arc. Those runs lack comparable traces.
 
+On macOS 27.2.1 the prompt also came back after it had been answered (TASK-293), on both 158
+and 159. macOS starts blocking Ararat's DNS queries to the LAN once LaunchServices knows the
+network helper, and then looks up the running app's path. Chromium hard-linked the main
+executable into a new `code_sign_clone` directory on each launch. macOS can return that link,
+find no decision for its path and ask again (`Found new path … allowing a new prompt` in
+`nehelper`). The full suite hit this twice on 159 at `screen-commandbar`. Those runs have no
+system log, so we infer the same cause. Later runs of the same list did not prompt.
+`disable-code-sign-clone.patch` turns the link off, and `vm-local-network-prompt.sh`
+([VM checks](vm-checks.md#local-network-permission-after-it-is-answered)) covers it. An ad hoc
+copy with new bundle IDs and no saved decision, opened with `open -n`, was neither blocked nor
+asked in 27 launches.
+
 See `~/.config/herdr-agent-team/ararat/reports/` for `localnetwork-builds.md`, `localnetwork-chrome.md`,
 `localnetwork-variants.md`, `localnetwork-responsibility.md`, `localnetwork-13.md`, `localnetwork-14.md`,
 `localnetwork-15.md` and `normalpreview-11.md`.

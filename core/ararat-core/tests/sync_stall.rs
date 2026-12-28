@@ -25,6 +25,318 @@ use ararat_core::{
 use sync_world::*;
 
 #[test]
+fn private_tabs_survive_a_restart_and_shared_edits_still_arrive_on_both_macs() {
+    let (mut world, shared) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    rusqlite::Connection::open(&mac.path).unwrap()
+        .execute("INSERT INTO sync_local_key VALUES ('space', 'private')", []).unwrap();
+    mac.edit(|w| w.create_space("w", "Private", "private").unwrap());
+    let private = mac.open_tab("https://private.test/");
+    mac.edit(|w| w.move_item(&shared, "private:today", 0, false).unwrap());
+    world.reopen(0);
+    let mac = &mut world.macs[0];
+    mac.edit(|w| w.rename_tab(&shared, "Personal").unwrap());
+    mac.edit(|w| w.move_item(&private, "home:today", 0, false).unwrap());
+    mac.edit(|w| w.rename_space("home", "Changed").unwrap());
+    world.settle().unwrap();
+    let other = &world.macs[1].workspace;
+    assert_eq!(other.spaces.len(), 1);
+    assert_eq!(other.spaces[0].title, "Changed");
+    assert_eq!(other.items[&shared].membership.parent.as_deref(), Some("home:today"));
+    assert_eq!(other.items[&shared].title, None);
+    assert!(!other.items.contains_key(&private));
+    assert!(!world.macs[1].shared().contains_key(&Key::v1("last_selected", &private)));
+    let incoming = world.macs[1].open_tab("https://incoming.test/");
+    world.settle().unwrap();
+    let local = &world.macs[0].workspace;
+    assert!(local.items.contains_key(&incoming));
+    assert_eq!(local.items[&shared].membership.parent.as_deref(), Some("private:today"));
+    assert_eq!(local.items[&shared].title.as_deref(), Some("Personal"));
+    assert_eq!(local.items[&private].membership.parent.as_deref(), Some("home:today"));
+    for mac in &world.macs {
+        assert_eq!(mac.store().replica_pending().unwrap().edits, 0);
+    }
+}
+
+#[test]
+fn removing_a_tab_from_a_private_folder_leaves_it_open_on_the_other_mac() {
+    for clear in [false, true] {
+        let (mut world, shared) = World::with_shared_tab();
+        let mac = &mut world.macs[0];
+        rusqlite::Connection::open(&mac.path).unwrap()
+            .execute("INSERT INTO sync_local_key VALUES ('item', 'private')", []).unwrap();
+        mac.edit(|w| w.create_folder("folder", "Folder", "home:pinned", 0, &[]).unwrap());
+        mac.edit(|w| w.move_item(&shared, "folder", 0, false).unwrap());
+        world.settle().unwrap();
+        let mac = &mut world.macs[0];
+        mac.edit(|w| w.create_folder("private", "Private", "home:pinned", 0, &[]).unwrap());
+        mac.edit(|w| w.move_item(&shared, "private", 0, false).unwrap());
+        mac.edit(|w| w.delete_folder("folder").unwrap());
+        mac.edit(|w| w.archive_item(&shared).unwrap());
+        if clear {
+            let listed = mac.store().replica_clear_preview(mac.workspace.clone(), Some(&Profile::Default));
+            assert!(listed.contains(&shared));
+            mac.workspace = mac.store().confirm_clear(listed).unwrap().unwrap();
+        } else {
+            mac.edit(|w| w.delete_archive_item(&shared).unwrap());
+        }
+        world.settle().unwrap();
+        assert!(!world.macs[0].workspace.items.contains_key(&shared));
+        let other = &world.macs[1].workspace;
+        assert!(!other.items.contains_key("folder") && !other.items.contains_key("private"));
+        assert!(other.items.contains_key(&shared) && !other.is_archived(&shared));
+        world.macs[0].edit(|w| w.rename_space("home", "Changed").unwrap());
+        world.settle().unwrap();
+        assert_eq!(world.macs[1].workspace.spaces[0].title, "Changed");
+    }
+}
+
+#[test]
+fn deleting_a_private_folder_leaves_a_newly_received_tab_open_on_the_other_mac() {
+    let mut world = World::new(2);
+    world.macs[0].edit(|w| w.create_folder("folder", "Folder", "home:pinned", 0, &[]).unwrap());
+    world.settle().unwrap();
+    let mac = &mut world.macs[0];
+    rusqlite::Connection::open(&mac.path).unwrap()
+        .execute("INSERT INTO sync_local_key VALUES ('item', 'private')", []).unwrap();
+    mac.edit(|w| w.create_folder("private", "Private", "home:pinned", 0, &[]).unwrap());
+    mac.edit(|w| w.move_item("folder", "private", 0, false).unwrap());
+    let tab = world.macs[1].open_tab("https://incoming.test/");
+    world.macs[1].edit(|w| w.move_item(&tab, "folder", 0, false).unwrap());
+    world.settle().unwrap();
+    assert_eq!(world.macs[0].workspace.items[&tab].membership.parent.as_deref(), Some("folder"));
+    world.macs[0].edit(|w| w.delete_folder("folder").unwrap());
+    world.settle().unwrap();
+    assert!(world.macs[0].workspace.is_archived(&tab));
+    let other = &world.macs[1].workspace;
+    assert!(!other.is_archived(&tab));
+    assert_eq!(other.items[&tab].membership.parent.as_deref(), Some("folder"));
+}
+
+fn private_tab(mac: &mut Mac) -> Id {
+    let ops = mac.workspace.create_tab("w", "https://private.test/").unwrap();
+    let private = mac.workspace.selected("w").unwrap().to_owned();
+    rusqlite::Connection::open(&mac.path).unwrap()
+        .execute("INSERT INTO sync_local_key VALUES ('item', ?1)", [&private]).unwrap();
+    mac.store().write_confirmed(ops).unwrap();
+    private
+}
+
+#[test]
+fn a_shared_tab_split_with_a_private_tab_keeps_syncing() {
+    let (mut world, shared) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let private = private_tab(mac);
+    let order = mac.workspace.items[&private].membership.order.clone();
+    mac.edit(|w| w.make_split(&shared, &private, SplitSide::Right).unwrap().0);
+    mac.edit(|w| w.rename_tab(&shared, "In the split").unwrap());
+    world.settle().unwrap();
+    let title = |world: &World, mac: usize| world.macs[mac].workspace.items[&shared].title.clone();
+    assert!(!world.macs[1].workspace.items.contains_key(&private));
+    assert_eq!(title(&world, 1).as_deref(), Some("In the split"));
+    let mut view = world.macs[1].workspace.clone();
+    view.collapse_splits();
+    assert_eq!(view.items[&shared].membership.parent.as_deref(), Some("home:today"));
+    assert_eq!(view.items[&shared].membership.order, order);
+    world.macs[0].edit(|w| w.separate_pane(&shared).unwrap());
+    world.macs[0].edit(|w| w.rename_tab(&shared, "Separated").unwrap());
+    world.settle().unwrap();
+    assert_eq!(title(&world, 1).as_deref(), Some("Separated"));
+    world.macs[1].edit(|w| w.rename_tab(&shared, "From the other Mac").unwrap());
+    world.settle().unwrap();
+    assert_eq!(title(&world, 0).as_deref(), Some("From the other Mac"));
+    assert!(!world.macs[1].workspace.items.contains_key(&private));
+}
+
+#[test]
+fn a_private_pane_between_shared_panes_preserves_their_order_and_relative_widths() {
+    let (mut world, first) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let second = mac.open_tab("https://second.test/");
+    mac.edit(|w| w.make_split(&second, &first, SplitSide::Right).unwrap().0);
+    world.settle().unwrap();
+    let mac = &mut world.macs[0];
+    let split = mac.workspace.outermost_split(&first).unwrap();
+    let private = private_tab(mac);
+    mac.edit(|w| w.make_split(&private, &first, SplitSide::Right).unwrap().0);
+    mac.edit(|w| w.set_split_factors(&split, vec![
+        (first.clone(), 1.0), (private.clone(), 4.0), (second.clone(), 3.0),
+    ]).unwrap());
+    world.settle().unwrap();
+    let other = &world.macs[1];
+    assert!(!other.workspace.items.contains_key(&private));
+    let raw = &other.shared()[&Key::v1("item", &split)];
+    assert!(!std::str::from_utf8(raw).unwrap().contains(&private));
+    assert_eq!(other.workspace.split_factors(&split).unwrap(), [(first.clone(), 0.25), (second.clone(), 0.75)]);
+    world.macs[1].edit(|w| w.set_split_factors(&split, vec![
+        (first.clone(), 0.75), (second.clone(), 0.25),
+    ]).unwrap());
+    world.settle().unwrap();
+    let widths = world.macs[0].workspace.split_factors(&split).unwrap();
+    assert_eq!(widths.len(), 3);
+    for ((id, width), (pane, expected)) in widths.iter().zip([(first, 0.375), (private, 0.5), (second, 0.125)]) {
+        assert_eq!(id, &pane);
+        assert!((width - expected).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn a_private_tab_moves_to_another_today_when_the_other_mac_deletes_its_space() {
+    let mut world = World::new(2);
+    let mac = &mut world.macs[0];
+    mac.edit(|w| w.create_space("w", "Trip", "trip").unwrap());
+    let private = private_tab(mac);
+    assert_eq!(mac.workspace.items[&private].membership.parent.as_deref(), Some("trip:today"));
+    world.settle().unwrap();
+    world.macs[1].edit(|w| w.delete_space("trip").unwrap());
+    world.settle().unwrap();
+    let local = &world.macs[0].workspace;
+    assert_eq!(local.items[&private].membership.parent.as_deref(), Some("home:today"));
+    assert!(!local.is_archived(&private));
+    assert!(!world.macs[1].workspace.items.contains_key(&private));
+}
+
+#[test]
+fn a_private_tab_stays_in_today_when_the_other_mac_deletes_its_folder() {
+    let mut world = World::new(2);
+    let mac = &mut world.macs[0];
+    mac.edit(|w| w.create_folder("folder", "Folder", "home:pinned", 0, &[]).unwrap());
+    let private = private_tab(mac);
+    mac.edit(|w| w.move_item(&private, "folder", 0, false).unwrap());
+    world.settle().unwrap();
+    world.macs[1].edit(|w| w.delete_folder("folder").unwrap());
+    world.settle().unwrap();
+    let local = &world.macs[0].workspace;
+    assert!(!local.is_archived(&private) && local.is_in_today(&private));
+}
+
+#[test]
+fn a_private_pane_stays_in_today_when_the_other_mac_dissolves_the_split() {
+    let (mut world, shared) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let second = mac.open_tab("https://second.test/");
+    mac.edit(|w| w.make_split(&second, &shared, SplitSide::Right).unwrap().0);
+    let private = private_tab(mac);
+    mac.edit(|w| w.make_split(&private, &shared, SplitSide::Right).unwrap().0);
+    world.settle().unwrap();
+    world.macs[1].edit(|w| w.separate_pane(&second).unwrap());
+    world.settle().unwrap();
+    let local = &world.macs[0].workspace;
+    assert!(!local.is_archived(&private) && local.is_in_today(&private));
+}
+
+#[test]
+fn a_private_pane_stays_in_today_when_the_other_mac_deletes_the_only_shared_pane() {
+    let (mut world, shared) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let private = private_tab(mac);
+    mac.edit(|w| w.make_split(&private, &shared, SplitSide::Right).unwrap().0);
+    world.settle().unwrap();
+    let other = &mut world.macs[1];
+    other.edit(|w| w.archive_item(&shared).unwrap());
+    other.edit(|w| w.delete_archive_item(&shared).unwrap());
+    world.settle().unwrap();
+    let local = &world.macs[0].workspace;
+    assert!(!local.items.contains_key(&shared));
+    assert!(!local.is_archived(&private) && local.is_in_today(&private));
+}
+
+#[test]
+fn archiving_the_whole_split_on_another_mac_includes_its_private_pane() {
+    let (mut world, shared) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let second = mac.open_tab("https://second.test/");
+    mac.edit(|w| w.make_split(&second, &shared, SplitSide::Right).unwrap().0);
+    let private = private_tab(mac);
+    mac.edit(|w| w.make_split(&private, &shared, SplitSide::Right).unwrap().0);
+    let split = mac.workspace.outermost_split(&shared).unwrap();
+    world.settle().unwrap();
+    world.macs[1].edit(|w| w.archive_item(&split).unwrap());
+    world.settle().unwrap();
+    let local = &world.macs[0].workspace;
+    assert!(local.is_archived(&private));
+    assert_eq!(local.items[&private].membership.parent.as_ref(), Some(&split));
+}
+
+#[test]
+fn a_private_pane_archived_with_its_split_stays_archived_when_the_other_mac_deletes_the_split() {
+    let (mut world, shared) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let second = mac.open_tab("https://second.test/");
+    mac.edit(|w| w.make_split(&second, &shared, SplitSide::Right).unwrap().0);
+    let private = private_tab(mac);
+    mac.edit(|w| w.make_split(&private, &shared, SplitSide::Right).unwrap().0);
+    let split = mac.workspace.outermost_split(&shared).unwrap();
+    world.settle().unwrap();
+    world.macs[0].edit(|w| w.archive_item(&split).unwrap());
+    world.settle().unwrap();
+    assert!(world.macs[0].workspace.is_archived(&private));
+    world.macs[1].edit(|w| w.delete_archive_item(&split).unwrap());
+    world.settle().unwrap();
+    let local = &world.macs[0].workspace;
+    assert!(!local.items.contains_key(&split));
+    assert!(local.is_archived(&private));
+}
+
+#[test]
+fn repeated_width_changes_on_the_other_mac_do_not_shift_a_private_pane() {
+    let (mut world, first) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let second = mac.open_tab("https://second.test/");
+    mac.edit(|w| w.make_split(&second, &first, SplitSide::Right).unwrap().0);
+    let split = mac.workspace.outermost_split(&first).unwrap();
+    let private = private_tab(mac);
+    mac.edit(|w| w.make_split(&private, &first, SplitSide::Right).unwrap().0);
+    mac.edit(|w| w.set_split_factors(&split, vec![
+        (first.clone(), 0.13), (private.clone(), 0.61), (second.clone(), 0.26),
+    ]).unwrap());
+    world.settle().unwrap();
+    for step in 1..20 {
+        let share = f64::from(step) / 20.0;
+        world.macs[1].edit(|w| w.set_split_factors(&split, vec![
+            (first.clone(), share), (second.clone(), 1.0 - share),
+        ]).unwrap());
+        world.settle().unwrap();
+        let widths = world.macs[0].workspace.split_factors(&split).unwrap();
+        assert_eq!(widths.iter().map(|(id, _)| id).collect::<Vec<_>>(), [&first, &private, &second]);
+        assert!((widths[1].1 - 0.61).abs() < 1e-9);
+        assert!((widths[0].1 / (widths[0].1 + widths[2].1) - share).abs() < 1e-9);
+        assert_eq!(world.macs[0].store().replica_pending().unwrap().edits, 0);
+    }
+}
+
+#[test]
+fn syncing_a_split_keeps_the_width_of_its_private_pane() {
+    let (mut world, shared) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let private = private_tab(mac);
+    mac.edit(|w| w.make_split(&private, &shared, SplitSide::Right).unwrap().0);
+    let split = mac.workspace.outermost_split(&shared).unwrap();
+    world.settle().unwrap();
+    let widths = vec![(shared, 0.25), (private, 0.75)];
+    world.macs[0].edit(|w| w.set_split_factors(&split, widths.clone()).unwrap());
+    world.settle().unwrap();
+    assert_eq!(world.macs[0].workspace.split_factors(&split).unwrap(), widths);
+}
+
+#[test]
+fn moving_a_private_pane_inside_a_shared_split_sends_nothing() {
+    let (mut world, first) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let second = mac.open_tab("https://second.test/");
+    mac.edit(|w| w.make_split(&second, &first, SplitSide::Right).unwrap().0);
+    let private = private_tab(mac);
+    mac.edit(|w| w.make_split(&private, &first, SplitSide::Right).unwrap().0);
+    world.settle().unwrap();
+    let mac = &mut world.macs[0];
+    mac.edit(|w| w.make_split(&private, &first, SplitSide::Left).unwrap().0);
+    mac.edit(|w| w.rename_tab(&private, "Private").unwrap());
+    mac.edit(|w| w.make_split(&private, &second, SplitSide::Right).unwrap().0);
+    let pending = mac.store().replica_pending().unwrap();
+    assert_eq!((pending.edits, pending.items), (0, 0));
+}
+
+#[test]
 fn a_tab_moved_into_a_space_deleted_on_the_other_mac_still_arrives() {
     let mut world = World::with_shared_spaces(&["trip"]);
     world.macs[0].edit(|workspace| workspace.delete_space("trip").unwrap());

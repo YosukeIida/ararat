@@ -58,7 +58,7 @@ final class DownloadsButton: SidebarDockButton {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let red = dark ? NSColor(srgbRed: 229/255, green: 83/255, blue: 75/255, alpha: 1)
                        : NSColor(srgbRed: 179/255, green: 38/255, blue: 30/255, alpha: 1)
-        resultDot.backgroundColor = (resultMark == .problem ? red : SpaceAccent.teal).cgColor
+        resultDot.backgroundColor = (resultMark == .complete ? SpaceAccent.teal : red).cgColor
         resultDot.borderColor = (dark ? NSColor(srgbRed: 42/255, green: 42/255, blue: 46/255, alpha: 1)
                                       : NSColor(srgbRed: 218/255, green: 222/255, blue: 224/255, alpha: 1)).cgColor
     }
@@ -93,7 +93,11 @@ final class DownloadsButton: SidebarDockButton {
             }
         }
         if let resultMark {
-            let result = resultMark == .complete ? "Download complete" : "Download failed or blocked"
+            let result = switch resultMark {
+            case .complete: "Download complete"
+            case .problem: "Download failed or blocked"
+            case .fileWarning: DownloadEntry.fileWarning.replacingOccurrences(of: "\n", with: " ")
+            }
             status = status.map { $0 + ", " + result } ?? result
         }
         if let status { setAccessibilityValue(status) }
@@ -348,9 +352,7 @@ final class DownloadRowView: NSView, NSDraggingSource {
         icon.setAccessibilityHidden(true)
         name.font = .systemFont(ofSize: 13); name.lineBreakMode = .byTruncatingMiddle
         status.font = .systemFont(ofSize: 11); status.textColor = .secondaryLabelColor
-        status.maximumNumberOfLines = 1
         status.cell?.isScrollable = false
-        status.lineBreakMode = .byTruncatingMiddle
         for view in [icon, name, status] { addSubview(view) }
         if !libraryPage {
             heightAnchor.constraint(equalToConstant: DownloadsPopover.rowHeight).isActive = true
@@ -415,6 +417,8 @@ final class DownloadRowView: NSView, NSDraggingSource {
         progress.isHidden = libraryPage || !transferring
         progressFraction = item.total > 0 ? Double(max(0, min(item.received, item.total))) / Double(item.total) : 0
         status.stringValue = item.status
+        status.maximumNumberOfLines = item.needsFileConfirmation ? 2 : 1
+        status.lineBreakMode = item.needsFileConfirmation ? .byWordWrapping : .byTruncatingMiddle
         if !libraryPage && transferring {
             let received = ByteCountFormatter.string(fromByteCount: item.received, countStyle: .file)
             let size = item.total > 0 ? "\(received) of \(ByteCountFormatter.string(fromByteCount: item.total, countStyle: .file))" : received
@@ -432,14 +436,17 @@ final class DownloadRowView: NSView, NSDraggingSource {
             status.stringValue = host.map { "\(size) · \($0)" } ?? size
         }
         for button in actionButtons { button.setAccessibilityLabel("\(button.title) \(item.name)") }
-        guard actionButtons.map(\.downloadAction) != item.actions || actionButtons.contains(where: { $0.downloadID != item.id }) else {
+        let discard = item.needsFileConfirmation ? "Delete" : "Discard"
+        guard actionButtons.map(\.downloadAction) != item.actions || actionButtons.contains(where: {
+            $0.downloadID != item.id || ($0.downloadAction == "discard" && $0.title != discard)
+        }) else {
             needsLayout = true
             return
         }
         actionButtons.forEach { $0.removeFromSuperview() }
         actionButtons.removeAll()
         for action in item.actions {
-            let titles = ["open": "Open", "show": "Show in Finder", "cancel": "Cancel", "pause": "Pause", "resume": "Resume", "remove": "Remove", "keep": "Keep", "discard": "Discard"]
+            let titles = ["open": "Open", "show": "Show in Finder", "cancel": "Cancel", "pause": "Pause", "resume": "Resume", "remove": "Remove", "keep": "Keep", "discard": discard]
             let symbols = ["open": "arrow.up.forward.app", "show": "folder", "cancel": "xmark", "pause": "pause", "resume": "arrow.clockwise", "remove": "trash", "keep": "checkmark", "discard": "trash"]
             guard let title = titles[action], let symbol = symbols[action] else { continue }
             let button = DownloadActionButton(title: title, target: self, action: #selector(performDownload(_:)))

@@ -1,121 +1,53 @@
 use super::*;
-use crate::sync::initial::Preview;
+use crate::sync::initial::{Preview, normalize_widths};
 
-#[derive(Serialize, Deserialize)]
-struct Publish {
-    lease: Group,
-    guard: Option<Group>,
-    sealed: Option<Vec<u8>>,
-}
-
-impl Publish {
-    fn read(tx: &Connection) -> Result<Option<Self>> {
-        let body: Option<Vec<u8>> = tx
-            .query_row("SELECT body FROM sync_initial_publish", [], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        body.map(|bytes| serde_json::from_slice(&bytes).map_err(Into::into))
-            .transpose()
-    }
-}
-
-pub(in crate::sync) fn read_backup(path: &std::path::Path) -> Result<Workspace> {
+pub(in crate::sync) fn read_backup(path: &std::path::Path) -> Result<(Workspace, BTreeSet<Key>)> {
     let read = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    storage::load(&read)
+    Ok((storage::load(&read)?, local_keys(&read)?))
 }
 
-impl Store {
-    pub fn sync_restored_device(&self) -> Result<Option<Device>> {
-        let platform = self.pins.clone();
-        self.sync_transaction(move |tx| {
-            let Some(scope) = Scope::read(tx)? else { return Ok(None); };
-            let platform = platform.as_deref().ok_or_else(|| invalid("Independent sync pins are unavailable"))?;
-            let independent = platform.read()?;
-            let restored = is_fenced(tx)? || independent.is_none() || independent != Pins::mirror(tx)?;
-            if !restored { return Ok(None); }
-            let pinned = independent.as_deref().map(Pins::decode).transpose()?;
-            if pinned.as_ref().is_some_and(|pins| pins.group != scope.group) {
-                return Err(invalid("The restored copy belongs to a different independently pinned group"));
-            }
-            Ok(Some(pinned.map_or(scope.device, |pins| pins.device)))
-        })
-    }
-
-    fn removed(tx: &Connection) -> Result<bool> {
-        Ok(is_fenced(tx)? && tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_removed)", [], |r| r.get(0))?)
-    }
-
-    fn can_reset(tx: &Connection, pins: Option<&[u8]>, scope: Option<Scope>) -> Result<bool> {
-        let mirror = Pins::mirror(tx)?;
-        let eligible = match scope {
-            None => mirror.is_none() && !tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sync_outbox) OR EXISTS(SELECT 1 FROM sync_checkpoint_release)",
-                [], |r| r.get::<_, bool>(0))?,
-            Some(scope) => {
-                let Some(pins) = pins else { return Ok(false) };
-                let anchor = Pins::decode(pins)?;
-                Self::removed(tx)? && mirror.as_deref() == Some(pins)
-                    && scope.group == anchor.group && scope.device == anchor.device
-            }
-        };
-        Ok(eligible && Publish::read(tx)?.is_none()
-            && !tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sync_initial_edit) OR EXISTS(SELECT 1 FROM sync_reset)",
-                [], |r| r.get::<_, bool>(0))?)
-    }
-
-    pub fn begin_sync_reset(&self, pins: Vec<u8>, manifest: Vec<u8>) -> Result<()> {
-        self.begin_reset(Some(pins), manifest)
-    }
-
-    fn begin_reset(&self, pins: Option<Vec<u8>>, manifest: Vec<u8>) -> Result<()> {
-        let platform = self.pins.clone().ok_or_else(|| invalid("Missing independent pins"))?;
-        self.sync_transaction(move |tx| {
-            if !Self::can_reset(tx, pins.as_deref(), Scope::read(tx)?)? || platform.read()? != pins || manifest.is_empty() {
-                return Err(invalid("The restored workspace changed."));
-            }
-            tx.execute("INSERT INTO sync_reset VALUES (1, ?1)", [manifest])?;
-            tx.execute_batch(storage::CLEAR_SYNC)?;
-            tx.execute("DELETE FROM legacy_sync_cleanup", [])?;
-            Ok(())
-        })?;
-        self.sync_active.store(false, Ordering::Release);
-        Ok(())
-    }
-
-    pub fn pending_sync_reset(&self) -> Result<Option<Vec<u8>>> {
-        self.sync_transaction(|tx| Ok(tx.query_row("SELECT manifest FROM sync_reset", [], |r| r.get(0)).optional()?))
-    }
-
-    fn pins_without_installation(&self) -> Result<Option<Pins>> {
-        let platform = self.pins.clone();
-        self.sync_transaction(move |tx| {
-            if Scope::read(tx)?.is_some() || Publish::read(tx)?.is_some() || Pins::mirror(tx)?.is_some() {
-                return Ok(None);
-            }
-            let Some(platform) = platform else { return Ok(None); };
-            platform.read()?.as_deref().map(Pins::decode).transpose()
-        })
-    }
-
-    pub fn sync_replacement_device(&self) -> Result<Option<Device>> {
-        if self.sync_enabled() {
-            return self.sync_restored_device();
-        }
-        Ok(self.pins_without_installation()?.map(|pins| pins.device))
-    }
-}
-
-pub(in crate::sync) fn local_keys(tx: &Connection) -> Result<BTreeSet<Key>> {
+pub(in crate::sync) fn local_keys(tx: &Connection) -> rusqlite::Result<BTreeSet<Key>> {
     let mut rows = tx.prepare_cached("SELECT kind, id FROM sync_local_key")?;
-    let keys = rows
-        .query_map([], |row| {
-            let (kind, id): (String, String) = (row.get(0)?, row.get(1)?);
-            Ok(Key::v1(&kind, &id))
-        })?
-        .collect::<std::result::Result<_, _>>()?;
-    Ok(keys)
+    rows.query_map([], |row| {
+        Ok(Key { kind: row.get(0)?, schema: 1, id: row.get(1)? })
+    })?.collect()
+}
+
+pub(in crate::sync) fn repair_local_keys(tx: &Transaction<'_>) -> Result<()> {
+    use rusqlite::Error::{InvalidColumnType, Utf8Error};
+    let exists = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='sync_local_key')", [], |r| r.get(0))?;
+    let saved = if exists {
+        match local_keys(tx) {
+            Ok(keys) if keys.is_empty() => return Ok(()),
+            Ok(keys) if keys.iter().all(|k| records::known(&k.kind) && records::validate_key(k).is_ok()) => Some(keys),
+            Ok(_) | Err(InvalidColumnType(..) | Utf8Error(..)) => None,
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        tx.execute_batch(SCHEMA)?;
+        None
+    };
+    let local = records::project(&storage::load(tx)?)?;
+    let keys = match saved {
+        Some(mut keys) => {
+            let count = keys.len();
+            keys.retain(|key| local.contains_key(key));
+            if keys.len() == count { return Ok(()); }
+            keys
+        }
+        None => local.into_keys().filter(|key| records::entity(&key.kind)
+            || matches!(key.kind.as_str(), "last_selected" | "routing_default" | "settings" | "archive_after")).collect(),
+    };
+    replace_local_keys(tx, &keys)
+}
+
+fn replace_local_keys(tx: &Transaction<'_>, keys: &BTreeSet<Key>) -> Result<()> {
+    tx.execute("DELETE FROM sync_local_key", [])?;
+    let mut insert = tx.prepare_cached("INSERT INTO sync_local_key VALUES (?1, ?2)")?;
+    for key in keys {
+        insert.execute(params![key.kind, key.id])?;
+    }
+    Ok(())
 }
 
 pub(in crate::sync) fn apply_mapping(
@@ -129,12 +61,7 @@ pub(in crate::sync) fn apply_mapping(
 ) -> Result<()> {
     use crate::model::{Kind, ProfileId};
     let mapping = &preview.mapping;
-    for key in &preview.local_only {
-        tx.execute(
-            "INSERT OR IGNORE INTO sync_local_key VALUES (?1, ?2)",
-            params![key.kind, key.id],
-        )?;
-    }
+    replace_local_keys(tx, &preview.local_only)?;
     let mut ops = Vec::new();
     for directory in local
         .profile_bindings
@@ -206,10 +133,28 @@ pub(in crate::sync) fn apply_mapping(
             }
             ops.extend(records::deletion(local, key));
         }
-        if (pending.contains(&placed) || !preview.choices.kept.is_empty() && reviewed.contains_key(&placed))
+        let private = |id: &str| preview.original_exclusions.contains(&Key::v1("item", id));
+        let mixed = match local.items.get(&key.id).map(|item| &item.kind) {
+            Some(ItemKind::Split { width_factors, .. }) if key.kind == "item"
+                && width_factors.iter().any(|(id, _)| private(id)) => Some(width_factors),
+            _ => None,
+        };
+        if (pending.contains(&placed) || !removed && mixed.is_some()
+            || !preview.choices.kept.is_empty() && reviewed.contains_key(&placed))
             && (key != &placed || body != owned || preview.local_only.contains(&placed))
-            && let Some(body) = records::parse(&placed, owned)?
+            && let Some(mut body) = records::parse(&placed, owned)?
         {
+            if let Some(original) = mixed && reviewed.contains_key(&placed)
+                && let records::Body::Item(item) = &mut body
+                && let records::ItemBodyKind::Split { width_factors, .. } = &mut item.kind
+            {
+                let mut local = original.clone();
+                normalize_widths(&mut local);
+                let shared: f64 = local.iter().filter(|(id, _)| !private(id)).map(|(_, w)| w).sum();
+                normalize_widths(width_factors);
+                for (_, w) in &mut *width_factors { *w = (*w * shared).max(f64::MIN_POSITIVE); }
+                width_factors.extend(local.into_iter().filter(|(id, _)| private(id)).map(|(id, w)| (mapping.id(&id), w)));
+            }
             ops.extend(records::materialize(local, &bindings, &placed, body, now)?);
         }
     }

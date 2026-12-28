@@ -474,15 +474,6 @@ pub fn project(workspace: &Workspace) -> Result<Projection> {
     Ok(result)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct Review {
-    pub root: Key,
-    pub lengths: Vec<usize>,
-    pub input: super::wire::Digest,
-    pub build: u64,
-    pub detached: bool,
-}
-
 #[derive(Debug)]
 pub(super) enum ApplyError {
     Conflict(super::Error),
@@ -509,24 +500,11 @@ impl ApplyError {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Edit {
+pub(super) struct Edit {
     pub key: Key,
     pub before: Option<Vec<u8>>,
     pub after: Option<Vec<u8>>,
     pub fields: Vec<String>,
-    pub(super) generation: Option<super::merge::Dot>,
-    pub(super) stamp: Option<super::clock::Stamp>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) owner_millis: Option<[u64; 2]>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(super) newer: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(super) reorder_only: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) review: Option<Box<Review>>,
-    #[serde(flatten)]
-    pub(super) extra: BTreeMap<String, serde_json::Value>,
 }
 
 impl Edit {
@@ -565,13 +543,6 @@ impl Edit {
             before,
             after,
             fields,
-            generation: None,
-            stamp: None,
-            newer: false,
-            reorder_only: false,
-            owner_millis: None,
-            review: None,
-            extra: BTreeMap::new(),
         })
     }
 
@@ -640,15 +611,6 @@ impl Edit {
         &self,
         current: Option<&[u8]>,
     ) -> std::result::Result<Option<Vec<u8>>, ApplyError> {
-        #[cfg(feature = "test-counts")]
-        if self
-            .extra
-            .get("force_invalid_overlay")
-            .and_then(|value| value.as_bool())
-            == Some(true)
-        {
-            return Err(self.conflict(current, invalid("Forced invalid overlay")));
-        }
         if self.key.kind == "settings" {
             return fields::reapply_settings(self, current);
         }
@@ -719,15 +681,6 @@ impl Edit {
             result["archived_at"] = archived["archived_at"].clone();
             result["source_today"] = archived["source_today"].clone();
             result["state"] = "archived".into();
-        }
-        #[cfg(feature = "test-counts")]
-        if self
-            .extra
-            .get("force_invalid_overlay")
-            .and_then(|value| value.as_str())
-            == Some("merged")
-        {
-            result["membership"] = serde_json::Value::Null;
         }
         let body = serde_json::to_vec(&result)?;
         Ok(Some(

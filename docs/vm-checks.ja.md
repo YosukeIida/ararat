@@ -422,6 +422,16 @@ macOS 27と26.4のVMでexitスイートの`screen-space-name+png`を実行する
 
 両方のJSONは `elements_complete=false` なので，記録にない要素の有無は判断できない．アクセシビリティフォーカスの実際の位置とVoiceOverの読み上げは未確認である．
 
+## 回答した後のローカルネットワークの許可
+
+bundleを`~/ararat-app/Ararat.app`に置き，ゲストで`lume`として次を実行する．
+
+```sh
+bash vm-run-in-console.sh 150 /bin/bash vm-local-network-prompt.sh ~/ararat-app/Ararat.app
+```
+
+ベースイメージには，このパスに対する「許可しない」の判定が保存されている．この検査は，通信を行うHelperをLaunchServicesに登録し，そのDNSの通信をmacOSの確認の対象にする．その後，Araratの起動と終了を12回続ける．macOSが許可をもう一度確認すると失敗する．起動中に主実行ファイルのハードリンクが作られた場合も失敗する．判定が保存されていないパスにアプリがあると，macOSが見なすことがあるためである．終了コード3は，止められた通信が無く，判定できなかったことを示す．
+
 ## スペースのスクロール方向を反転した後の設定画面
 
 macOS 26.4と27のVMでexitスイートの`screen-settings-spaces+png`を実行する．
@@ -701,7 +711,7 @@ Araratがアクティブなまま，入力前に有効だった窓順の復元�
 経過時間（`elapsed`）と時間切れの有無（`timed_out`），合格時は条件がそろった時刻（`matched_uptime`）を確認する．時間の単位は秒である．
 
 次にTextEditを前面に出し，背後のLittle Windowの見えている部分をクリックして前面に出す（`click_activation`）．
-New Little Windowを実行した後も，両方の窓がTextEditより手前にあることを確認する（`in_app_window_order`）．
+New Little Windowを実行した後，上と同じ2秒の間に，新しい窓，既存の窓，TextEditの順になることを確認する（`in_app_window_order`）．
 `details` に窓番号を手前から順に記録する．検査後にTextEditが終了し，一時文書 `little-window-*.txt` が残っていないことを確認する．
 
 ## 全画面表示とウィンドウボタン

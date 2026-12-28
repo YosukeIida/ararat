@@ -667,7 +667,7 @@ fn t4_old_database() {
     db.execute_batch("PRAGMA user_version=11").unwrap();
     drop(db);
     let (store, mut ws) = Store::open_pinned(&path, None, pins).unwrap();
-    assert!(!store.sync_enabled());
+    assert!(!store.replica_active());
     ws.auto_archive(NOW * 1000).unwrap();
     assert!(ws.is_archived(&id));
 }
@@ -1533,4 +1533,49 @@ fn activity_rapid_selection_of_old_tabs() {
     let rows = update_rows(&relay, start);
     eprintln!("60 selections commits={} rows={rows}", relay.commits.borrow().len() - start);
     assert!(rows < 60 * 8);
+}
+
+#[test]
+fn activity_background_playback_day() {
+    for split in [false, true] {
+        let relay = LocalState::default();
+        relay.restarts.set(1);
+        let a = Peer::new(A);
+        let b = Peer::new(B);
+        let (mut w, id) = viewing(split);
+        w.windows.clear();
+        for at in w.last_selected.values_mut() { *at = NOW * 1000; }
+        let mut live = ararat_core::live::Live::new();
+        a.edit(&Workspace::default(), &w);
+        a.sync(&relay, A, NOW, &w).unwrap();
+        let start = relay.commits.borrow().len();
+        for hour in 1..=24 {
+            let t = NOW + hour * 3600;
+            relay.relay_time.set(t);
+            let before = w.clone();
+            let media = vec![id.clone()];
+            live.auto_archive(&mut w, t * 1000, media).unwrap();
+            a.edit(&before, &w);
+            a.sync(&relay, A, t, &w).unwrap();
+            let mut other = b.sync(&relay, B, t, &seed()).unwrap();
+            other.auto_archive(t * 1000).unwrap();
+            assert!(other.items.contains_key(&id) && other.archive().is_empty());
+        }
+        let rows = update_rows(&relay, start);
+        let stop = NOW + 86400 + 600;
+        relay.relay_time.set(stop);
+        let before = w.clone();
+        live.auto_archive(&mut w, stop * 1000, vec![]).unwrap();
+        a.edit(&before, &w);
+        a.sync(&relay, A, stop, &w).unwrap();
+        let final_rows = update_rows(&relay, start) - rows;
+        eprintln!("background split={split} rows={rows} stop={final_rows}");
+        assert_eq!((rows, final_rows), if split { (240, 10) } else { (192, 8) });
+        let mut other = b.sync(&relay, B, stop, &seed()).unwrap();
+        let expiry = stop / 60 * 60_000 + 43_200_000;
+        other.auto_archive(expiry).unwrap();
+        assert!(!other.is_archived(&id));
+        other.auto_archive(expiry + 1).unwrap();
+        assert!(other.is_archived(&id));
+    }
 }

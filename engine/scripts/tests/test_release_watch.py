@@ -3,16 +3,13 @@
 
 Run: uv run --no-project python engine/scripts/tests/test_release_watch.py
 
-The fixtures under fixtures/ were recorded on 2026-11-19:
+The November 19 fixtures cover the pin, tags and feed. December samples cover rollout fractions.
 
   build-inputs.toml         a copy of engine/build-inputs.toml at the recording
-  chromiumdash-stable.json  .../fetch_releases?channel=Stable&platform=Mac&num=6
   ungoogled-tags.json       api.github.com/repos/ungoogled-software/ungoogled-chromium/tags?per_page=20
   chromereleases-feed.json  chromereleases.googleblog.com/feeds/posts/default?alt=json&max-results=6
 
-No test reaches the network. The script requests max-results=20. The six-entry
-fixture keeps the same feed shape and omits the older desktop stable post and
-its large CVE table. Hand-written entries cover the matching desktop posts.
+Serving intervals and desktop stable articles are synthetic. No test reaches the network.
 """
 
 import importlib.machinery
@@ -39,8 +36,14 @@ _spec = importlib.util.spec_from_loader("release_watch", _loader)
 rw = importlib.util.module_from_spec(_spec)
 _loader.exec_module(rw)
 
-RECORDED_STABLE_TIME = 1795028027121  # 2026-11-18, from the chromiumdash fixture
-FIRST_UNPINNED_TIME = 1794426661554  # 157.0.8103.79
+PIN = "159.0.8154.113"
+
+
+def history():
+    rows = json.loads(fixture("versionhistory-stable.json"))
+    for day, row in enumerate(reversed(rows), 20):
+        row["serving"] = {"startTime": f"2026-12-{day}T00:00:00Z"}
+    return rows
 
 
 def fixture(name):
@@ -67,9 +70,11 @@ class FakeFetch:
     def __call__(self, url):
         self.urls.append(url)
         if url == rw.STABLE_URL:
-            return json.dumps(self.releases) if self.releases is not None else fixture("chromiumdash-stable.json")
+            return json.dumps({"releases": self.releases if self.releases is not None else history()})
         if url == rw.TAGS_URL:
             return fixture("ungoogled-tags.json")
+        if url.startswith(rw.FEED_URL + "&start-index="):
+            return '{"feed":{"entry":[]}}'
         if url == rw.FEED_URL:
             return json.dumps(self.feed) if self.feed is not None else fixture("chromereleases-feed.json")
         raise AssertionError(f"unexpected URL: {url}")
@@ -100,26 +105,6 @@ class Versions(unittest.TestCase):
             rw.tag_key("master")
 
 
-class Stable(unittest.TestCase):
-    def test_ignores_another_platform_or_channel(self):
-        payload = [
-            {"channel": "Stable", "platform": "Linux", "version": "160.0.1.1", "time": 1},
-            {"channel": "Beta", "platform": "Mac", "version": "160.0.1.2", "time": 1},
-            {"channel": "Stable", "platform": "Mac", "version": "159.0.8154.13", "time": 2},
-        ]
-        self.assertEqual(rw.stable_releases(payload), [("159.0.8154.13", 2)])
-
-    def test_refuses_a_page_without_a_stable_mac_release(self):
-        with self.assertRaises(rw.WatchError):
-            rw.stable_releases([{"channel": "Beta", "platform": "Mac", "version": "160.0.1.2", "time": 1}])
-
-    def test_refuses_an_older_stable_release_without_a_time(self):
-        releases = json.loads(fixture("chromiumdash-stable.json"))
-        del releases[-1]["time"]
-        with self.assertRaisesRegex(rw.WatchError, "no valid time"):
-            rw.stable_releases(releases)
-
-
 class Tags(unittest.TestCase):
     def test_takes_the_newest_tag_by_version(self):
         self.assertEqual(rw.pick_latest_tag(json.loads(fixture("ungoogled-tags.json"))), "157.0.8103.78-1")
@@ -138,13 +123,13 @@ class Security(unittest.TestCase):
         # the recorded feed names 159.0.8154.13 only in the early stable post,
         # which carries no CVE list
         feed = json.loads(fixture("chromereleases-feed.json"))
-        self.assertEqual(rw.security_state(feed, {"159.0.8154.13"}), "unknown")
+        self.assertEqual(rw.security_state(FakeFetch(feed), {"159.0.8154.13"}), "unknown")
 
     def test_a_version_the_feed_has_left_behind_is_unknown(self):
         feed = json.loads(fixture("chromereleases-feed.json"))
-        self.assertEqual(rw.security_state(feed, {"156.0.8078.80"}), "unknown")
+        self.assertEqual(rw.security_state(FakeFetch(feed), {"156.0.8078.80"}), "unknown")
 
-    def test_a_stable_post_with_cves_is_true(self):
+    def test_a_stable_post_counts_high_and_ignores_medium(self):
         feed = {
             "feed": {
                 "entry": [
@@ -157,9 +142,15 @@ class Security(unittest.TestCase):
                 ]
             }
         }
-        self.assertIs(rw.security_state(feed, {"157.0.8103.39"}), True)
+        self.assertEqual(rw.security_state(FakeFetch(feed), {"157.0.8103.39"}), {"high": 1, "critical": 0})
 
-    def test_a_stable_post_without_cves_is_false(self):
+    def test_table_rows_keep_severity_with_their_cve(self):
+        body = (f"{PIN}<table><tr><td>CVE-2026-1234</td><td>High</td></tr>"
+                "<tr><td>CVE-2026-5678</td><td>Critical</td></tr></table>")
+        fetch = FakeFetch({"feed": {"entry": [feed_entry(rw.STABLE_DESKTOP_POST, body)]}})
+        self.assertEqual(rw.security_state(fetch, {PIN}), {"high": 1, "critical": 1})
+
+    def test_a_stable_post_without_cves_has_zero_counts(self):
         feed = {
             "feed": {
                 "entry": [
@@ -171,17 +162,17 @@ class Security(unittest.TestCase):
                 ]
             }
         }
-        self.assertIs(rw.security_state(feed, {"157.0.8103.39"}), False)
+        self.assertEqual(rw.security_state(FakeFetch(feed), {"157.0.8103.39"}), {"high": 0, "critical": 0})
 
     def test_a_mac_patch_in_slash_notation_matches(self):
         feed = {"feed": {"entry": [
             feed_entry(
                 rw.STABLE_DESKTOP_POST,
                 "The Stable channel has been updated to 142.0.7444.175/.176 for Windows/Mac. "
-                "CVE-2026-1234.",
+                "Critical CVE-2026-1234.",
             ),
         ]}}
-        self.assertIs(rw.security_state(feed, {"142.0.7444.176"}), True)
+        self.assertEqual(rw.security_state(FakeFetch(feed), {"142.0.7444.176"}), {"high": 0, "critical": 1})
 
     def test_a_post_for_another_version_is_not_read(self):
         feed = {
@@ -195,7 +186,7 @@ class Security(unittest.TestCase):
                 ]
             }
         }
-        self.assertEqual(rw.security_state(feed, {"157.0.8103.39"}), "unknown")
+        self.assertEqual(rw.security_state(FakeFetch(feed), {"157.0.8103.39"}), "unknown")
 
     def test_a_beta_post_for_the_version_is_not_read(self):
         feed = {
@@ -208,7 +199,7 @@ class Security(unittest.TestCase):
                 ]
             }
         }
-        self.assertEqual(rw.security_state(feed, {"157.0.8103.39"}), "unknown")
+        self.assertEqual(rw.security_state(FakeFetch(feed), {"157.0.8103.39"}), "unknown")
 
     def test_a_release_whose_version_run_on_is_not_a_match(self):
         feed = {
@@ -221,7 +212,7 @@ class Security(unittest.TestCase):
                 ]
             }
         }
-        self.assertEqual(rw.security_state(feed, {"157.0.8103.39"}), "unknown")
+        self.assertEqual(rw.security_state(FakeFetch(feed), {"157.0.8103.39"}), "unknown")
 
 
 class Run(unittest.TestCase):
@@ -232,82 +223,101 @@ class Run(unittest.TestCase):
         self.addCleanup(Path(handle.name).unlink)
         return Path(handle.name)
 
-    def two_days_later(self):
-        return datetime.fromtimestamp(RECORDED_STABLE_TIME / 1000 + 2.5 * 86_400, tz=timezone.utc)
-
-    def test_behind_in_chromium_on_the_recorded_responses(self):
-        fetch = FakeFetch()
-        now = self.two_days_later()
-        first_unpinned = datetime.fromtimestamp(FIRST_UNPINNED_TIME / 1000, tz=timezone.utc)
-        report, code = rw.run(fetch, FIXTURES / "build-inputs.toml", now=now)
-        self.assertEqual(code, 10)
-        self.assertEqual(
-            report,
-            {
-                "pinned": "157.0.8103.39",
-                "stable": "159.0.8154.13",
-                "base_tag_pinned": "157.0.8103.38-1",
-                "base_tag_latest": "157.0.8103.78-1",
-                "behind_days": (now - first_unpinned).days,
-                "security": "unknown",
-            },
-        )
-        self.assertEqual(fetch.urls, [rw.STABLE_URL, rw.TAGS_URL, rw.FEED_URL])
-
-    def test_a_new_release_does_not_reset_the_lag(self):
-        releases = json.loads(fixture("chromiumdash-stable.json"))
-        inputs = FIXTURES / "build-inputs.toml"
-        before, _ = rw.run(FakeFetch(releases=releases[1:]), inputs, now=self.two_days_later())
-        after, _ = rw.run(FakeFetch(releases=releases[::-1]), inputs, now=self.two_days_later())
-        self.assertEqual(before["stable"], "158.0.8127.37")
-        self.assertEqual(after["stable"], "159.0.8154.13")
-        self.assertEqual(before["behind_days"], after["behind_days"])
-
-    def test_security_includes_older_unpinned_releases(self):
-        releases = json.loads(fixture("chromiumdash-stable.json"))
-        stable_posts = [
-            feed_entry(rw.STABLE_DESKTOP_POST, f"Updated to {entry['version']} for Mac.")
-            for entry in releases
-        ]
-        pinned_cve = feed_entry(rw.STABLE_DESKTOP_POST, "Updated to 157.0.8103.39 for Mac. CVE-2026-1234.")
-        older_cve = feed_entry(rw.STABLE_DESKTOP_POST, "Updated to 157.0.8103.79 for Mac. CVE-2026-1234.")
-        sentence_final_cve = feed_entry(rw.STABLE_DESKTOP_POST, "Updated to 157.0.8103.79. CVE-2026-1234.")
-        scenarios = [
-            ("only pinned release has CVEs", [pinned_cve], "unknown"),
-            ("all unpinned releases have no CVEs", stable_posts, False),
-            ("one release has no CVEs and the others are unknown", stable_posts[-1:], "unknown"),
-            ("older release has CVEs and newest is unknown", [older_cve], True),
-            ("older release version ends a sentence", [sentence_final_cve], True),
-            ("older release has CVEs and newest has none", [stable_posts[0], older_cve], True),
-        ]
-        for label, entries, expected in scenarios:
-            with self.subTest(label):
-                fetch = FakeFetch({"feed": {"entry": entries}})
-                report, _ = rw.run(fetch, FIXTURES / "build-inputs.toml")
-                self.assertEqual(report["security"], expected)
-
-    def test_nothing_new_is_zero(self):
-        report, code = rw.run(
-            FakeFetch(), self.inputs("159.0.8154.13", "157.0.8103.78-1"), now=self.two_days_later()
-        )
+    def test_early_milestone_and_new_base_tag_do_not_trigger_an_update(self):
+        report, code = rw.run(FakeFetch(), self.inputs(PIN, "157.0.8103.38-1"))
         self.assertEqual(code, 0)
+        self.assertEqual(report["stable"], PIN)
+        self.assertEqual(report["early"], {"version": "160.0.8195.44", "fraction": 0.005})
         self.assertEqual(report["behind_days"], 0)
-        self.assertIs(report["security"], False)
-
-    def test_a_newer_base_tag_alone_is_ten(self):
-        report, code = rw.run(
-            FakeFetch(), self.inputs("159.0.8154.13", "157.0.8103.38-1"), now=self.two_days_later()
-        )
-        self.assertEqual(code, 10)
         self.assertEqual(report["base_tag_latest"], "157.0.8103.78-1")
-        self.assertEqual(report["behind_days"], 0)
 
-    def test_a_pin_ahead_of_stable_is_nothing_new(self):
-        report, code = rw.run(
-            FakeFetch(), self.inputs("160.0.8157.0", "157.0.8103.78-1"), now=self.two_days_later()
-        )
+    def test_pin_ahead_of_stable_has_no_lag(self):
+        report, code = rw.run(FakeFetch(), self.inputs("160.0.8195.45", "157.0.8103.78-1"))
+        self.assertEqual((code, report["behind_days"]), (0, 0))
+
+    def test_partial_rollout_does_not_start_the_clock(self):
+        rows = history()
+        inputs = self.inputs(PIN, "157.0.8103.78-1")
+        rows[0]["fraction"] = 0.99
+        report, code = rw.run(FakeFetch(releases=rows), inputs)
+        self.assertEqual((code, report["stable"]), (0, PIN))
+        rows[0]["fraction"] = 1
+        report, code = rw.run(FakeFetch(releases=rows), inputs, datetime(2026, 12, 26, tzinfo=timezone.utc))
+        self.assertEqual((code, report["stable"], report["behind_days"]), (10, rows[0]["version"], 1))
+        self.assertIsNone(report["early"])
+        self.assertEqual(report["security"], "unknown")
+
+    def test_lag_and_unique_cves_cover_all_unpinned_full_releases(self):
+        rows = history()
+        rows[0]["fraction"] = 1
+        posts = [
+            feed_entry(rw.STABLE_DESKTOP_POST, f"{PIN}. <b>High</b>&nbsp;CVE-2026-1234"),
+            feed_entry(rw.STABLE_DESKTOP_POST, "160.0.8195.45 High CVE-2026-1234 Critical CVE-2026-5678"),
+            feed_entry(rw.STABLE_DESKTOP_POST, "160.0.8195.44 High CVE-2026-9999"),
+        ]
+        for entries, expected in [(posts, {"high": 1, "critical": 1}), (posts[1:], "unknown")]:
+            fetch = FakeFetch({"feed": {"entry": entries}}, rows[::-1])
+            report, code = rw.run(fetch, FIXTURES / "build-inputs.toml", datetime(2026, 12, 26, tzinfo=timezone.utc))
+            self.assertEqual((code, report["behind_days"]), (10, 4))
+            self.assertEqual(report["security"], expected)
+
+    def test_older_pages_contribute_to_lag_and_cve_counts(self):
+        rows = history()
+        rows[0]["fraction"] = 1
+        payloads = {
+            rw.STABLE_URL: {"releases": rows[:2], "nextPageToken": "more"},
+            rw.STABLE_URL + "&pageToken=more": {"releases": rows[2:]},
+            rw.TAGS_URL: [{"name": "157.0.8103.78-1"}],
+            rw.FEED_URL: {"feed": {"link": [{"rel": "next"}], "entry": [
+                feed_entry(rw.STABLE_DESKTOP_POST, "160.0.8195.45 High CVE-2026-1234"),
+            ]}},
+            rw.FEED_URL + "&start-index=2": {"feed": {"entry": [
+                feed_entry(rw.STABLE_DESKTOP_POST, f"{PIN} High CVE-2026-4321"),
+            ]}},
+        }
+        report, code = rw.run(lambda url: json.dumps(payloads[url]), FIXTURES / "build-inputs.toml",
+                              datetime(2026, 12, 26, tzinfo=timezone.utc))
+        self.assertEqual((code, report["behind_days"]), (10, 4))
+        self.assertEqual(report["security"], {"high": 2, "critical": 0})
+
+    def test_ended_and_same_milestone_rollouts_are_not_previews(self):
+        rows = history()
+        rows[1]["serving"]["endTime"] = "2026-12-25T00:00:00Z"
+        rows[0].update(version="159.0.8154.114", fraction=0.5)
+        report, code = rw.run(FakeFetch(releases=rows), self.inputs(PIN, "157.0.8103.78-1"))
         self.assertEqual(code, 0)
-        self.assertEqual(report["behind_days"], 0)
+        self.assertIsNone(report["early"])
+
+    def test_refuses_missing_full_release_invalid_fraction_or_missing_time(self):
+        for rows in [[], history()[:2], [{"fraction": 1, "version": PIN}], [dict(history()[0], fraction=2)]]:
+            with self.assertRaises(rw.WatchError):
+                rw.run(FakeFetch(releases=rows), FIXTURES / "build-inputs.toml")
+
+    def test_timeout_retries_and_reports_the_source_and_reason(self):
+        error = StringIO()
+        with (
+            patch.object(rw.urllib.request, "urlopen", side_effect=TimeoutError("timed out")) as request,
+            patch("time.sleep"),
+            redirect_stderr(error),
+        ):
+            self.assertEqual(rw.main([]), 2)
+        self.assertEqual(request.call_count, 3)
+        self.assertIn(rw.STABLE_URL, error.getvalue())
+        self.assertIn("timed out", error.getvalue())
+
+    def test_temporary_http_failure_recovers_but_bad_request_stops(self):
+        with patch.object(rw.urllib.request, "urlopen") as request, patch("time.sleep"):
+            response = request.return_value
+            response.__enter__.return_value.read.return_value = b"{}"
+            request.side_effect = [
+                rw.urllib.error.HTTPError(rw.TAGS_URL, 503, "Unavailable", {}, None),
+                response,
+                rw.urllib.error.HTTPError(rw.TAGS_URL, 400, "Bad Request", {}, None),
+            ]
+            self.assertEqual(rw.http_get(rw.TAGS_URL), "{}")
+            with self.assertRaisesRegex(rw.WatchError, "api.github.com.*400"):
+                rw.http_get(rw.TAGS_URL)
+            self.assertEqual(request.call_count, 3)
 
     def test_a_manifest_without_the_tag_is_refused(self):
         path = self.inputs("157.0.8103.39", "")

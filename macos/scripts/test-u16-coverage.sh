@@ -4,7 +4,7 @@ script_dir="$(cd "$(dirname "$0")" && pwd)"
 
 jq -n '
   [["item","old","body"],["window","root","body"]] as $before |
-  ["item","item",({id:"item",lifecycle:"Open",membership:{parent:"today-default"},kind:{Tab:{url:"chrome://newtab/"}}}|tojson)] as $item |
+  ["item","item",({id:"item",lifecycle:"Open",membership:{parent:"today-default"},kind:{Tab:{url:"about:blank"}}}|tojson)] as $item |
   ["last_selected","item","123"] as $selected |
   ["window","window",({id:"window",shown_space:"default",selected:"item"}|tojson)] as $window |
   [
@@ -19,7 +19,7 @@ jq -n '[{check:"incognito",case:"incognito-private",compositor:"c1",requested_di
 
 regular_fixture=$(jq -n '
   [["item","old","body"],["window","root","body"]] as $before |
-  ["item","item",({id:"item",lifecycle:"Open",membership:{parent:"today-default"},kind:{Tab:{url:"chrome://newtab/"}}}|tojson)] as $item |
+  ["item","item",({id:"item",lifecycle:"Open",membership:{parent:"today-default"},kind:{Tab:{url:"about:blank"}}}|tojson)] as $item |
   ["last_selected","item","123"] as $selected |
   ["window","window",({id:"window",shown_space:"default",selected:"item"}|tojson)] as $window |
   {check:"incognito",case:"incognito-regular-window",requested_direction:"default",check_flags:["--ararat-incognito-window-check"],ok:true,exit:0,process_exit:0,build_id:"fixture",regular_window_rows:true,child_window_id:"window",child_item_id:"item",private_live:"private",child_live:"child",private_state_unchanged:true,child_live_mapping_cleared:true,rows_before:$before,rows_during:($before+[$item,$selected,$window]),rows_after:($before+[$item,$selected]),stock_browsers:0}')
@@ -36,6 +36,7 @@ for compositor in c1 c2; do
     '.rows_during[0][2]="changed"' '.rows_after += [["item","private","leak"]]' \
     '.rows_during += [.rows_during[0]]' '.rows_after += [["window","window","retained"]]' \
     '.rows_after |= map(select(.[0] != "last_selected"))' '.rows_after[2][2]="changed"' \
+    '.rows_during[2][2] |= (fromjson | .kind.Tab.url = "chrome://newtab/" | tojson)' \
     '.rows_during[2][2]="{}"' '.child_live_mapping_cleared=false' '.private_state_unchanged=false' \
     '.rows_during += [$frame]' '.rows_after += [$frame,$frame]' \
     '.rows_before += [$frame] | .rows_during += [$frame]'; do

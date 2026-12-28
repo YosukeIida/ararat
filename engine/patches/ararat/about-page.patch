@@ -1,0 +1,17 @@
+--- a/chrome/browser/resources/settings/about_page/about_page.css
++++ b/chrome/browser/resources/settings/about_page/about_page.css
+@@ -11,6 +11,14 @@
+ :host {
+   --about-page-image-space: 10px;
+ }
++
++.icon-container,
++#updateStatusMessage,
++.separator,
++#buttonContainer,
++#help {
++  display: none;
++}
+ 
+ .info-sections {
+   padding: var(--cr-section-vertical-padding) var(--cr-section-padding);

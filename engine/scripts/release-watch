@@ -1,43 +1,26 @@
 #!/usr/bin/env python3
 """release-watch: is the engine pin behind upstream? (architecture.md §4.9)
 
-Reads the pinned Chromium version and the base patch-set tag from
-engine/build-inputs.toml, asks three public endpoints what upstream has, and
-prints one JSON line:
-
-  {"pinned":...,"stable":...,"base_tag_pinned":...,"base_tag_latest":...,
-   "behind_days":...,"security":...}
-
-pinned is build-inputs.toml's chromium_version, stable the newest Chromium
-stable for Mac on chromiumdash, base_tag_pinned its ungoogled_tag and
-base_tag_latest the newest ungoogled-chromium version tag on GitHub.
-behind_days counts whole days since the earliest Mac stable release newer
-than the pin (0 if there are none). It is a lower bound if the chromiumdash
-page omits older unpinned releases.
-security is true if any of these versions has a desktop stable release note
-listing a CVE. Otherwise it is "unknown" if any version has no note, and
-false if every version has a note or there are no unpinned releases.
-
-Exit codes: 0 nothing is new, 10 the pin is behind in Chromium or in the base
-patch set, 2 the inputs could not be read or fetched or an argument was
-refused (a message goes to stderr; the tree is never touched).
-
-Run it as: uv run --no-project python engine/scripts/release-watch
-(needs Python 3.11 or newer for tomllib). Nothing here writes to the tree.
+Exit 10 only when a newer Mac stable reached full rollout. Exit 2 on
+invalid or unavailable inputs. The base tag and next milestone are advisory.
 """
 
+import html
+import http.client
 import json
 import os
 import re
 import sys
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-STABLE_URL = "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Mac&num=6"
+STABLE_URL = "https://versionhistory.googleapis.com/v1/chrome/platforms/mac/channels/stable/versions/all/releases?order_by=version%20desc,starttime%20desc"
 TAGS_URL = "https://api.github.com/repos/ungoogled-software/ungoogled-chromium/tags?per_page=20"
-FEED_URL = "https://chromereleases.googleblog.com/feeds/posts/default?alt=json&max-results=20"
+FEED_URL = "https://chromereleases.googleblog.com/feeds/posts/default?alt=json&max-results=100"
 
 STABLE_DESKTOP_POST = "Stable Channel Update for Desktop"
 
@@ -49,11 +32,8 @@ DEFAULT_BUILD_INPUTS = Path(__file__).resolve().parents[2] / "engine" / "build-i
 
 USAGE = """usage: release-watch [-h|--help]
 
-Prints one JSON line saying whether the engine pin in engine/build-inputs.toml
-is behind the current Chromium stable for Mac or the newest ungoogled-chromium
-tag, and whether the unpinned stable release notes list security fixes.
-Exits 0 when nothing is new, 10 when the pin is behind, 2 when the inputs
-cannot be read or fetched. Reads only.
+Print Mac stable, early rollout, base tags, lag and High/Critical CVE counts.
+Exit 10 for a full stable update, 0 otherwise, 2 on error.
 
 The pin is read from ARARAT_BUILD_INPUTS when that is set, engine/
 build-inputs.toml otherwise. Run it through uv, which is not on the engine
@@ -95,15 +75,17 @@ def read_build_inputs(path):
 
 def http_get(url):
     request = urllib.request.Request(url, headers={"User-Agent": "ararat-release-watch"})
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return response.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        raise WatchError(f"{url}: HTTP {exc.code}") from exc
-    except (urllib.error.URLError, OSError) as exc:
-        raise WatchError(f"{url}: {getattr(exc, 'reason', exc)}") from exc
-    except UnicodeDecodeError as exc:
-        raise WatchError(f"{url}: response is not UTF-8") from exc
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.read().decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise WatchError(f"{url}: response is not UTF-8") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            if attempt == 2 or (isinstance(exc, urllib.error.HTTPError)
+                                and exc.code not in (408, 429) and exc.code < 500):
+                raise WatchError(f"{url}: {exc}") from exc
+            time.sleep(2 ** attempt)
 
 
 def load_json(text, source):
@@ -113,72 +95,115 @@ def load_json(text, source):
         raise WatchError(f"{source} did not answer JSON: {exc}") from exc
 
 
-def stable_releases(payload):
-    """The Stable/Mac versions and publication times on the chromiumdash page."""
-    if not isinstance(payload, list):
-        raise WatchError("chromiumdash answered something other than a list")
-    entries = [
-        entry
-        for entry in payload
-        if isinstance(entry, dict)
-        and entry.get("channel") == "Stable"
-        and entry.get("platform") == "Mac"
-        and VERSION_RE.match(str(entry.get("version", "")))
-    ]
-    if not entries:
-        raise WatchError("chromiumdash lists no Stable/Mac release")
-    try:
-        return [(entry["version"], int(entry["time"])) for entry in entries]
-    except (KeyError, TypeError, ValueError, OverflowError) as exc:
-        raise WatchError("a chromiumdash stable release has no valid time") from exc
+def stable_releases(fetch, pinned):
+    full = {}
+    partial = {}
+    url = STABLE_URL
+    while True:
+        payload = load_json(fetch(url), url)
+        try:
+            for row in payload["releases"]:
+                version = row["version"]
+                version_key(version)
+                fraction = row["fraction"]
+                if type(fraction) not in (int, float) or not 0 <= fraction <= 1:
+                    raise ValueError("invalid fraction")
+                serving = row["serving"]
+                if fraction == 1:
+                    start = datetime.fromisoformat(serving["startTime"])
+                    if start.tzinfo is None:
+                        raise ValueError("missing time zone")
+                    full[version] = min(start, full.get(version, start))
+                elif fraction and not serving.get("endTime"):
+                    partial[version] = fraction
+            token = payload.get("nextPageToken")
+            if not token or any(version_key(v) <= pinned for v in full):
+                break
+            url = STABLE_URL + "&pageToken=" + urllib.parse.quote(token, safe="")
+        except (KeyError, TypeError, ValueError, AttributeError, WatchError) as exc:
+            raise WatchError(f"{url}: invalid release: {exc}") from exc
+    if not full:
+        raise WatchError(f"{STABLE_URL}: no full Mac stable release")
+    stable = max(full, key=version_key)
+    early = None
+    if partial:
+        version = max(partial, key=version_key)
+        if version_key(version)[0] > version_key(stable)[0]:
+            early = {"version": version, "fraction": partial[version]}
+    return stable, early, {v: start for v, start in full.items() if version_key(v) > pinned}
 
 
 def pick_latest_tag(payload):
     if not isinstance(payload, list):
-        raise WatchError("the GitHub tags API answered something other than a list")
+        raise WatchError(f"{TAGS_URL}: GitHub tags API answered something other than a list")
     tags = [
         entry["name"]
         for entry in payload
         if isinstance(entry, dict) and TAG_RE.match(str(entry.get("name", "")))
     ]
     if not tags:
-        raise WatchError("the GitHub tags API lists no version tag")
+        raise WatchError(f"{TAGS_URL}: GitHub tags API lists no version tag")
     # by version, not by position: the API's order is by commit date
     return max(tags, key=tag_key)
 
 
-def security_state(payload, versions):
+def desktop_posts(payload):
     feed = payload.get("feed") if isinstance(payload, dict) else None
     entries = feed.get("entry") if isinstance(feed, dict) else None
     if not isinstance(entries, list):
-        raise WatchError("the Chrome Releases feed has no entry list")
-    known = set()
-    has_cves = False
+        raise WatchError(f"{FEED_URL}: Chrome Releases feed has no entry list")
+    links = feed.get("link", [])
+    if not isinstance(links, list) or not all(isinstance(link, dict) for link in links):
+        raise WatchError(f"{FEED_URL}: Chrome Releases feed has invalid links")
     for entry in entries:
         if not isinstance(entry, dict):
-            raise WatchError("the Chrome Releases feed has an invalid entry")
+            raise WatchError(f"{FEED_URL}: Chrome Releases feed has an invalid entry")
         title, content = entry.get("title"), entry.get("content")
         if not (isinstance(title, dict) and isinstance(title.get("$t"), str)):
-            raise WatchError("the Chrome Releases feed has an invalid entry title")
+            raise WatchError(f"{FEED_URL}: Chrome Releases feed has an invalid entry title")
         if not (isinstance(content, dict) and isinstance(content.get("$t"), str)):
-            raise WatchError("the Chrome Releases feed has invalid entry content")
+            raise WatchError(f"{FEED_URL}: Chrome Releases feed has invalid entry content")
         if title["$t"] != STABLE_DESKTOP_POST:
             continue
-        body = content["$t"]
+        body = re.sub(r"<tr\b[^>]*>", " |\n", content["$t"], flags=re.I)
+        body = html.unescape(re.sub(r"<[^>]+>", " ", body))
         mentioned = set()
         for version, prefix, extra_patch in POST_VERSION_RE.findall(body):
             mentioned.add(version)
             if extra_patch:
                 mentioned.add(prefix + extra_patch)
-        matched = versions & mentioned
-        if matched:
-            known.update(matched)
-            has_cves = has_cves or "CVE-" in body
-    if has_cves:
-        return True
-    if known == versions:
-        return False
-    return "unknown"
+        yield mentioned, body
+
+
+def security_state(fetch, versions):
+    known = set()
+    cves = {"high": set(), "critical": set()}
+    oldest = min(map(version_key, versions))
+    url = FEED_URL
+    index = 1
+    while True:
+        payload = load_json(fetch(url), url)
+        past = False
+        for mentioned, body in desktop_posts(payload):
+            if mentioned and max(map(version_key, mentioned)) < oldest:
+                past = True
+            matched = versions & mentioned
+            if matched:
+                known.update(matched)
+                for cve, severity in re.findall(r"(?im)^\s*(CVE-\d{4}-\d+)\s+(High|Critical)\b", body):
+                    cves[severity.lower()].add(cve.upper())
+                for severity, cve in re.findall(r"\b(High|Critical)\s*:?\s*(CVE-\d{4}-\d+)\b", body, re.I):
+                    cves[severity.lower()].add(cve.upper())
+        feed = payload["feed"]
+        if past or known == versions or not feed["entry"] or not any(
+            link.get("rel") == "next" for link in feed.get("link", [])
+        ):
+            break
+        index += len(feed["entry"])
+        url = f"{FEED_URL}&start-index={index}"
+    if known != versions:
+        return "unknown"
+    return {severity: len(ids) for severity, ids in cves.items()}
 
 
 def run(fetch, build_inputs_path, now=None):
@@ -192,25 +217,23 @@ def run(fetch, build_inputs_path, now=None):
         raise WatchError(f"no ungoogled_tag in {build_inputs_path}")
 
     pinned_key = version_key(pinned)
-    releases = stable_releases(load_json(fetch(STABLE_URL), STABLE_URL))
-    stable = max((version for version, _ in releases), key=version_key)
-    unpinned = [(version, when) for version, when in releases if version_key(version) > pinned_key]
-    now_ms = int(((now or datetime.now(timezone.utc)).timestamp()) * 1000)
-    first_unpinned = min((when for _, when in unpinned), default=now_ms)
-    behind_days = max(0, (now_ms - first_unpinned) // 86_400_000)
+    tag_key(base_pinned)
+    stable, early, unpinned = stable_releases(fetch, pinned_key)
+    now = now or datetime.now(timezone.utc)
+    behind_days = max(0, (now - min(unpinned.values(), default=now)).days)
     base_latest = pick_latest_tag(load_json(fetch(TAGS_URL), TAGS_URL))
-    security = security_state(load_json(fetch(FEED_URL), FEED_URL), {version for version, _ in unpinned})
+    security = security_state(fetch, set(unpinned)) if unpinned else None
 
     report = {
         "pinned": pinned,
         "stable": stable,
+        "early": early,
         "base_tag_pinned": base_pinned,
         "base_tag_latest": base_latest,
         "behind_days": behind_days,
         "security": security,
     }
-    behind = bool(unpinned) or tag_key(base_latest) > tag_key(base_pinned)
-    return report, (10 if behind else 0)
+    return report, (10 if unpinned else 0)
 
 
 def main(argv):

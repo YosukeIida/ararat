@@ -14,6 +14,10 @@ impl Intent {
         records::ordered_units(&edits, local, split_runs)
     }
 
+    fn create_keys(&self) -> BTreeSet<&Key> {
+        self.ops.iter().filter(|op| op.verb == Verb::Create).map(|op| &op.key).collect()
+    }
+
     pub(super) fn part(&self, indices: &[usize]) -> Result<Self> {
         let mut part = Self {
             id: crypto::random()?,
@@ -27,6 +31,11 @@ impl Intent {
             ops: indices.iter().map(|&i| self.ops[i].clone()).collect(),
             before: indices.iter().map(|&i| self.before[i].clone()).collect(),
         };
+        if !part.references.is_empty() {
+            let mut omitted = self.create_keys();
+            for op in &part.ops { omitted.remove(&op.key); }
+            part.references.retain(|key| !omitted.contains(key));
+        }
         for (new, &old) in indices.iter().enumerate() {
             part.inherit_edits(self, old, new);
         }
@@ -358,12 +367,22 @@ impl Image {
         all.action = Action::Edit;
         let mut keys = Vec::new();
         let mut changes = BTreeMap::new();
+        let mut included = BTreeSet::new();
+        let mut dependencies = BTreeMap::new();
         for (i, intent) in self
             .queue
             .iter()
             .enumerate()
             .filter(|(_, intent)| matches!(intent.action, Action::Edit))
         {
+            let creates = intent.create_keys();
+            for key in &intent.references {
+                if creates.contains(key) {
+                    included.insert(key);
+                } else {
+                    dependencies.entry(i).or_insert_with(Vec::new).push(key.clone());
+                }
+            }
             for (j, (op, before)) in intent.ops.iter().zip(&intent.before).enumerate() {
                 changes
                     .entry(&op.key)
@@ -381,12 +400,13 @@ impl Image {
                 .and_then(|v| v.split_first())
                 .ok_or_else(|| invalid("Missing sync edit"))?;
             let mut op = original.clone();
+            let include = included.contains(key);
             let current = self
                 .state
                 .winning()
                 .get(key)
                 .and_then(|e| e.operation.body.clone());
-            if current.is_none()
+            if current.is_none() && !include
                 && (op.verb == Verb::Delete || op.verb == Verb::Put && records::entity(&key.kind))
             {
                 removed.insert(key.clone());
@@ -427,6 +447,8 @@ impl Image {
             }
             if op.body.is_none() {
                 op.verb = Verb::Delete;
+            } else if include {
+                op.verb = Verb::Create;
             } else if current.is_some() {
                 op.verb = Verb::Put;
             }
@@ -448,9 +470,14 @@ impl Image {
             {
                 view.apply(&action);
             }
-            let restored = changes[key].iter().find(|(_, _, _, op, before)| restores_tab(op, before));
+            if include && op.verb == Verb::Create {
+                all.references.push(key.clone());
+                all.before.push(None);
+            } else {
+                let restored = changes[key].iter().find(|(_, _, _, op, before)| restores_tab(op, before));
+                all.before.push(restored.map_or(current, |(.., before)| (*before).clone()));
+            }
             all.ops.push(op);
-            all.before.push(restored.map_or(current, |(.., before)| (*before).clone()));
         }
         let unresolved = view
             .items
@@ -464,7 +491,7 @@ impl Image {
                 (deleted_parent || row.is_none() && !local.items.contains_key(parent)).then_some(item.id.clone())
             })
             .collect::<BTreeSet<_>>();
-        self.repair_pending(&mut view, &[])?;
+        self.repair_pending(&mut view, &[], BTreeSet::new())?;
         let repaired = records::project(&view)?;
         for i in (0..all.ops.len()).rev() {
             let op = &mut all.ops[i];
@@ -499,7 +526,7 @@ impl Image {
             let held = origins.values().any(|source| {
                 matches!(source.plan, Plan::Oversized) && source.ops.len() <= unit.len()
             }) || unit.iter().any(|&j| parents.contains(&all.ops[j].key.id));
-            if !held && !validation && origins.values().all(|source| source.references.is_empty()) {
+            if !held && !validation && origins.keys().all(|i| !dependencies.contains_key(*i)) {
                 free.extend(unit);
                 continue;
             }
@@ -513,8 +540,10 @@ impl Image {
             } else if validation {
                 part.plan = Plan::Validation;
             }
-            for source in origins.values() {
-                part.references.extend_from_slice(&source.references);
+            for i in origins.keys() {
+                if let Some(keys) = dependencies.get(*i) {
+                    part.references.extend_from_slice(keys);
+                }
             }
             ordered.push_back(part);
         }

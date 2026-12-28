@@ -15,10 +15,9 @@ use ararat_core::{
         membership::{
             AdmissionTarget, DeviceKeys, EpochSecrets, Genesis,
         },
-        merge::LogState,
+        merge::State,
         pairing::{Joiner, PairingPin, Sponsor},
         roster::Roster,
-        snapshot,
         transport::{Client, Request, Response, Transport},
         wire::*,
     },
@@ -38,13 +37,13 @@ const NOW: u64 = 1_796_000_000_000;
 const PAIRING_FAILED: &str = "Pairing failed. Check the code, and make sure both Macs have the latest version of Ararat. Then create a new invitation.";
 const CAPSULE_UNREADABLE: &str = "This Mac could not open the group's recovery data. Update Ararat on all your Macs, then try again.";
 
-fn shared_state(epoch: &ararat_core::sync::crypto::Epoch, workspace: &Workspace) -> LogState {
+fn shared_state(workspace: &Workspace) -> State {
     use ararat_core::sync::{
         records,
         wire::{Operation, Verb},
     };
-    use sync_support::{A, apply, seal};
-    let mut state = LogState::default();
+    use sync_support::{A, publish};
+    let mut state = State::default();
     let operations = records::project(workspace)
         .unwrap()
         .into_iter()
@@ -62,8 +61,7 @@ fn shared_state(epoch: &ararat_core::sync::crypto::Epoch, workspace: &Workspace)
             Operation { key, verb, body: Some(body) }
         })
         .collect();
-    let sealed = seal(&state, epoch, &A, operations, NOW);
-    apply(&mut state, epoch, &sealed, NOW);
+    publish(&mut state, 1, operations, NOW);
     state
 }
 
@@ -104,13 +102,21 @@ fn occupied(path: &std::path::Path, label: &str, url: &str) -> (Store, Workspace
 fn genesis_snapshot_has_no_heads() {
     let genesis = Genesis::generate(ORIGIN.into(), GENERATION).unwrap();
     let epoch = genesis.epoch().unwrap();
-    assert!(
-        snapshot::verify(&epoch, &genesis.snapshot, NOW)
-            .unwrap()
-            .state()
-            .heads()
-            .is_empty()
-    );
+    assert_eq!(epoch.base(), digest(&genesis.snapshot.manifest));
+    let signed = decode(&genesis.snapshot.manifest, 4096).unwrap();
+    let signed = signed.as_array().unwrap();
+    ararat_core::sync::crypto::verify(
+        &public_key(&genesis.keys.signing),
+        &array([text("ararat-sync/v1/snapshot"), signed[0].clone()]),
+        &signed[1].as_bytes().unwrap().as_slice().try_into().unwrap(),
+    ).unwrap();
+    let fields = signed[0].as_array().unwrap();
+    assert_eq!(fields[5], text("genesis"));
+    assert_eq!(fields[8], array([]));
+    let [chunk] = genesis.snapshot.chunks.as_slice() else { panic!() };
+    let index = fields[10].as_array().unwrap();
+    assert_eq!(index.len(), 1);
+    assert_eq!(index[0].as_array().unwrap()[2], bytes(digest(chunk)));
 }
 
 #[test]
@@ -438,8 +444,8 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
         key_bindings::KeyCombination,
         model::{ArchiveInfo, ItemKind, Lifecycle, Theme},
     };
-    use sync_support::{A, apply, fixture, seal};
-    let (epoch, _, _, _) = fixture();
+    use sync_support::{fixture, publish};
+    let (epoch, _) = fixture();
     let mut remote = Workspace::default();
     for op in [
         Op::Put(Record::ProfileName {
@@ -476,7 +482,7 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
         }),
     };
     remote.apply(&Op::Put(binding));
-    let state = shared_state(&epoch, &remote);
+    let state = shared_state(&remote);
     let mut local = remote.clone();
     local.set_theme(Theme::Light);
     local.apply(&Op::Put(Record::KeyBinding {
@@ -493,7 +499,7 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
         .create_space("owner", "Same Space", "another-space")
         .unwrap();
 
-    let initial = initial::preview(epoch.group(), &local, &state, &Choices::default()).unwrap();
+    let initial = initial::replica_preview(epoch.group(), &local, &Choices::default(), &state, None).unwrap();
     assert!(initial.added.contains(&Key::v1("space", "another-space")));
     assert!(initial.added.contains(&Key::v1("item", "distinct-arc-id")));
     assert!(
@@ -530,7 +536,7 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
             .collect(),
         ..Default::default()
     };
-    let accepted = initial::preview(epoch.group(), &local, &state, &keep_both).unwrap();
+    let accepted = initial::replica_preview(epoch.group(), &local, &keep_both, &state, None).unwrap();
     assert!(accepted.ready());
     assert_ne!(accepted.mapping.id(&selected), selected);
     assert!(
@@ -550,13 +556,13 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
     });
     assert!(matches!(page.kind, ItemKind::Tab { .. }));
     let split_lifecycle =
-        initial::preview(epoch.group(), &archived, &state, &Choices::default()).unwrap();
+        initial::replica_preview(epoch.group(), &archived, &Choices::default(), &state, None).unwrap();
     assert_ne!(split_lifecycle.mapping.id(&selected), selected);
     let excluded = Choices {
         keep_local: BTreeSet::from([Key::v1("item", &selected)]),
         ..Default::default()
     };
-    let private_copy = initial::preview(epoch.group(), &remote, &state, &excluded).unwrap();
+    let private_copy = initial::replica_preview(epoch.group(), &remote, &excluded, &state, None).unwrap();
     assert_ne!(private_copy.mapping.id(&selected), selected);
     assert!(
         private_copy
@@ -580,7 +586,7 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
         spaces: BTreeMap::from([("distinct-space-id".into(), "arc-space".into())]),
         ..Default::default()
     };
-    let matched = initial::preview(epoch.group(), &distinct, &state, &choices).unwrap();
+    let matched = initial::replica_preview(epoch.group(), &distinct, &choices, &state, None).unwrap();
     assert_eq!(
         matched.matched_spaces,
         [("distinct-space-id".into(), "arc-space".into())]
@@ -609,16 +615,13 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
         }],
         ..Default::default()
     };
-    let rebound = initial::preview(epoch.group(), &renamed_profile, &state, &choices).unwrap();
+    let rebound = initial::replica_preview(epoch.group(), &renamed_profile, &choices, &state, None).unwrap();
     assert!(rebound.ready());
     assert!(rebound.rebound.contains(&Key::v1("space", "arc-space")));
     assert!(rebound.rebound.contains(&Key::v1("item", &selected)));
 
     let mut changed = state.clone();
-    let deletion = seal(
-        &changed,
-        &epoch,
-        &A,
+    publish(&mut changed, 2,
         vec![Operation {
             key: Key::v1("item", &selected),
             verb: Verb::Delete,
@@ -626,9 +629,8 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
         }],
         NOW + 1,
     );
-    apply(&mut changed, &epoch, &deletion, NOW + 1);
     let requires_approval =
-        initial::preview(epoch.group(), &remote, &changed, &Choices::default()).unwrap();
+        initial::replica_preview(epoch.group(), &remote, &Choices::default(), &changed, None).unwrap();
     assert_ne!(
         requires_approval.approved_content,
         private_copy.approved_content
@@ -660,24 +662,43 @@ fn preflight_excludes_an_entire_split_when_individually_small_panes_cannot_fit_t
             let ItemKind::Tab { saved_title, .. } = &mut item.kind else {
                 unreachable!()
             };
+            item.title = Some(if id == &first { "First" } else { "Second" }.into());
             *saved_title = Some("x".repeat(LOG_LIMIT / 2 + 100));
             Op::Put(Record::Item(item))
         })
         .collect();
     for op in &updates { workspace.apply(op); }
     db.write_confirmed(updates).unwrap();
-    let oversized = initial::preview([0; 16], &workspace, &LogState::default(), &Choices::default())
-        .unwrap().too_large;
+    let preview = initial::creator_preview([0; 16], &workspace, &Choices::default()).unwrap();
+    let review = preview.review().unwrap();
+    let rows = review["oversized"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for (id, name) in [(&first, "First"), (&second, "Second"), (&split.split, "Split view")] {
+        assert!(rows.iter().any(|row| row["key"] == serde_json::json!(Key::v1("item", id)) && row["name"] == name));
+    }
+    assert!(rows.iter().all(|row| row["allowed"] == false));
+    let oversized = preview.too_large;
     assert_eq!(oversized, BTreeSet::from([
         Key::v1("item", &first),
         Key::v1("item", &second),
         Key::v1("item", &split.split),
+        Key::v1("last_selected", &first),
+        Key::v1("last_selected", &second),
     ]));
-    let excluded = initial::preview([0; 16], &workspace, &LogState::default(), &Choices {
-        keep_local: oversized, ..Default::default()
+    let excluded = initial::creator_preview([0; 16], &workspace, &Choices {
+        keep_local: oversized.into_iter().filter(|key| key.kind == "item").collect(), ..Default::default()
     }).unwrap();
     for id in [&first, &second] {
         assert!(excluded.local_only.contains(&Key::v1("last_selected", &excluded.mapping.id(id))));
+    }
+    let prior_choice = initial::creator_preview([0; 16], &workspace, &Choices {
+        keep_local: BTreeSet::from([Key::v1("item", &first)]), ..Default::default()
+    }).unwrap();
+    assert!(prior_choice.ready());
+    for id in [&first, &second, &split.split] {
+        let key = Key::v1("item", &prior_choice.mapping.id(id));
+        assert!(prior_choice.local_only.contains(&key));
+        assert!(!prior_choice.added.contains(&key));
     }
 }
 
@@ -687,7 +708,7 @@ fn preflight_excludes_an_entire_split_when_individually_small_panes_cannot_fit_t
 fn matching_arc_order_needs_no_question_or_edit() {
     use ararat_core::import::{arc_sidebar, bind_imported_items};
     use sync_support::fixture;
-    let (epoch, _, _, _) = fixture();
+    let (epoch, _) = fixture();
     let mut local = Workspace::default();
     for op in [
         Op::Put(Record::ProfileName {
@@ -724,9 +745,9 @@ fn matching_arc_order_needs_no_question_or_edit() {
     for (id, key) in [("folder-docs", "V"), ("split-1", "l"), ("tab-a", "V"), ("tab-b", "l")] {
         frozen.items.get_mut(id).unwrap().membership.order = key.into();
     }
-    let state = shared_state(&epoch, &frozen);
+    let state = shared_state(&frozen);
     for ws in [&frozen, &local] {
-        let p = initial::preview(epoch.group(), ws, &state, &Choices::default()).unwrap();
+        let p = initial::replica_preview(epoch.group(), ws, &Choices::default(), &state, None).unwrap();
         eprintln!(
             "questions {} batches {} added {:?}",
             p.conflicts.len(),

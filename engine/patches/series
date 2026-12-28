@@ -111,8 +111,13 @@ ararat/complete-blocked-google-bar.patch
 ararat/complete-blocked-requests.patch
 ararat/hide-ntp-customize-button.patch
 ararat/disable-keyless-safe-browsing.patch
+ararat/download-user-gesture.patch
 ararat/disable-ambient-sign-in.patch
+ararat/disable-code-sign-clone.patch
 ararat/safe-browsing-proto-path.patch
+ararat/about-page.patch
+ararat/explicit-new-tab-page.patch
+ararat/session-cookies.patch
 ararat/protected-media-skd-init-data.patch
 ararat/protected-media-hls-demuxer-hook.patch
 ararat/protected-media-renderer-hooks.patch

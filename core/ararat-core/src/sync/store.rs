@@ -1,25 +1,22 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::sync::atomic::Ordering;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde::{Deserialize, Serialize};
 
 use crate::model::{ItemKind, Kind, Lifecycle, Op, Profile, ProfileId, Record, SidebarTree, Workspace};
 use crate::storage::{self, Store};
 
 use super::{
     Result,
-    crypto::Epoch,
     invalid,
     membership::AdmissionTarget,
     pairing::PairingPin,
-    pins::{PinStorage, Pins},
+    pins::PinStorage,
     records,
-    wire::{self, Clock, Device, Digest, Group, Key, Verb},
+    wire::{self, Device, Group, Key, Verb},
 };
 
 mod initial_publish;
-pub(super) use initial_publish::{apply_mapping, local_keys, read_backup};
+pub(super) use initial_publish::{apply_mapping, local_keys, read_backup, repair_local_keys};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sync_configuration (
@@ -141,44 +138,6 @@ CREATE TABLE IF NOT EXISTS sync_local_key (
     PRIMARY KEY (kind, id)
 ) WITHOUT ROWID;
 ";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Scope {
-    group: Group,
-    generation: Group,
-    base: Digest,
-    epoch: u64,
-    genesis: Digest,
-    device: Device,
-}
-
-impl Scope {
-    fn new(epoch: &Epoch, device: Device) -> Self {
-        Self {
-            group: epoch.group(),
-            generation: epoch.generation(),
-            base: epoch.base(),
-            epoch: epoch.epoch(),
-            genesis: epoch.genesis_hash(),
-            device,
-        }
-    }
-
-    fn read(db: &Connection) -> Result<Option<Self>> {
-        let raw: Option<String> = db
-            .query_row(
-                "SELECT scope FROM sync_configuration WHERE only_row = 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(raw.map(|raw| serde_json::from_str(&raw)).transpose()?)
-    }
-}
-
-pub(super) fn is_fenced(db: &Connection) -> Result<bool> {
-    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM sync_fence)", [], |r| r.get(0))?)
-}
 
 pub(crate) fn import_conflict(
     tx: &Transaction<'_>,
@@ -378,9 +337,6 @@ impl Store {
         })
     }
 
-    pub fn sync_enabled(&self) -> bool {
-        self.sync_active.load(Ordering::Acquire)
-    }
 
     pub fn replica_clear_preview(&self, mut view: Workspace, profile: Option<&Profile>) -> Vec<String> {
         Self::archive_ids(&mut view, &self.waiting_clear(), |view, id| view.archive_visible_in(id, profile))
@@ -428,58 +384,6 @@ impl Store {
             write(tx, &ops, platform.as_deref())?;
             Ok(Some(storage::load(tx)?))
         })
-    }
-
-    pub fn enable_sync(
-        &self,
-        epoch: &Epoch,
-        device: Device,
-        genesis: &super::snapshot::Verified,
-    ) -> Result<()> {
-        if !genesis.is_genesis(epoch) {
-            return Err(invalid(
-                "Sync activation requires the signed empty genesis snapshot",
-            ));
-        }
-        epoch.key(epoch.revision(), &device)?;
-        let scope = Scope::new(epoch, device);
-        let pins = Pins {
-            group: scope.group,
-            epoch: scope.epoch,
-            roster_revision: epoch.revision(),
-            roster_hash: epoch.roster_tip(),
-            base: scope.base,
-            heads: Vec::new(),
-            device,
-            generation: 0,
-        };
-        let platform = self
-            .pins
-            .clone()
-            .ok_or_else(|| invalid("Independent sync pins are required"))?;
-        self.sync_transaction(move |tx| {
-            if let Some(current) = Scope::read(tx)? {
-                return if current == scope {
-                    Pins::check(tx, Some(platform.as_ref())).map(|_| ())
-                } else {
-                    Err(invalid("Workspace sync scope is already set"))
-                };
-            }
-            let existing = records::project(&storage::load(tx)?)?;
-            if existing.keys().any(|key| key.kind != "profile_name") {
-                return Err(invalid("Occupied workspaces require initial sync preview"));
-            }
-            tx.execute(
-                "INSERT INTO sync_configuration (only_row, scope, clock) VALUES (1, ?1, ?2)",
-                params![
-                    serde_json::to_string(&scope)?,
-                    serde_json::to_string(&Clock::default())?
-                ],
-            )?;
-            pins.write(tx, platform.as_ref())
-        })?;
-        self.sync_active.store(true, Ordering::Release);
-        Ok(())
     }
 
 }
@@ -601,11 +505,8 @@ pub(super) fn cleanup_removed_items(
 }
 
 #[cfg(test)]
-use super::merge::LogState;
-
-#[cfg(test)]
 mod purge_tests {
-    use crate::sync::{merge::Batch, wire::{Dot, Head, Log}};
+    use crate::sync::{merge::{Dot, State}, wire::Clock};
     use super::*;
 
     #[test]
@@ -623,37 +524,23 @@ mod purge_tests {
         let after = before.clone();
         before.create_tab("w", "https://history.test").unwrap();
         let id = before.selected("w").unwrap();
-        let mut state = LogState::default();
+        let mut state = State::default();
         let device = [1; 32];
         for schema in [1, 2] {
             let seq = schema as u64;
-            state.load_batch(Batch {
-                head: Head {
-                    dot: Dot {
-                        epoch: 1,
-                        device,
-                        seq,
+            state.merge_verified(
+                Dot { epoch: 1, device, incarnation: [1; 16], seq },
+                &[],
+                Clock { millis: seq, counter: 0, device },
+                vec![wire::Operation {
+                    key: Key {
+                        schema,
+                        ..Key::v1("item", id)
                     },
-                    digest: [schema as u8; 32],
-                },
-                log: Log {
-                    base: [0; 32],
-                    dependencies: state.heads(),
-                    clock: Clock {
-                        millis: seq,
-                        counter: 0,
-                        device,
-                    },
-                    operations: vec![wire::Operation {
-                        key: Key {
-                            schema,
-                            ..Key::v1("item", id)
-                        },
-                        verb: Verb::Delete,
-                        body: None,
-                    }],
-                },
-            });
+                    verb: Verb::Delete,
+                    body: None,
+                }],
+            ).unwrap();
             if schema == 1 {
                 assert!(deleted_items(&state).contains(id));
                 tx.execute(

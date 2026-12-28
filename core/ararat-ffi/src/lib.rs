@@ -92,7 +92,8 @@ impl From<StoreError> for CoreError {
             StoreFailure::Http(429, retry_after) => SyncFailureKind::RelayBusy { retry_after },
             StoreFailure::SyncReview => SyncFailureKind::ReviewRequired,
             StoreFailure::SyncDatabaseBusy => SyncFailureKind::TemporaryDatabase,
-            StoreFailure::HistoryLimit(_) | StoreFailure::GroupKeyChanged | StoreFailure::DatabaseBusy | StoreFailure::LocalStorage | StoreFailure::Http(..) | StoreFailure::Other => return Self::Store { message: error.0 },
+            StoreFailure::UnknownRosterRevision | StoreFailure::RestoredWriter |
+            StoreFailure::HistoryLimit(_) | StoreFailure::GroupKeyChanged | StoreFailure::DatabaseBusy | StoreFailure::LocalStorage | StoreFailure::Http(..) | StoreFailure::RelayGenerationChanged | StoreFailure::Other => return Self::Store { message: error.0 },
         };
         Self::Sync { message: error.0, kind }
     }
@@ -374,7 +375,7 @@ impl WorkspaceStore {
     fn delete_archive_now(&self, workspace: &mut Workspace, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
         let mut view = workspace.clone();
         let ops = view.delete_listed_archive_item(&id, &self.store.waiting_clear(),
-            !self.store.replica_active() && !self.store.sync_enabled())?;
+            !self.store.replica_active())?;
         self.store.write_confirmed(ops.clone())?;
         let mut live = self.live.lock().unwrap();
         self.sync_page_changes.lock().unwrap().discard(&mut live, ops.iter().filter_map(|op| match op {
@@ -1299,7 +1300,7 @@ impl WorkspaceStore {
     }
 
     pub fn delete_archive_row(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
-        if self.private || !self.store.replica_active() && !self.store.sync_enabled() {
+        if self.private || !self.store.replica_active() {
             return self.delete_archive_item(window_id, id);
         }
         if !self.store.replica_active() {
@@ -1738,11 +1739,11 @@ impl WorkspaceStore {
         Ok(command.into())
     }
 
-    pub fn live_auto_archive(&self, window_id: String, now: u64) -> Result<Option<LiveBatch>, CoreError> {
+    pub fn live_auto_archive(&self, window_id: String, now: u64, media: Vec<String>) -> Result<Option<LiveBatch>, CoreError> {
         if self.private { return Ok(None); }
         let mut workspace = self.workspace.lock().unwrap();
         let Some(now) = self.store.archive_time(&mut workspace, now)? else { return Ok(None) };
-        let (mut ops, targets) = self.live.lock().unwrap().auto_archive(&mut workspace, now)?;
+        let (mut ops, targets) = self.live.lock().unwrap().auto_archive(&mut workspace, now, media)?;
         if self.store.replica_active() {
             ops.extend(workspace.refresh_selected_today(now));
         }
@@ -3078,7 +3079,7 @@ mod tests {
         assert!(applied.applied);
         assert_eq!(applied.adopted.len(), 2);
         let before = store.snapshot("w".into());
-        assert!(store.live_auto_archive("w".into(), u64::MAX).unwrap().is_none());
+        assert!(store.live_auto_archive("w".into(), u64::MAX, vec![]).unwrap().is_none());
         assert!(store.live_delete_space("w".into(), "private".into()).is_err());
         assert_eq!(store.snapshot("w".into()), before);
         let first = applied.adopted.iter().find(|tab| tab.live_id == "one").unwrap().item.clone();

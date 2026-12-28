@@ -1,10 +1,10 @@
 ---
 id: TASK-141
 title: 移した DB から参加を始めた後に Keychain の項目が戻ると，誤った案内や行き止まりになる
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T03:40:34Z'
-updated_date: '2026-12-27T13:52:49Z'
+updated_date: '2026-12-28T00:34:12Z'
 labels: []
 dependencies:
   - TASK-118
@@ -27,9 +27,9 @@ DB だけを移した Mac で参加を始めた後に，Keychain の項目が一
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 「外された」と出すのは，署名済みの名簿で確認できたときだけである（決定 223）
-- [ ] #2 参加の途中で項目が全部戻っても，内部の英語を出さず，取り消しかやり直しで同期に戻れる
-- [ ] #3 どちらの場合も未送信の編集が残る
+- [x] #1 「外された」と出すのは，署名済みの名簿で確認できたときだけである（決定 223）
+- [x] #2 参加の途中で項目が全部戻っても，内部の英語を出さず，取り消しかやり直しで同期に戻れる
+- [x] #3 どちらの場合も未送信の編集が残る
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -46,4 +46,6 @@ DB だけを移した Mac で参加を始めた後に，Keychain の項目が一
 2026-12-27: 前回の指摘 3 件を直した（ed50d9b5）．262，244，241 と合わせてレビュー中（sync-013-review）
 
 2026-12-27: レビュー合格（reports/sync-013-review-final.txt）．0.0.13 の束（pstack/no-download-pings/work）に入れた．残り: 束の全試験，VM
+
+2026-12-28: 0.0.13 を Stable に公開した（c685e9506）．Rust 1,581，Swift 1,664，中継 1,178，全 VM（27 と 26.4 が各 194）に合格
 <!-- SECTION:NOTES:END -->

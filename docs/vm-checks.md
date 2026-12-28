@@ -266,6 +266,29 @@ again, turn its switch on. To return to the unanswered state, remove the app
 entry in Local Network settings.
 [Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy#Reset-local-network-state)
 
+If a check stalls before the first window, read `ararat-trace: launch` in
+`.err`．Times are Unix seconds on the guest．Compare the kernel's `process`
+time (when available) with `main`，then check the gaps around framework
+loading and the optional database version probe (`store-probe-*`)．The
+watchdog starts before `ararat-main`．Chromium calls `prepare-profiles`
+before `engine-started`．An existing store opens during profile preparation，
+a new one after `engine-started`．`first-window` means the window factory
+returned a host，even for a hidden check．`other_windows` excludes Ararat's
+own windows，so use the trace to determine whether the host existed．
+
+In `.out`，`last_launch_stage` is frozen at `watchdog_fired_at`．Compare
+`watchdog_fired_at - watchdog_started_at` with `watchdog_seconds` to spot
+late delivery or a guest clock change．After firing，`window_query_ms`
+measures the foreground app and window queries，`timeout_screen_ms` the
+capture wait (normally capped at 2 seconds)．`main_queue_responded` says
+whether the main queue answered within 500 ms after capture．
+
+For TASK-305，the old 130-second file interval alone cannot locate the extra
+70 seconds．Check guest launch and signature logs for a gap before `main`
+or during `dlopen`，and database access for a long version probe．A wait
+for a previous process before launch is outside the process trace．The
+settings-about check uses the mock keychain and skips Safe Storage startup．
+
 On a browser check timeout, inspect `frontmost_bundle_id` and `other_windows`
 in the `.out` JSON, even if the check was waiting for something other than a
 key window. Little Window and Profile Delete also record these fields on their
@@ -875,6 +898,21 @@ Both JSON responses reported `elements_complete=false`, so an omitted
 element cannot be assumed absent. Actual accessibility focus and VoiceOver
 speech remain unverified.
 
+## Local Network permission after it is answered
+
+After staging the bundle at `~/ararat-app/Ararat.app`, run this as `lume` in the guest:
+
+```sh
+bash vm-run-in-console.sh 150 /bin/bash vm-local-network-prompt.sh ~/ararat-app/Ararat.app
+```
+
+The base already holds a Don't Allow decision for this path. The check registers the
+network helper with LaunchServices so that macOS checks its DNS traffic, then opens and
+quits Ararat 12 times in a row. It fails if macOS asks for the permission again, or if a
+launch hard-links the main executable, because macOS can then see the app at a path that
+has no saved decision. Exit 3 means that macOS blocked no connection, so the check could
+not tell.
+
 ## Settings screenshot after reversing the space wheel
 
 Run `screen-settings-spaces+png` in the VM exit suite on macOS 26.4 and 27.
@@ -1143,6 +1181,25 @@ The check waits 0.2 seconds during menu tracking before each capture. Verify tha
 `command_bar_ime` are true and `failed_conditions` is empty. A successful capture
 alone does not verify which menu is visible.
 
+## Traffic lights when a popup opens
+
+Run `screen-window-drag+png` with both compositors. Check that
+`conditions.private_draw_frames` and `conditions.popup_draw_frames` are true.
+Under `details`, each of these keys groups window coordinates by stage.
+`opening` starts when the host installs the bar, before the window appears.
+Each `viewWillDraw` sample starts with the close, minimize and zoom button
+rectangles followed by the bar rectangle. The buttons must be visible and
+centered vertically in the bar, with centers 19.5, 42.5 and 65.5 pt from
+its left edge. The tolerance is 0.5 pt on each axis. A missing opening
+sample or a single misplaced button fails the check even if it recovers.
+The probe stays active through the subsequent drag (`drag`).
+
+From `initial` (page loaded) through `title`, `push`, `back`, `forward` and
+`reload`, all recorded rectangles must match the first loaded sample.
+The former `private_lights` poll ran after reload. Laying out the content
+subtree leaves the separate title bar outside its scope, so that reading
+alone cannot establish what AppKit drew.
+
 ## Little Window site and destination
 
 Use a disposable VM with a local HTTP server on port 8080. Serve a test
@@ -1322,8 +1379,9 @@ records `matched_uptime`. All times are in seconds.
 The check then brings TextEdit forward, clicks the exposed Little Window
 to activate it
 (`click_activation`), and invokes New Little Window (`in_app_window_order`).
-Both windows must stay above TextEdit. Inspect `details` for the window
-numbers in front-to-back order. Check that TextEdit exits and the temporary
+Both windows must stay above TextEdit, with the new one in front, within the
+same two-second interval as above. Inspect `details` for the window numbers in
+front-to-back order. Check that TextEdit exits and the temporary
 `little-window-*.txt` file is gone after the run.
 
 ## Fullscreen window buttons

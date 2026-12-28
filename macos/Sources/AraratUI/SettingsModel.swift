@@ -5,7 +5,7 @@ import SwiftUI
 
 @MainActor
 public final class SettingsModel: ObservableObject {
-    enum Page: Hashable {
+    public enum Page: Hashable {
         case general, appearance, websites, tabs, shortcuts, airTraffic, spaces, littleWindow
         case passwords, privacy, extensions, profiles, sync, about
         case space(String), site(String, String)
@@ -299,19 +299,21 @@ public final class SettingsModel: ObservableObject {
     }
     var openChromiumCredits: (() -> Void)?
 
-    static func aboutVersionSubtitle(_ version: String?) -> String {
+    static func aboutVersionSubtitle(_ version: String?, chromium: String?) -> String {
+        let engine = chromium.map { "Chromium \($0)" } ?? "Chromium"
         guard let version, version != "0.0.0-dev" else {
-            return "Development build · built on Chromium"
+            return "Development build · built on \(engine)"
         }
         if let preview = version.wholeMatch(of: /([0-9]+\.[0-9]+\.[0-9]+)-preview\.([1-9][0-9]*)/) {
-            return "Version \(preview.1) Preview \(preview.2) · built on Chromium"
+            return "Version \(preview.1) Preview \(preview.2) · built on \(engine)"
         }
-        return "Version \(version) · built on Chromium"
+        return "Version \(version) · built on \(engine)"
     }
 
     var subtitle: String {
         if page == .about {
-            return Self.aboutVersionSubtitle(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+            return Self.aboutVersionSubtitle(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                                             chromium: Bundle.main.object(forInfoDictionaryKey: "AraratChromiumVersion") as? String)
         }
         if let space { return "\(tabCountLabel(space)) · \(profileDisplayName(space.profileName))" }
         if case .site(_, let profile) = page {

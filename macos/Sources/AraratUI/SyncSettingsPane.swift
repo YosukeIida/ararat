@@ -165,6 +165,7 @@ final class SyncSettingsModel: ObservableObject {
     var announceOperation: @MainActor (String) -> Void = SyncSettingsModel.announce
     @Published var choices = SyncSettingsChoices()
     @Published var oversized: [OversizedRecord] = []
+    @Published var localRows: [LocalSyncRow] = []
     @Published var provision: (SyncProvision, SyncDeployment)?
     @Published var invite: WorkspaceSyncInvite?
     @Published var pairApproval: String?
@@ -205,7 +206,7 @@ final class SyncSettingsModel: ObservableObject {
             guard let self else { return }
             switch event {
             case .status(let status):
-                if status.recoverySelection == nil && (self.status.recoverySelection != nil || status.canSetUp || status.recovery == .pending || status.error == WorkspaceSyncStatus.keysReturned) {
+                if status.recoverySelection == nil && (self.status.recoverySelection != nil || status.canSetUp || status.recovery == .pending || status.recovery == .retired || status.error == WorkspaceSyncStatus.keysReturned) {
                     self.preview = nil
                 }
                 if let message = status.operationMessage, message != self.status.operationMessage {
@@ -215,13 +216,14 @@ final class SyncSettingsModel: ObservableObject {
                 }
                 if let error = status.error, error != self.status.error, error != status.operationMessage,
                    status.rotationLimit == nil, status.changingGroup {
-                    self.announceOperation(SyncSettingsPane.statusMessage(error, groupChange: true, rotating: status.rotating))
+                    self.announceOperation(SyncSettingsPane.statusMessage(error, groupChange: true, rotating: status.rotating, automatic: status.retriesAutomatically))
                 }
-                if (status.recovery == .installed || status.recovery == .cancelled) && self.status.recovery != status.recovery ||
+                if (status.recovery == .installed || status.recovery == .cancelled || status.recovery == .retired) && self.status.recovery != status.recovery ||
                     status.canRejoin && !self.status.canRejoin {
                     self.rootMode = nil
                 }
                 self.status = status
+                if status.active && status.damage == nil { self.refreshLocalRows() }
             case .preview(let preview, let answers, let changed):
                 do {
                     self.choices = try SyncSettingsChoices.restored(preview, answers: answers)
@@ -271,13 +273,27 @@ final class SyncSettingsModel: ObservableObject {
         }
     }
 
+    func refreshLocalRows() {
+        sync.perform({ try LocalSyncRow.load($0) }) { [weak self] result in
+            do { self?.localRows = try result.get() }
+            catch { self?.error = (error as? CoreError)?.storeMessage ?? error.localizedDescription }
+        }
+    }
+
+    func includeAgain(_ keys: [SyncRecordKey]) {
+        guard let window = windowAnchor?.window else { return }
+        LocalSyncReview.present(keys, sync: sync, in: window) { [weak self] in self?.refreshLocalRows() }
+    }
+
     func beginCreation(_ mode: RootMode, deployment: SyncDeployment? = nil) {
         provision = nil
         rootMode = mode
         choices = SyncSettingsChoices()
-        run({ try JSONDecoder().decode([OversizedRecord].self, from: Data($0.preflight().utf8)) }) {
-            self.oversized = $0
-            if $0.isEmpty, let deployment { self.createRequest(deployment) }
+        run({ sync in
+            (try JSONDecoder().decode([OversizedRecord].self, from: Data(sync.preflight().utf8)), try LocalSyncRow.load(sync))
+        }) { result in
+            (self.oversized, self.localRows) = result
+            if self.oversized.isEmpty, let deployment { self.createRequest(deployment) }
         }
     }
 
@@ -296,7 +312,7 @@ final class SyncSettingsModel: ObservableObject {
 
     private func failed(_ error: Error) {
         if error is WorkspaceSync.ReplacementRequired { return }
-        let message = (error as? CoreError)?.storeMessage ?? error.localizedDescription
+        let message = (error as? CoreError)?.storeReason ?? error.localizedDescription
         if rootMode == .restart && message == "Resolve preflight exclusions before creating a group." {
             beginCreation(.restart)
             return
@@ -304,7 +320,7 @@ final class SyncSettingsModel: ObservableObject {
         if (rootMode == .newPhrase && message != "Recovery phrase rejected") || message == "Finish the pending recovery first" { rootMode = nil }
         if message == "Finish the pending recovery first", status.error == WorkspaceSyncStatus.alreadyJoined { return }
         if status.operationMessage == WorkspaceSyncStatus.devicesChanged,
-           message == "The roster changed. Review the devices again." || message == "Rotation review does not match verified roster" { return }
+           SyncIssue(message) == .rotationReview { return }
         self.error = message
         if message != status.error { announceOperation(operationMessage(message)) }
     }
@@ -467,9 +483,6 @@ struct SyncConnectionStatus: View {
         Label(status.connectionStatus, systemImage: status.active ? "arrow.triangle.2.circlepath" : "pause.circle")
             .font(.headline)
             .textSelection(.enabled)
-        if status.checkingHistory, let detail = status.historyDetail {
-            Text(detail).textSelection(.enabled)
-        }
         if let pending = status.pending {
             let held = pending.blocked + pending.oversized + pending.dependent
             let queued = reviewedEdits ?? pending.queued
@@ -500,7 +513,7 @@ struct SyncConnectionStatus: View {
                 }
             }
         }
-        if let error = status.error, !status.checkingHistory, status.rotationLimit == nil, error != status.operationMessage {
+        if let error = status.error, status.rotationLimit == nil, error != status.operationMessage {
             let waiting = status.connectionStatus == "Waiting to send" ||
                 status.active && (error == "Relay request failed" || error == "Relay returned HTTP 429")
             let reason = switch status.failureKind {
@@ -508,7 +521,7 @@ struct SyncConnectionStatus: View {
                 "The sync server is busy. Ararat will retry automatically."
             case _ where status.retriesAutomatically && error == "Relay request failed":
                 "Can’t reach the sync server. Ararat will retry automatically."
-            default: SyncSettingsPane.statusMessage(error, pairing: status.resumingPairing, groupChange: status.changingGroup, rotating: status.rotating)
+            default: SyncSettingsPane.statusMessage(error, pairing: status.resumingPairing, groupChange: status.changingGroup, rotating: status.rotating, automatic: status.retriesAutomatically)
             }
             Text(verbatim: reason).foregroundStyle(waiting || status.rejected || status.stalled ? Color.primary : Color.red).textSelection(.enabled)
                 .background { SettingsMarker(id: "sync-error", text: reason) }
@@ -802,6 +815,12 @@ struct SyncSettingsPane: View {
                 }
             }
             else if model.status.active {
+                if !model.localRows.isEmpty && model.status.damage == nil {
+                    card("Only on This Mac") {
+                        Button("Include All Again…") { model.includeAgain(model.localRows.map(\.key)) }
+                        LocalSyncList(rows: model.localRows, include: model.includeAgain)
+                    }
+                }
                 deviceCard
             }
             else if (model.status.canSetUp || model.status.canRejoin) && !model.status.receiving {
@@ -933,7 +952,7 @@ struct SyncSettingsPane: View {
                 Button("Join with a recovery phrase") { clearRecovery(); model.rootMode = .recovery }
                     .background { SettingsMarker(id: "sync-phrase", text: "Join with a recovery phrase") }
                 Text("Use this if you can’t pair with a Mac that’s already in the group.")
-                if model.status.canRejoin && model.status.error == "Signed roster no longer admits this device" {
+                if model.status.canRejoin && model.status.issue == .removed {
                     Text("Use the group’s current recovery phrase. It changed when this Mac was removed.")
                 }
                 if let notice = model.status.earlierEntryNotice {
@@ -996,6 +1015,10 @@ struct SyncSettingsPane: View {
 
     @ViewBuilder private var createControls: some View {
         let restart = model.rootMode == .restart
+        if restart && !model.localRows.isEmpty {
+            Text("These items will stay on this Mac when you start the new group.").fontWeight(.medium)
+            LocalSyncList(rows: model.localRows)
+        }
         if restart && model.provision == nil {
             Text("Enter the new deployment generation from your sync server operator.")
             deploymentFields
@@ -1011,7 +1034,7 @@ struct SyncSettingsPane: View {
         }
         if let (provision, server) = model.provision {
             serverLine(server)
-            if restart { Text("Pasting the signed proof starts the new group with this Mac’s workspace.") }
+            if restart { Text("Pasting the signed proof starts the new group with this Mac’s workspace. Items you kept on this Mac stay on this Mac.") }
             Text("Run this command on the operator’s Mac. Check that the numbers match before typing y.")
             HStack {
                 ScrollView(.horizontal) {
@@ -1446,7 +1469,7 @@ struct SyncSettingsPane: View {
         return "An earlier recovery added this Mac to the group, but it can’t be finished here. Your edits stay on this Mac. On another Mac, remove the earlier entry (\(SyncDeviceList.shortID(id))) under Devices, then pair this Mac again. If you don’t have another Mac, join with your recovery phrase and select the earlier entry as lost."
     }
 
-    nonisolated static func statusMessage(_ error: String, pairing: Bool = false, groupChange: Bool = false, rotating: Bool = false) -> String {
+    nonisolated static func statusMessage(_ error: String, pairing: Bool = false, groupChange: Bool = false, rotating: Bool = false, automatic: Bool = false) -> String {
         if error == "The relay already hosts a different genesis." {
             return "This sync server already has a group for this generation. Its operator must set up a new deployment generation."
         }
@@ -1454,9 +1477,9 @@ struct SyncSettingsPane: View {
         if error == "Sync group is full" { return fullInvitation }
         if error == "Recovery needs a free slot or an explicit removal" { return fullRecovery }
         if let notice = earlierRecovery(error) { return notice }
-        if pairing && ["Invalid pinned deletion evidence", "Pairing anchor below collection floor",
-                       "Collection floor below pairing anchor", "Unexpected CBOR tuple length", "Sponsor pin mismatch"].contains(error) {
-            return "This Mac couldn’t finish pairing. Click Cancel Pairing, then create a new invitation on your other Mac."
+        if let issue = SyncIssue(error) { return issue.message(pairing: pairing, automatic: automatic) }
+        if pairing && error == "Unexpected CBOR tuple length" {
+            return SyncIssue.pairing.message(pairing: true)
         }
         if error == "Finish the pending recovery first" || groupChange && (error == "Relay returned HTTP 409" || error == "Sync server returned HTTP 409") {
             return SyncRotationLimit(retryAfter: nil).groupBusyMessage

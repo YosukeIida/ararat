@@ -656,6 +656,7 @@ fn resume_batches(db: &Connection, pins: &InterruptPins, ids: &[[u8; 16]]) -> Re
                 current.get(&op.key).map(Vec::as_slice),
             )?);
         }
+        let changed = fields.iter().map(|op| op.key.id.clone()).collect();
         mac.image.state.merge_verified(
             Dot {
                 epoch: 1,
@@ -668,9 +669,9 @@ fn resume_batches(db: &Connection, pins: &InterruptPins, ids: &[[u8; 16]]) -> Re
             fields,
         )?;
         mac.image.state.check_sent(&old, clock)?;
-        mac.image
-            .state
-            .check_received(&old, &BTreeSet::from([clock]))?;
+        mac.image.state.check_received_changes(
+            &old, &BTreeSet::from([clock]), &changed, &mut mac.received_references,
+        )?;
         mac.persist(Change::Install)?;
         let view = crate::storage::load(db)?;
         assert_eq!(view.profile_bindings["Default"], ProfileId([7; 16]));
@@ -974,6 +975,24 @@ fn kept_approval_survives_activity_and_page_titles_but_not_a_rename() -> Result<
     assert_eq!(approval(&base)?, approved.approved_content);
     base.rename_tab(&tab, "My name").unwrap();
     assert_ne!(approval(&base)?, approved.approved_content);
+    Ok(())
+}
+
+#[test]
+fn adding_a_tab_while_resharing_a_profile_keeps_the_included_tab() -> Result<()> {
+    let mut local = workspace();
+    let (prior, remote) = states(&local, &retire(&local))?;
+    local.create_tab("w", "https://private.test/").unwrap();
+    let tab = Key::v1("item", local.selected("w").unwrap());
+    let review = |local: &_, choices: &_| crate::sync::initial::review_workspace(
+        [1; 16], local, choices, &remote, Some(&prior), BTreeSet::from([tab.clone()]),
+    );
+    let mut choices = review(&local, &answer(7))?.choices;
+    assert!(choices.keep_local.remove(&tab));
+    local.create_tab("w", "https://new.test/").unwrap();
+    assert!(!review(&local, &choices)?.choices.keep_local.contains(&tab));
+    choices.kept = answer(8).kept;
+    assert!(review(&local, &choices)?.choices.keep_local.contains(&tab));
     Ok(())
 }
 
@@ -1367,6 +1386,67 @@ fn changing_the_workspace_after_approval_requires_another_review() -> Result<()>
             let (before, after, result) = install_after(&join, edit)?;
             assert!(result.is_err(), "{name}");
             assert!(before == after, "{name}");
+        }
+    }
+    Ok(())
+}
+
+fn folders(count: usize) -> Workspace {
+    let mut base = workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    base.create_folder("folder", "Docs", "extra:pinned", 0, std::slice::from_ref(&tab)).unwrap();
+    for i in 1..count {
+        let mut folder = base.items["folder"].clone();
+        folder.id = format!("folder-{i:05}");
+        folder.membership.order = format!("V{i:08}z");
+        let mut child = base.items[&tab].clone();
+        child.id = format!("tab-{i:05}");
+        child.membership.parent = Some(folder.id.clone());
+        base.items.insert(folder.id.clone(), folder);
+        base.items.insert(child.id.clone(), child);
+    }
+    base
+}
+
+#[test]
+fn keeping_many_folders_reads_the_shared_items_once() -> Result<()> {
+    use super::super::send::FOLDER_ENTRY_VISITS;
+    let base = folders(32);
+    let (prior, remote) = states(&base, &retire(&base))?;
+    FOLDER_ENTRY_VISITS.set(0);
+    let review = replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior))?;
+    assert!(review.ready());
+    assert_eq!(FOLDER_ENTRY_VISITS.get(), remote.entries.len());
+    Ok(())
+}
+
+#[test]
+fn kept_trees_match_full_scan_batches_and_oversized_folders() -> Result<()> {
+    use super::super::send::FULL_SCAN;
+    use rand::{Rng, SeedableRng, rngs::StdRng};
+
+    let mut rng = StdRng::seed_from_u64(275);
+    for (count, nested, oversized) in [(18, 8, false), (250, 70, false), (300, 270, true)] {
+        let mut base = folders(count);
+        let mut parents = vec!["folder".to_owned()];
+        for i in 1..=nested {
+            let id = format!("folder-{i:05}");
+            let parent = &parents[rng.gen_range(0..parents.len())];
+            base.items.get_mut(&id).unwrap().membership.parent = Some(parent.clone());
+            parents.push(id);
+        }
+        base.check_tree().unwrap();
+        let (prior, remote) = states(&base, &retire(&base))?;
+        let preview = || replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior));
+        FULL_SCAN.set(true);
+        let expected = preview()?;
+        FULL_SCAN.set(false);
+        let actual = preview()?;
+        assert_eq!(actual.batches, expected.batches);
+        assert_eq!(actual.too_large, expected.too_large);
+        assert_eq!(!actual.too_large.is_empty(), oversized);
+        if count == 250 {
+            assert!(actual.batches.len() > 1);
         }
     }
     Ok(())

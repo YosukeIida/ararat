@@ -150,6 +150,51 @@ import Testing
     }
 }
 
+@Test @MainActor func syncReviewIncludesAndKeepsSavedLocalRecordsIndividually() throws {
+    let app = NSApplication.shared
+    let enhanced = app.value(forKey: "accessibilityEnhancedUserInterface")
+    app.setValue(true, forKey: "accessibilityEnhancedUserInterface")
+    defer { app.setValue(enhanced, forKey: "accessibilityEnhancedUserInterface") }
+    let settings = SyncRecordKey(kind: "settings", schema: 1, id: "workspace")
+    let tab = SyncRecordKey(kind: "item", schema: 1, id: "one")
+    var choices = SyncSettingsChoices()
+    choices.keepLocal = [tab, settings]
+    choices.inputs = ["keep_local": "saved"]
+    let json = """
+    {"mapping_options":{"local":{"profiles":[]},"shared":{"profiles":[]}},"profiles":{},
+     "missing":[],"summary":[],"questions":[],"oversized":[],"blockers":[],"choices":\(try choices.json()),
+     "local_rows":[{"key":{"kind":"item","schema":1,"id":"one"},"name":"One","kind":"Tab","url":"https://one.test/","kept":true}],
+     "saved_local":[{"key":{"kind":"settings","schema":1,"id":"workspace"},"name":"Settings"},
+                    {"key":{"kind":"item","schema":1,"id":"one"},"name":"tab One"}]}
+    """
+    let preview = SyncInitialPreview(approval: Data(), readiness: true, previewJson: json)
+    choices = try .restored(preview, answers: nil)
+    let window = OffscreenKeyWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600),
+                                    styleMask: .borderless, backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    func button(_ element: NSObject, named name: String) -> NSObject? {
+        if element.value(forKey: "accessibilityRole") as? String == NSAccessibility.Role.button.rawValue,
+           ["accessibilityLabel", "accessibilityTitle"].contains(where: { element.value(forKey: $0) as? String == name }) { return element }
+        let children = element.value(forKey: "accessibilityChildren") as? [NSObject] ?? []
+        return children.lazy.compactMap { button($0, named: name) }.first
+    }
+    for title in ["Include Settings Again", "Keep Settings on This Mac", "Include All Again"] {
+        let host = NSHostingView(rootView: SyncReviewCard(preview: preview, notice: nil, choices: choices,
+                                                          update: { choices = $0 }, later: {}, approve: {}))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while button(host, named: title) == nil, ContinuousClock.now < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        let control = try #require(button(host, named: title))
+        #expect((control as AnyObject).accessibilityPerformPress?() == true)
+        #expect(choices.keepLocal.contains(settings) == (title != "Include Settings Again"))
+        #expect(choices.keepLocal.contains(tab) == (title != "Include All Again"))
+        #expect(choices.inputs["keep_local"] == "saved")
+    }
+}
+
 @Test func syncReviewCountsOnlyVisibleQuestions() throws {
     let catalog = SyncReview.Catalog(profiles: [])
     let question = SyncReview.Question(key: .init(kind: "space", schema: 1, id: "work"),
@@ -557,4 +602,86 @@ private func keptProfile(_ label: String, spaces: Int = 0, tabs: Int = 0, folder
     #expect(choices.kept == ["third": ""] && choices.profiles == ["second": "live"])
     choices.share(deleted: "third", shared: false)
     #expect(try !choices.json().contains("kept"))
+}
+
+@Test func onlyOnThisMacShowsConditionsBeyondTheNameLimit() throws {
+    let name = "Contains \(String(repeating: "x", count: 512)), Equals second.test → Work"
+    let data = """
+    {"key":{"kind":"routing_rule","schema":1,"id":"route"},"name":"\(name)","kind":"Link rule","kept":false}
+    """
+    let row = try JSONDecoder().decode(LocalSyncRow.self, from: Data(data.utf8))
+    #expect(row.label == "Link rule · \(name)")
+}
+
+@Test @MainActor func onlyOnThisMacGroupsRowsAndCancelsSharing() throws {
+    let data = """
+    {"approval":"review","rows":[
+        {"key":{"kind":"item","schema":1,"id":"one"},"name":"Plan","kind":"Tab","url":"https://plan.test/","space":"a","group":"Work","kept":false,"replaces_name":"Draft","replaces_url":"https://draft.test/"},
+        {"key":{"kind":"item","schema":1,"id":"two"},"name":"Notes","kind":"Folder","space":"a","group":"Work","kept":true},
+        {"key":{"kind":"space","schema":1,"id":"b"},"name":"Home","kind":"Space","space":"b","group":"Home","kept":true}
+    ]}
+    """
+    let review = try JSONDecoder().decode(LocalSyncReview.self, from: Data(data.utf8))
+    let list = LocalSyncList(rows: review.rows)
+    #expect(list.groups.map { $0.map(\.label) } == [["Space · Home"], ["Tab · Plan", "Folder · Notes"]])
+    #expect(review.sending.map(\.url) == ["https://plan.test/"])
+    #expect(review.sending.first?.replaces_name == "Draft")
+    #expect(review.sending.first?.replaces_url == "https://draft.test/")
+    #expect(review.staying.map(\.name) == ["Notes", "Home"])
+    var sends = 0
+    for response in [NSApplication.ModalResponse.alertSecondButtonReturn, .alertFirstButtonReturn] {
+        review.confirm(review.sending.map(\.key), presentSheet: { alert, complete in
+            #expect(alert.buttons.map(\.title) == ["Include Again", "Cancel"])
+            complete(response)
+        }) { sends += 1 }
+        #expect(sends == (response == .alertFirstButtonReturn ? 1 : 0))
+    }
+    let message = "Items changed. Review them again before sharing."
+    #expect(LocalSyncReview.failure(CoreError.Store(message: message)).informativeText == message)
+}
+
+@Test func syncDiagnosticsGiveAdviceWithoutInternalTerms() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    let review = try String(contentsOf: root.appendingPathComponent("docs/reviews/2026-12-28-sync-words.ja.md"), encoding: .utf8)
+    let terms = /(?i)\b(pins?|pinned|fence[ds]?|incarnations?|writers?|rosters?|epochs?|checkpoints?|manifests?|journals?|handoffs?|anchors?|lineages?)\b/
+    let diagnostics = Set(review.matches(of: /\| `([^`\n]+)` \| G[1-5] \|/).map { String($0.1) })
+    #expect(diagnostics.count >= 210)
+    for reason in diagnostics {
+        let store = try #require(CoreError.Store(message: reason).storeMessage)
+        let sync = try #require(CoreError.Sync(message: reason, kind: .other).storeMessage)
+        for text in [store, sync, SyncSettingsPane.statusMessage(reason), SyncSettingsPane.statusMessage(reason, pairing: true)] {
+            #expect(!text.isEmpty && text.firstMatch(of: terms) == nil, "\(reason) → \(text)")
+        }
+    }
+    let core = "core/ararat-core/src/"
+    let ffi = "core/ararat-ffi/src/"
+    var files = [core + "storage.rs", ffi + "lib.rs", ffi + "sync_actions.rs", "macos/Sources/AraratKit/WorkspaceSync.swift"]
+    for directory in [core + "sync/", ffi + "sync_actions/"] {
+        let paths = try FileManager.default.subpathsOfDirectory(atPath: root.appendingPathComponent(directory).path)
+        files += paths.filter { $0.hasSuffix(".rs") && !$0.contains("test") }.map { directory + $0 }
+    }
+    for file in files {
+        let source = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
+        for match in source.matches(of: /(?:invalid|StoreError(?:::new)?|Self|\.Store)\s*\(\s*(?:message: )?"([^"\n]+)"/) {
+            let shown = try #require(CoreError.Store(message: String(match.1)).storeMessage)
+            #expect(shown.firstMatch(of: terms) == nil, "\(file): \(shown)")
+        }
+    }
+    for (reason, advice) in [
+        ("Stale sync journal", "Reopen Sync settings"),
+        ("Missing pairing pin", "Create a new invitation"),
+        ("Missing recovery journal", "Check your recovery phrase"),
+        ("Different independent writer", "Check Devices on another Mac"),
+        ("Damaged sync journal", "github.com/YosukeIida/ararat/issues")
+    ] {
+        #expect(SyncSettingsPane.statusMessage(reason).contains(advice))
+    }
+    for advice in ["Restore the missing profile folder “Writer” in User Data, then click Retry.",
+                   "Items changed. Review them again before sharing.",
+                   "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check.",
+                   "This Mac could not open the group's recovery data. Update Ararat on all your Macs, then try again."] {
+        #expect(CoreError.Store(message: advice).storeMessage == advice)
+        #expect(SyncSettingsPane.statusMessage(advice) == advice)
+    }
 }

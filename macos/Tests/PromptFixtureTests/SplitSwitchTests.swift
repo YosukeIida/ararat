@@ -348,7 +348,7 @@ func popupDispatchReachesAdoptionAndRootlessDevTools() {
 @Test @MainActor
 func regularWindowRowsPreserveAllUnrelatedRecords() {
     let before = [["item", "existing", "unchanged"], ["window", "root", "unchanged"]]
-    let item = ["item", "new", #"{"id":"new","lifecycle":"Open","membership":{"parent":"today-default"},"kind":{"Tab":{"url":"chrome://newtab/"}}}"#]
+    let item = ["item", "new", #"{"id":"new","lifecycle":"Open","membership":{"parent":"today-default"},"kind":{"Tab":{"url":"about:blank"}}}"#]
     let selected = ["last_selected", "new", "123"]
     let window = ["window", "child", #"{"id":"child","shown_space":"default","selected":"new"}"#]
     let during = before + [item, selected, window]

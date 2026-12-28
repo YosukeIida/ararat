@@ -3,6 +3,55 @@ import AraratEngineAPI
 import AraratKit
 import AraratUI
 
+final class PopupDrawProbe: NSView {
+    var stage = "opening"
+    var reachedTitle = false
+    var drewTitle = false
+    var samples: [String: [[NSRect]]] = [:]
+    private var views: [NSView] = []
+
+    func start(_ bar: PopupBarView, window: NSWindow) {
+        let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        views = types.compactMap { window.standardWindowButton($0) }
+        views.append(bar)
+        if let little = bar as? LittleWindowBarView {
+            views += little.focusButtons.prefix(3).map { $0 as NSView }
+        }
+        views += bar.subviews.filter { $0 is NSTextField || $0 is NSImageView }
+        for view in views {
+            NotificationCenter.default.addObserver(self, selector: #selector(invalidateSample),
+                name: NSView.frameDidChangeNotification, object: view)
+        }
+        frame = NSRect(x: 24, y: window.frame.height - 24, width: 1, height: 1)
+        autoresizingMask = [.minYMargin]
+        bar.superview?.addSubview(self)
+        needsDisplay = true
+    }
+
+    @objc private func invalidateSample() { needsDisplay = true }
+
+    private static func lightsAligned(_ frames: [NSRect]) -> Bool {
+        guard frames.count >= 4, !frames[3].isEmpty else { return false }
+        let bar = frames[3]
+        return zip(frames.prefix(3), [CGFloat(19.5), 42.5, 65.5]).allSatisfy { button, x in
+            !button.isEmpty && abs(button.midX - bar.minX - x) <= 0.5 && abs(button.midY - bar.midY) <= 0.5
+        }
+    }
+
+    var lightsAlignedThroughout: Bool {
+        samples["opening"]?.isEmpty == false && samples.values.joined().allSatisfy { Self.lightsAligned($0) }
+    }
+
+    override func viewWillDraw() {
+        super.viewWillDraw()
+        drewTitle = reachedTitle
+        samples[stage, default: []].append(views.map {
+            $0.isHiddenOrHasHiddenAncestor || $0.alphaValue == 0 || $0.window !== window
+                ? .zero : $0.convert($0.bounds, to: nil)
+        })
+    }
+}
+
 /// P4 item 1: the window moves from the sidebar's empty areas and from the frame around the page
 /// card, and not from a row, a dock cell or a control (the owner, 2026-11-15). Each step posts a
 /// press, two moves and a release at the window server and reads the window's frame: the first
@@ -20,44 +69,15 @@ import AraratUI
 /// same drawn sidebar.
 @MainActor
 final class WindowDragCheckState {
-    struct PrivateLights {
-        struct Button {
-            let visible: Bool
-            let offset: CGFloat?
+    fileprivate var drawProbe: PopupDrawProbe?
 
-            var details: [String: Any] {
-                ["present": offset != nil, "visible": visible, "offset_y": offset.map { $0 as Any } ?? NSNull()]
-            }
-        }
-
-        enum Result { case waiting, ready, timedOut }
-
-        private(set) var start: TimeInterval?
-        private var samples = 0
-        private(set) var details: [String: Any] = [:]
-
-        mutating func sample(_ buttons: [String: Button], at now: TimeInterval) -> Result {
-            let elapsed = now - (start ?? now)
-            let current = buttons.mapValues(\.details)
-            if start == nil {
-                start = now
-                details["first"] = current
-            }
-            samples += 1
-            details["last"] = current
-            details["samples"] = samples
-            details["elapsed_seconds"] = elapsed
-            details["timed_out"] = elapsed >= 2
-            if elapsed >= 2 { return .timedOut }
-            let centered = buttons.count == 3 && buttons.values.allSatisfy { button in
-                guard button.visible, let offset = button.offset else { return false }
-                return abs(offset) <= 0.5
-            }
-            return centered ? .ready : .waiting
-        }
+    func observePopup(_ popup: PopupHost, in window: NSWindow, phase: Int) {
+        guard phase == 6 || phase == 11,
+              let bar = (popup.littleWindow?.bar as PopupBarView?) ?? popup.privateBar else { return }
+        let probe = PopupDrawProbe()
+        drawProbe = probe
+        probe.start(bar, window: window)
     }
-
-    var privateLights = PrivateLights()
 
     /// One posted gesture: where the press lands, how far the pointer travels, and whether the
     /// window is expected to follow it.
@@ -95,7 +115,7 @@ final class WindowDragCheckState {
                           "popup", "popup_drag", "capture_popup", "nested", "nested_drag", "capture_nested",
                           "nested_drag_room", "sibling_keeps_frame",
                           "private_popup", "private_drag", "capture_private", "private_no_frame_save",
-                          "private_no_archive", "private_no_restore"]
+                          "private_no_archive", "private_no_restore", "private_draw_frames", "popup_draw_frames"]
 
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
@@ -306,6 +326,56 @@ extension Runtime {
             post(.leftMouseUp, at: cgScreen(point))
             return true
         }
+        if browserCheckPhase == 6 || browserCheckPhase == 11 {
+            let name = browserCheckPhase == 6 ? "private_draw_frames" : "popup_draw_frames"
+            if check.drawProbe?.stage != "drag" {
+                guard let popup = popups.last, let bar = (popup.littleWindow?.bar as PopupBarView?) ?? popup.privateBar,
+                      let tab = (target?.tabs() as? [any ARTabAPI])?.first, let view = tab.view,
+                      !tab.isLoading, window.isKeyWindow, bar.checkAddressText == "127.0.0.1" else { return }
+                let slide = "Slide 7 640x360"
+                guard let probe = check.drawProbe, probe.window === window else { wait(name); return }
+                if probe.stage == "opening" {
+                    guard tab.title == slide else { return }
+                    probe.stage = "initial"
+                    probe.needsDisplay = true
+                    return
+                }
+                let stages = [("initial", slide), ("title", "Title only"), ("push", "Second"),
+                              ("back", "Back"), ("forward", "Forward"), ("reload", slide)]
+                guard let i = stages.firstIndex(where: { $0.0 == probe.stage }), tab.title == stages[i].1 else {
+                    probe.needsDisplay = true
+                    wait("\(name) \(probe.stage) \(tab.title)")
+                    return
+                }
+                guard probe.drewTitle else {
+                    probe.reachedTitle = true
+                    probe.needsDisplay = true
+                    return
+                }
+                if i + 1 < stages.count {
+                    let next = stages[i + 1].0
+                    let history = next == "back" || next == "forward"
+                        ? popup.littleWindow?.bar.focusButtons[next == "back" ? 0 : 1] : nil
+                    guard history?.isEnabled != false else { return }
+                    let point = appKitScreen(view.convert(NSPoint(x: 40, y: view.bounds.midY), to: nil))
+                    guard NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == window.windowNumber else { return }
+                    probe.stage = next
+                    probe.reachedTitle = false
+                    probe.drewTitle = false
+                    probe.needsDisplay = true
+                    if next == "reload" {
+                        tab.reload()
+                    } else if let history {
+                        history.performClick(nil)
+                    } else {
+                        post(.leftMouseDown, at: cgScreen(point))
+                        post(.leftMouseUp, at: cgScreen(point))
+                    }
+                    return
+                }
+                probe.stage = "drag"
+            }
+        }
         switch browserCheckPhase {
         case 0:
             guard let sidebar, let container, window.isVisible, CheckWindowWait.keyWindowReady(window.isKeyWindow), !sidebar.checkCreateSpace.open,
@@ -358,6 +428,17 @@ extension Runtime {
             browserCheckPhase = 1
         case 1, 7, 12, 15, 18:
             guard ProcessInfo.processInfo.systemUptime >= check.dragDeadline else { wait("drag \(check.stepIndex)"); return }
+            if let probe = check.drawProbe {
+                let name = browserCheckPhase == 7 ? "private_draw_frames" : "popup_draw_frames"
+                let baseline = probe.samples["initial"]?.first ?? []
+                check.details[name] = probe.samples.mapValues { $0.map { $0.map(NSStringFromRect) } }
+                check.mark(name, probe.lightsAlignedThroughout && baseline.count == (browserCheckPhase == 7 ? 6 : 9)
+                    && !baseline.contains(.zero) && probe.samples.allSatisfy { stage, frames in
+                        stage == "opening" || stage == "drag" || frames.allSatisfy { $0 == baseline }
+                    })
+                probe.removeFromSuperview()
+                check.drawProbe = nil
+            }
             let step = check.steps[check.stepIndex]
             let after = window.frame
             // The window follows the motion after the hand-over; whether the window server also
@@ -473,7 +554,7 @@ extension Runtime {
                   let opener = check.opener, opener.title == "Presenter acknowledged",
                   tab.title == "Slide 7 640x360", bar.checkAddressText == "127.0.0.1",
                   let visible = window.screen?.visibleFrame else { wait("private presenter"); return }
-            if check.privateLights.start == nil { popup.rootView.layoutSubtreeIfNeeded() }
+            popup.rootView.layoutSubtreeIfNeeded()
             let card = popup.card.frame
             let step = WindowDragCheckState.Step(name: "private_drag", point: "private",
                                                  delta: NSPoint(x: 60, y: -40), movesWindow: true)
@@ -483,21 +564,10 @@ extension Runtime {
                 wait("private bar unobstructed"); return
             }
             let controls = bar.subviews.contains { $0 is NSButton || ($0 as? NSTextField)?.isEditable == true }
-            let lights: [String: NSWindow.ButtonType] = ["close": .closeButton, "miniaturize": .miniaturizeButton, "zoom": .zoomButton]
-            let buttons = lights.mapValues { type in
-                let button = window.standardWindowButton(type)
-                return WindowDragCheckState.PrivateLights.Button(
-                    visible: button?.isHiddenOrHasHiddenAncestor == false,
-                    offset: button.map { bar.convert($0.bounds, from: $0).midY - bar.bounds.midY })
-            }
-            let result = check.privateLights.sample(buttons, at: ProcessInfo.processInfo.systemUptime)
-            check.details["private_lights"] = check.privateLights.details
-            guard result != .waiting else { wait("private lights"); return }
-            let centered = result == .ready
             check.details["private"] = ["opener": opener.title, "viewport": tab.title, "address": bar.checkAddressText,
-                                        "mask": bar.checkMaskVisible, "controls": controls, "room": room, "lights": centered,
+                                        "mask": bar.checkMaskVisible, "controls": controls, "room": room,
                                         "card": NSStringFromRect(card), "bar": NSStringFromRect(bar.frame)]
-            check.mark("private_popup", room && centered && target.isPrivateWindow() && child?.host?.isPrivateWindow() == true &&
+            check.mark("private_popup", room && target.isPrivateWindow() && child?.host?.isPrivateWindow() == true &&
                        target.profileDirectory() == child?.host?.profileDirectory() && target.checkStockBrowsers() == 0 &&
                        opener.liveId != tab.liveId && opener.view?.window === child?.host?.window() &&
                        popup.littleWindow == nil && littleWindows.isEmpty && !controls && bar.checkMaskVisible &&

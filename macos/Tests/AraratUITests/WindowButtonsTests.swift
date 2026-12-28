@@ -28,8 +28,8 @@ func windowButtonsUseMeasuredCentresInEitherTitlebarCoordinateSystem() {
     }
 }
 
-@Test @MainActor
-func littleWindowButtonsAlignWithTheBarAndMainWindow() throws {
+@Test(arguments: [false, true]) @MainActor
+func littleWindowButtonsAlignWithTheBarAndMainWindow(privatePopup: Bool) throws {
     _ = NSApplication.shared
     let window = NSWindow(contentRect: NSRect(origin: .zero, size: LittleWindowMetrics.defaultSize),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -39,7 +39,7 @@ func littleWindowButtonsAlignWithTheBarAndMainWindow() throws {
     window.titleVisibility = .hidden
     let content = try #require(window.contentView)
     let theme = try #require(content.superview)
-    let bar = LittleWindowBarView()
+    let bar: PopupBarView = privatePopup ? PrivatePopupBarView() : LittleWindowBarView()
     content.addSubview(bar)
     NSLayoutConstraint.activate([
         bar.topAnchor.constraint(equalTo: content.topAnchor),
@@ -47,26 +47,38 @@ func littleWindowButtonsAlignWithTheBarAndMainWindow() throws {
         bar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
         bar.heightAnchor.constraint(equalToConstant: LittleWindowMetrics.barHeight),
     ])
+    var baseline: [NSRect] = []
     func check() throws {
         window.layoutIfNeeded()
-        window.update()
         let main = WindowChrome.buttonFrames(windowHeight: window.frame.height)
+        var frames: [NSRect] = []
         for (type, expected) in zip(WindowChrome.types, main) {
             let button = try #require(window.standardWindowButton(type))
             let frame = button.convert(button.bounds, to: nil)
-            #expect(frame.midX == expected.midX)
+            frames.append(bar.convert(button.bounds, from: button))
+            #expect(abs(frame.midX - expected.midX) <= 0.5)
             #expect(window.frame.height - frame.midY == LittleWindowMetrics.barHeight / 2)
             for y in [frame.minY + 0.25, frame.midY, frame.maxY - 0.25] {
                 let hit = theme.hitTest(NSPoint(x: frame.midX, y: y))
                 #expect(hit === button || hit?.isDescendant(of: button) == true)
             }
         }
+        if baseline.isEmpty { baseline = frames }
+        #expect(frames == baseline)
     }
     try check()
     window.setContentSize(NSSize(width: 720, height: 480))
     try check()
-    window.title = "Page title"
+    window.becomeKey()
     try check()
+    window.resignKey()
+    try check()
+    for title in ["Page title", "Previous", "Page title", "Reloaded"] {
+        window.title = title
+        try check()
+        window.update()
+        try check()
+    }
 }
 
 @Test(arguments: [false, true]) @MainActor

@@ -5,13 +5,13 @@ use ararat_core::{
     model::*,
     storage::Store,
     sync::{
-        initial::{Choice, Choices, Preview, Resolution, preview},
-        merge::LogState,
+        initial::{Choice, Choices, Preview, Resolution, replica_preview},
+        merge::State,
         records::project,
         wire::*,
     },
 };
-use sync_support::{A, apply, fixture, pins, seal, temporary};
+use sync_support::{A, fixture, pins, publish, temporary};
 const NOW: u64 = 1796000000000;
 fn empty_store() -> Workspace {
     let p = temporary("ra");
@@ -59,9 +59,8 @@ fn tabs() -> Workspace {
     }
     w
 }
-fn shared(w: &Workspace) -> LogState {
-    let (epoch, ..) = fixture();
-    let mut s = LogState::default();
+fn shared(w: &Workspace) -> State {
+    let mut s = State::default();
     let ops = project(w).unwrap().into_iter().map(|(key, mut body)| {
         if key.kind == "item" {
             let mut v: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -71,8 +70,7 @@ fn shared(w: &Workspace) -> LogState {
         let verb=if key.kind=="last_selected" {Verb::Put} else {Verb::Create};
         Operation { key, verb, body: Some(body) }
     }).collect();
-    let sealed = seal(&s, &epoch, &A, ops, NOW);
-    apply(&mut s, &epoch, &sealed, NOW);
+    publish(&mut s, 1, ops, NOW);
     s
 }
 fn pair(l: &Workspace, r: &Workspace) -> Choices {
@@ -84,8 +82,8 @@ fn pair(l: &Workspace, r: &Workspace) -> Choices {
     }
     c
 }
-fn run(l: &Workspace, s: &LogState, c: &Choices) -> Result<Preview, String> {
-    preview(fixture().0.group(), l, s, c).map_err(|e| e.0)
+fn run(l: &Workspace, s: &State, c: &Choices) -> Result<Preview, String> {
+    replica_preview(fixture().0.group(), l, c, s, None).map_err(|e| e.0)
 }
 fn res(c: &mut Choices, key: &Key, field: &str, choice: Choice) {
     c.values.push(Resolution {
@@ -272,7 +270,7 @@ fn shortcuts_are_whole_and_one_chord_cannot_claim_two_commands() {
 fn oversized_space_is_reported_as_a_space() {
     let mut w = tabs();
     w.spaces[0].title = "X".repeat(LOG_LIMIT);
-    let p = run(&w, &LogState::default(), &Choices::default()).unwrap();
+    let p = run(&w, &State::default(), &Choices::default()).unwrap();
     assert!(p.too_large.contains(&Key::v1("space", "space-tabs")));
     let review = p.review().unwrap();
     assert_eq!(review["oversized"][0]["allowed"], false);
@@ -430,9 +428,38 @@ fn review_names_additions_preferences_and_moves() {
     assert!(review["questions"].to_string().contains("Spec (renamed)"));
 }
 #[test]
+fn oversized_activity_alone_offers_the_same_action_as_its_tab() {
+    let mut p = run(&arc(), &State::default(), &Choices::default()).unwrap();
+    p.mapping.ids.insert("tab-spec".into(), "copy".into());
+    for (id, name, allowed) in [("tab-spec", "Spec (renamed)", true), ("tab-a", "A", false)] {
+        p.too_large = [Key::v1("last_selected", &p.mapping.id(id))].into();
+        let review = p.review().unwrap();
+        let rows = review["oversized"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["key"], serde_json::json!(Key::v1("item", id)));
+        assert_eq!(rows[0]["name"], name);
+        assert_eq!(rows[0]["allowed"], allowed);
+    }
+}
+
+#[test]
+fn oversized_profile_marker_is_shown_once_with_the_profile() {
+    let mut w = arc();
+    w.rename_profile("Default".into(), "Personal").unwrap();
+    let id = hex(&w.profile_bindings["Default"].0);
+    let mut p = run(&w, &State::default(), &Choices::default()).unwrap();
+    p.too_large = [Key::v1("profile_name", &id), Key::v1("profile_deletion", &id)].into();
+    let review = p.review().unwrap();
+    let rows = review["oversized"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], "Personal");
+    assert_eq!(rows[0]["allowed"], false);
+}
+
+#[test]
 fn oversized_containers_and_panes_cannot_be_excluded() {
     let l = arc();
-    let mut p = run(&l, &LogState::default(), &Choices::default()).unwrap();
+    let mut p = run(&l, &State::default(), &Choices::default()).unwrap();
     for (kind, id, allow) in [
         ("space", "space-work", false),
         (
@@ -456,7 +483,6 @@ fn oversized_containers_and_panes_cannot_be_excluded() {
 
 #[test]
 fn newer_format_and_retired_profile_are_blockers_with_an_exit() {
-    let (epoch, ..) = fixture();
     for retired in [false, true] {
         let w = arc();
         let mut s = shared(&w);
@@ -475,10 +501,7 @@ fn newer_format_and_retired_profile_are_blockers_with_an_exit() {
                 b"{}".to_vec(),
             )
         };
-        let blob = seal(
-            &s,
-            &epoch,
-            &A,
+        publish(&mut s, 2,
             vec![Operation {
                 key,
                 verb: Verb::Create,
@@ -486,7 +509,6 @@ fn newer_format_and_retired_profile_are_blockers_with_an_exit() {
             }],
             NOW + 1,
         );
-        apply(&mut s, &epoch, &blob, NOW + 1);
         let p = run(&w, &s, &Choices::default()).unwrap();
         assert!(!p.ready());
         let review = p.review().unwrap();
@@ -825,12 +847,16 @@ fn a_single_difference_keeps_the_joining_space_and_requires_profile_selection() 
 }
 
 #[test]
-fn a_rule_for_another_profiles_space_cannot_be_approved() {
+fn a_rule_for_another_profiles_space_uses_the_most_recent_space() {
     use ararat_core::routing::{Destination, SpaceTarget};
     let mut local = arc();
     local.routing_rules.get_mut("ararat-default-google-meet").unwrap().rule.destination =
         Destination::Space(SpaceTarget::Space("space-home".into()));
-    assert!(run(&local, &LogState::default(), &Choices::default()).is_err());
+    let preview = run(&local, &State::default(), &Choices::default()).unwrap();
+    let batches: Vec<Vec<Operation>> = serde_json::from_value(serde_json::to_value(preview).unwrap()["batches"].take()).unwrap();
+    let rule = batches.iter().flatten().find(|op| op.key.id == "ararat-default-google-meet").unwrap();
+    let body: serde_json::Value = serde_json::from_slice(rule.body.as_ref().unwrap()).unwrap();
+    assert_eq!(body["destination"]["type"], "most_recent");
 }
 
 #[test]

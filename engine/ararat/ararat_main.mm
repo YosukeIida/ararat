@@ -665,6 +665,7 @@ void* AraratRequestHost(AraratHostKind kind, bool off_the_record, void* profile,
 __attribute__((visibility("default"))) int AraratMain(int argc, const char** argv, const AraratCallbacks* callbacks) {
   AraratInstallVideoOverlayWindow();
   g_ararat_callbacks = callbacks ? *callbacks : AraratCallbacks{};
+  g_ararat_restore_session_data = g_ararat_callbacks.restore_session_data;
   CheckGuards(argc, argv);
   g_ararat_safe_storage_startup = [] {
     const auto* command = base::CommandLine::ForCurrentProcess();

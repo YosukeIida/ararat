@@ -342,7 +342,7 @@ private func forgedRepliesOfferNoRepair(_ message: String) async throws {
     mac.store.pollError = .Store(message: message)
     await mac.tick()
     #expect(mac.store.checks == 1 && mac.model.status.damage == nil && mac.shown("sync-repair") == nil)
-    #expect((mac.model.status.restoredWriter != nil) == (message == "Restored sync writer"))
+    #expect((mac.model.status.restoredWriter != nil) == (SyncIssue(message) == .restored))
     #expect(await mac.perform { try $0.repairSync(.position) } != nil)
     #expect(mac.log.events.isEmpty)
 }
@@ -447,6 +447,29 @@ private extension RepairMac {
         let proof = "829820" + String(repeating: "00", count: 32) + "80"
         try edit("INSERT INTO sync_retirement VALUES(1, X'\(id)', X'\(proof)')")
     }
+}
+
+@Test(arguments: ["both", "group", "different"]) @MainActor
+private func recoveryAfterKeysReturn(_ returned: String) async throws {
+    let mac = try RepairMac()
+    defer { mac.model.detach() }
+    try mac.recordMovedPairing()
+    try mac.slot.remove(.group)
+    try mac.slot.recoverySave(expected: nil, next: Data([9]))
+    if returned == "group" { try mac.platform.removePins() }
+    let data = returned == "different" ? Data([0]) : group
+    try mac.slot.save(data)
+    try mac.reopen()
+    await mac.tick()
+    #expect(try mac.slot.read() == data)
+    #expect(try mac.slot.recoveryRead() == Data([9]))
+    if returned == "different" {
+        #expect(throws: (any Error).self) { try mac.slot.recoverySave(expected: Data([9]), next: Data([10])) }
+    } else {
+        try mac.slot.recoverySave(expected: Data([9]), next: Data([10]))
+        #expect(try mac.slot.recoveryRead() == Data([10]))
+    }
+    #expect(mac.store.snapshot(windowId: "w").spaces.map(\.id) == mac.tabs)
 }
 
 @Test @MainActor
@@ -583,6 +606,28 @@ private func pairingWithANewGroupRetriesWhileOffline(_ cancelled: Bool, busy: Bo
     #expect(mac.shown("sync-error") == expected)
     if busy { #expect(mac.model.status.retryAt != nil) }
     #expect(mac.slot.contains(.pairing) && mac.shown("sync-cancel-pairing") != nil)
+}
+
+@Test @MainActor
+private func returnedKeysWaitAMinuteBetweenAutomaticRetirementChecks() async throws {
+    let mac = try RepairMac()
+    defer { mac.model.detach() }
+    try mac.recordMovedPairing()
+    try mac.joinNewGroup()
+    let checks = RepairLog()
+    mac.platform.relay = { request in
+        if request.url.contains("/v1/retired/") { try checks.record("retired") }
+        return SyncHttpResponse(retryAfter: nil, status: 404, body: Data())
+    }
+    let start = ContinuousClock.now
+    for i in 0..<12 { _ = await mac.perform { $0.tick(now: start + .seconds(5 * i)) } }
+    #expect(mac.model.status.error == WorkspaceSyncStatus.keysReturned)
+    #expect(checks.events.count == 1)
+    _ = await mac.perform { $0.tick(now: start + .seconds(60)) }
+    #expect(checks.events.count == 2)
+    await mac.tick()
+    #expect(checks.events.count == 3)
+    #expect(await mac.perform { try $0.cancelPairing() } == nil)
 }
 
 @Test(arguments: ["offline", "500", "401", "403", "426", "429", "forged"]) @MainActor
@@ -966,7 +1011,7 @@ private enum Stopped: String, CaseIterable, Sendable {
     func archived(after hours: UInt64, wallOnly: Bool = false) throws -> Bool {
         if !wallOnly { mac.platform.millis += hours * 3_600_000 }
         let wall = UInt64(Date().timeIntervalSince1970 * 1000) + hours * 3_600_000
-        _ = try mac.store.liveAutoArchive(windowId: "w", now: wall)
+        _ = try mac.store.liveAutoArchive(windowId: "w", now: wall, media: [])
         return mac.store.snapshot(windowId: "w").archive.contains { $0.id == idle }
     }
 

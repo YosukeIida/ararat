@@ -57,7 +57,7 @@ def regular_window_rows:
     ([$r.rows_after[] | select(.[0:2] != $closed_frame)] | sort) and
   ([$r.rows_during[] | select(.[0:2] == $item) | .[2] | fromjson][0] |
     .id == $r.child_item_id and .lifecycle == "Open" and .membership.parent == "today-default" and
-    (.kind.Tab.url | type == "string" and (. == "" or startswith("chrome://newtab/")))) and
+    (.kind.Tab.url | type == "string" and (. == "" or . == "about:blank"))) and
   ([$r.rows_during[] | select(.[0:2] == $window) | .[2] | fromjson][0] |
     .id == $r.child_window_id and .shown_space == "default" and .selected == $r.child_item_id);
 def state_ok($s):

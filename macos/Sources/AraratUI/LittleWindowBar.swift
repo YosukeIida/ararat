@@ -449,24 +449,49 @@ public class PopupBarView: NSView {
         ])
     }
 
-    public override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
+    private var buttonConstraints: [NSLayoutConstraint] = []
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        releaseButtons()
         let center = NotificationCenter.default
-        for name in [NSWindow.didUpdateNotification, NSWindow.didResizeNotification,
-                     NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
-                     NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification,
-                     NSWindow.didExitFullScreenNotification] {
-            center.removeObserver(self, name: name, object: nil)
-            if let window {
-                center.addObserver(self, selector: #selector(layoutWindowButtons), name: name, object: window)
-            }
-        }
-        layoutWindowButtons()
+        center.removeObserver(self, name: NSWindow.willEnterFullScreenNotification, object: window)
+        center.removeObserver(self, name: NSWindow.didExitFullScreenNotification, object: window)
+        super.viewWillMove(toWindow: newWindow)
     }
 
-    @objc private func layoutWindowButtons() {
-        guard let window, !window.styleMask.contains(.fullScreen) else { return }
-        WindowChrome.layout(window: window, lights: nil, centerFromTop: LittleWindowMetrics.barHeight / 2)
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(releaseButtons), name: NSWindow.willEnterFullScreenNotification, object: window)
+        center.addObserver(self, selector: #selector(pinButtons), name: NSWindow.didExitFullScreenNotification, object: window)
+        if !window.styleMask.contains(.fullScreen) { pinButtons() }
+    }
+
+    @objc private func releaseButtons() {
+        guard !buttonConstraints.isEmpty else { return }
+        NSLayoutConstraint.deactivate(buttonConstraints)
+        for type in WindowChrome.types {
+            window?.standardWindowButton(type)?.translatesAutoresizingMaskIntoConstraints = true
+        }
+        buttonConstraints.removeAll()
+    }
+
+    @objc private func pinButtons() {
+        guard let window, buttonConstraints.isEmpty else { return }
+        let frames = WindowChrome.buttonFrames(windowHeight: LittleWindowMetrics.barHeight,
+                                               centerFromTop: LittleWindowMetrics.barHeight / 2)
+        for (type, frame) in zip(WindowChrome.types, frames) {
+            guard let button = window.standardWindowButton(type), let parent = button.superview else { continue }
+            button.translatesAutoresizingMaskIntoConstraints = false
+            buttonConstraints += [
+                button.centerXAnchor.constraint(equalTo: parent.leftAnchor, constant: frame.midX),
+                button.centerYAnchor.constraint(equalTo: parent.topAnchor, constant: frame.midY),
+                button.widthAnchor.constraint(equalToConstant: frame.width),
+                button.heightAnchor.constraint(equalToConstant: frame.height),
+            ]
+        }
+        NSLayoutConstraint.activate(buttonConstraints)
     }
 
     public override func hitTest(_ point: NSPoint) -> NSView? {
@@ -511,9 +536,9 @@ public final class PrivatePopupBarView: PopupBarView {
             glyph.widthAnchor.constraint(equalToConstant: 16),
             glyph.heightAnchor.constraint(equalToConstant: 16),
             glyph.centerYAnchor.constraint(equalTo: centerYAnchor),
-            glyph.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: LittleWindowMetrics.profileInset),
-            address.leadingAnchor.constraint(equalTo: glyph.trailingAnchor, constant: 8),
-            address.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            glyph.leftAnchor.constraint(greaterThanOrEqualTo: leftAnchor, constant: LittleWindowMetrics.profileInset),
+            address.leftAnchor.constraint(equalTo: glyph.rightAnchor, constant: 8),
+            address.rightAnchor.constraint(lessThanOrEqualTo: rightAnchor, constant: -8),
             address.centerYAnchor.constraint(equalTo: centerYAnchor),
             center,
         ])

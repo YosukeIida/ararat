@@ -81,6 +81,7 @@ pub struct SyncReplicaRecoverySelection {
 pub enum SyncReplicaRecoveryStep {
     Pending,
     Review,
+    Retired,
     NeedsApproval { initial: SyncInitialPreview, not_removed: Vec<Vec<u8>> },
     Installed,
     Cancelled,
@@ -321,6 +322,14 @@ impl SyncReplicaRecovery {
 
 #[uniffi::export]
 impl WorkspaceStore {
+    pub fn newer_recovery_writer(&self, platform: Arc<dyn SyncPlatform>) -> Result<Option<Vec<u8>>, CoreError> {
+        self.admit(true)?;
+        let Some(bytes) = platform.recovery_read()?.map(Zeroizing::new) else { return Ok(None) };
+        let p = decode(&bytes)?;
+        if p.credentials.is_some() { return Ok(None); }
+        Ok(p.plan.newer_writer(&self.store, &p.keys()).map(|id| id.to_vec()))
+    }
+
     pub fn can_cancel_replica_recovery(&self, platform: Arc<dyn SyncPlatform>) -> Result<bool, CoreError> {
         self.admit(true)?;
         let Some(bytes) = platform.recovery_read()?.map(Zeroizing::new) else { return Ok(false) };
@@ -329,18 +338,19 @@ impl WorkspaceStore {
     }
 
     pub fn retry_replica_recovery(&self, platform: Arc<dyn SyncPlatform>) -> Result<SyncReplicaRecoveryStep, CoreError> {
-        self.resume_recovery(None, None, true, false, platform)
+        self.resume_recovery(None, None, true, false, None, platform)
     }
 
-    pub fn preview_recovered_merge(&self, backup: String, choices: String, platform: Arc<dyn SyncPlatform>) -> Result<SyncInitialPreview, CoreError> {
-        match self.resume_recovery(None, Some((backup, choices)), false, false, platform)? {
-            SyncReplicaRecoveryStep::NeedsApproval { initial, .. } => Ok(initial),
+    pub fn preview_recovered_merge(&self, backup: String, choices: String, platform: Arc<dyn SyncPlatform>) -> Result<Option<SyncInitialPreview>, CoreError> {
+        match self.resume_recovery(None, Some((backup, choices)), false, false, None, platform)? {
+            SyncReplicaRecoveryStep::NeedsApproval { initial, .. } => Ok(Some(initial)),
+            SyncReplicaRecoveryStep::Retired => Ok(None),
             _ => Err(invalid("Recovery changed.")),
         }
     }
 
-    pub fn cancel_replica_recovery(&self, platform: Arc<dyn SyncPlatform>) -> Result<SyncReplicaRecoveryStep, CoreError> {
-        self.resume_recovery(None, None, false, true, platform)
+    pub fn cancel_replica_recovery(&self, previous: Option<Vec<u8>>, platform: Arc<dyn SyncPlatform>) -> Result<SyncReplicaRecoveryStep, CoreError> {
+        self.resume_recovery(None, None, false, true, previous, platform)
     }
 
     pub fn advance_replica_recovery(
@@ -348,14 +358,14 @@ impl WorkspaceStore {
         approval: Option<SyncInitialApproval>,
         platform: Arc<dyn SyncPlatform>,
     ) -> Result<SyncReplicaRecoveryStep, CoreError> {
-        self.resume_recovery(approval, None, false, false, platform)
+        self.resume_recovery(approval, None, false, false, None, platform)
     }
 }
 
 impl WorkspaceStore {
     fn resume_recovery(
         &self, approval: Option<SyncInitialApproval>, preview: Option<(String, String)>,
-        retry: bool, cancel: bool, platform: Arc<dyn SyncPlatform>,
+        retry: bool, cancel: bool, previous: Option<Vec<u8>>, platform: Arc<dyn SyncPlatform>,
     ) -> Result<SyncReplicaRecoveryStep, CoreError> {
         self.admit(true)?;
         let mut bytes = Zeroizing::new(
@@ -371,17 +381,29 @@ impl WorkspaceStore {
             if p.credentials.is_some() || !p.plan.can_cancel(&self.store, &p.keys()) {
                 return Err(invalid("Confirm recovery status before cancelling"));
             }
-            if !p.cancelling {
+            if let Some(writer) = p.plan.newer_writer(&self.store, &p.keys()) {
+                if let Some(raw) = &previous && sync_credential_device(raw.clone())? != writer {
+                    return Err(invalid("Sync credentials changed."));
+                }
+            } else if !p.cancelling {
                 bytes = update(&bytes, platform.as_ref(), |saved| saved.cancelling = true)?;
                 p.cancelling = true;
             }
         }
         let c = &p.candidate;
         let keys = p.keys();
-        if preview.is_some() && (p.credentials.is_none() || self.store.replica_active() && !self.store.replica_retired()?) {
+        let installed = self.store.replica_active() && !self.store.moved_pairing()?
+            && !(p.credentials.is_some() && self.store.missing_key_writer()?.is_some()) && !self.store.replica_retired()?;
+        if preview.is_some() && (p.credentials.is_none() || installed) {
             return Err(invalid("Recovery changed."));
         }
-        if !self.store.replica_active() || self.store.replica_retired()? {
+        if !installed {
+            if let Some(saved) = &p.credentials {
+                c.check_group(&saved.origin, saved.generation, saved.operator, saved.group, saved.genesis)?;
+                if saved.signing != c.signing || saved.sealing != c.sealing {
+                    return Err(invalid("Recovery credentials changed."));
+                }
+            }
             let adapter = ReplicaTransport(Platform(platform.clone()));
             let client = Client::new(
                 &adapter,
@@ -395,15 +417,19 @@ impl WorkspaceStore {
                 platform.recovery_clear(bytes.to_vec())?;
                 return Ok(SyncReplicaRecoveryStep::Review);
             }
-            let cancelling = p.cancelling;
+            let cancelling = p.credentials.is_none() && (cancel || p.cancelling);
             let mut discard = cancelling;
-            let retry_error = |error: StoreError| {
+            let retry_error = |mut error: StoreError| {
                 if matches!(error.1, StoreFailure::Http(409, None))
                     && let Err(reason) = p.plan.check_conflict(&client, &c.operator)
                 {
-                    return recovery_error(reason);
+                    error = reason;
                 }
-                recovery_error(error)
+                if matches!(error.1, StoreFailure::RelayGenerationChanged | StoreFailure::Http(403, _)) {
+                    p.plan.review_retirement(&self.store, &client, &keys, &c.operator).map_err(recovery_error)?;
+                    return Ok(SyncReplicaRecoveryStep::Retired);
+                }
+                Err(recovery_error(error))
             };
             if retry && !cancelling && p.credentials.is_none() && p.plan.can_cancel(&self.store, &keys) {
                 match p.plan.retry(&self.store, &client, &keys, &c.operator, Path::new(&p.backup), &parse_json(&p.choices)?) {
@@ -411,10 +437,15 @@ impl WorkspaceStore {
                     Err(StoreError(_, StoreFailure::JoinChanged | StoreFailure::Http(401 | 404, _))) => {
                         discard = true;
                     }
-                    Err(error) => return Err(retry_error(error)),
+                    Err(error) => return retry_error(error),
                 }
             }
             let mut removed = None;
+            let mut retired = false;
+            let previous = previous.map(Credentials::read).transpose()?
+                .filter(|old| c.check_group(&old.origin, old.generation, old.operator, old.group, old.genesis).is_ok())
+                .map(|old| Client::new(&adapter, &c.origin, c.group, c.generation, Zeroizing::new(old.signing)))
+                .transpose()?;
             let done = match p
                 .plan
                 .advance_with(
@@ -424,6 +455,9 @@ impl WorkspaceStore {
                     &c.operator,
                     Path::new(&p.backup),
                     discard,
+                    p.credentials.as_ref().map(|saved| saved.epoch),
+                    previous.as_ref(),
+                    &mut retired,
                     |fingerprint| {
                         removed = Some(update(&bytes, platform.as_ref(), |saved| saved.removed = Some(fingerprint))?);
                         Ok(())
@@ -438,7 +472,14 @@ impl WorkspaceStore {
                     } else if cancelling {
                         platform.recovery_clear(bytes.to_vec())?;
                         return Ok(SyncReplicaRecoveryStep::Cancelled);
-                    } else if p.credentials.is_none() && p.plan.can_cancel(&self.store, &keys) {
+                    } else if retired {
+                        if p.credentials.is_some() {
+                            update(&bytes, platform.as_ref(), |saved| saved.credentials = None)?;
+                        }
+                        return Ok(SyncReplicaRecoveryStep::Retired);
+                    } else if p.credentials.is_some() {
+                        return Err(invalid("Ararat can’t verify the old sync group. Your edits stay on this Mac. Resume recovery to check again."));
+                    } else if p.plan.can_cancel(&self.store, &keys) {
                         let result = p.plan.refresh(
                             &self.store, &client, &keys, &c.operator, Path::new(&p.backup),
                             &parse_json(&p.choices)?, |plan, approval| {
@@ -451,7 +492,7 @@ impl WorkspaceStore {
                         match result {
                             Ok(true) => return Ok(SyncReplicaRecoveryStep::Pending),
                             Ok(false) | Err(StoreError(_, StoreFailure::JoinChanged | StoreFailure::Http(401 | 404, _))) => (),
-                            Err(error) => return Err(retry_error(error)),
+                            Err(error) => return retry_error(error),
                         }
                     }
                     return Ok(SyncReplicaRecoveryStep::Review);

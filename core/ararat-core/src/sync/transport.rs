@@ -149,8 +149,10 @@ fn rotation_expiry(value: &Value, signed_at: u64) -> Result<u64> {
     Ok(expires)
 }
 
+#[derive(Clone)]
 pub struct Client<'a> {
     transport: &'a dyn Transport,
+    cancelling_recovery: bool,
     pair_version: &'static str,
     origin: String,
     group: Group,
@@ -200,6 +202,7 @@ impl<'a> Client<'a> {
         validate_origin(origin)?;
         Ok(Self {
             transport,
+            cancelling_recovery: false,
             origin: origin.into(),
             group,
             generation,
@@ -249,7 +252,7 @@ impl<'a> Client<'a> {
         }
         let (seconds, generation, time) = self.relay_time()?;
         if generation != self.generation {
-            return Err(invalid("Relay generation changed"));
+            return Err(crate::storage::StoreError("Relay generation changed".into(), crate::storage::StoreFailure::RelayGenerationChanged));
         }
         if let Some(time) = time && let Some((clock, _)) = self.transport.relay_clock() {
             clock.0.lock().unwrap().insert(key, RelaySample { time, after_401 });
@@ -267,6 +270,10 @@ impl<'a> Client<'a> {
         let time = Sample { reading, relay_millis };
         *clock.1.lock().unwrap() = Some(time.clone());
         Ok((seconds, generation, Some(time)))
+    }
+
+    pub(super) fn for_recovery_cancel(&self) -> Self {
+        Self { cancelling_recovery: true, ..self.clone() }
     }
 
     pub fn verify_retirement(&self, operator: &Device) -> Result<()> {
@@ -788,6 +795,7 @@ impl<'a> Client<'a> {
             return Ok(first);
         }
         let now = self.fetch_time(true).map_err(|error| match error.1 {
+            crate::storage::StoreFailure::RelayGenerationChanged if self.cancelling_recovery => error,
             crate::storage::StoreFailure::Http(429, _) => error,
             _ => super::Error::network(),
         })?;

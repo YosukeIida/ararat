@@ -1,3 +1,6 @@
+use ararat_core::sync;
+#[path = "../fixtures/rotation.rs"]
+mod rotation_fixture;
 use super::*;
 use ararat_core::model::{ProfileName, Workspace};
 use ararat_core::sync::{
@@ -84,6 +87,9 @@ impl Transport for Relay {
                 (self.relay_time.get() * 1000).to_string(),
             ));
             return CurlTransport(loopback()).execute(request);
+        }
+        if path.starts_with("/v1/retired/") {
+            return CurlTransport(loopback()).execute(r);
         }
         assert!(path.starts_with("/v2/"));
         let action = path.rsplit('/').next().unwrap();
@@ -1262,13 +1268,14 @@ fn receipt_fork_and_unrecognized_local_commit_preserve_queue() {
     first.queue(vec![edit("fork")], vec![]).unwrap();
     assert_eq!(run(&mut first, &relay, A).unwrap(), Progress::Current);
     let original = relay.commits.borrow()[0].clone();
-    for (expected, pending) in [("Receipt fork", false), ("Restored sync writer", true), ("Restored sync writer", false)] {
+    use ararat_core::storage::StoreFailure::{Other, RestoredWriter};
+    for (expected, pending) in [(Other, false), (RestoredWriter, true), (RestoredWriter, false)] {
         let local = Connection::open_in_memory().unwrap();
         let saved = MemoryPins::default();
         start(&local, &saved, A);
         let mut mac = Replica::open(&local, &saved).unwrap();
         mac.queue(vec![edit("original")], vec![]).unwrap();
-        if expected == "Receipt fork" {
+        if expected == Other {
             relay.substitute.replace(relay.commits.borrow_mut().pop());
         } else if pending {
             let offline = LocalState::default();
@@ -1276,11 +1283,13 @@ fn receipt_fork_and_unrecognized_local_commit_preserve_queue() {
             assert_eq!(run(&mut mac, &offline, A).unwrap_err().0, "offline");
             relay.restarts.set(0);
         }
-        assert_eq!(run(&mut mac, &relay, A).unwrap_err().0, expected);
+        let error = run(&mut mac, &relay, A).unwrap_err();
+        assert_eq!(error.1, expected);
+        if expected == Other { assert_eq!(error.0, "Receipt fork"); }
         drop(mac);
-        if expected == "Restored sync writer" {
+        if expected == RestoredWriter {
             let reopened = Replica::open(&local, &saved).and_then(|mut m| run(&mut m, &relay, A));
-            assert_eq!(reopened.unwrap_err().0, expected);
+            assert_eq!(reopened.unwrap_err(), error);
             assert_eq!(&*relay.commits.borrow(), &[original.clone()]);
             let proof: Vec<u8> = local.query_row(
                 "DELETE FROM sync_restored_copy RETURNING proof", [], |r| r.get(0),
@@ -1550,8 +1559,8 @@ fn membership_proof_resumes_in_same_epoch() {
 fn transition(case: &str) {
     use ararat_core::sync::{
         crypto::item::hash_value,
-        membership::{DeviceRotation, Genesis},
-        merge::LogState,
+        membership::{Genesis},
+
     };
     let genesis = Genesis::generate("https://example.com".into(), [1; 16]).unwrap();
     let epoch = genesis.epoch().unwrap();
@@ -1665,31 +1674,22 @@ fn transition(case: &str) {
     };
     let prior = Manifest::from_signed(&public_key(&seed), &encode(&parent)).unwrap();
     let peer = DeviceKeys::generate().unwrap();
-    let proposal = if membership {
-        Proposal::add(
+    let (proposal, content) = if membership {
+        (Proposal::add(
             &epoch,
             &genesis.secrets,
             peer.admit(&AdmissionTarget::current(&epoch), None).unwrap(),
             None,
         )
-        .unwrap()
+        .unwrap(), *genesis.secrets.content)
     } else {
-        Proposal::rotate(DeviceRotation {
-            epoch: &epoch,
-            author: &genesis.keys,
-            selection: RecoverySelection {
+        let (proposal, secrets) = rotation_fixture::rotate(&epoch, &genesis.keys, RecoverySelection {
                 lost: &[],
                 keep: &[],
-            },
-            lease: [5; 16],
-            snapshot_id: [6; 16],
-            cut: &LogState::default(),
-        })
-        .unwrap()
+            })
+        .unwrap();
+        (proposal, *secrets.content)
     };
-    let content = proposal
-        .rotation
-        .map_or(*genesis.secrets.content, |p| *p.secrets.content);
     let next = Epoch::verify_roster(
         &[genesis.roster, proposal.roster],
         epoch.group(),
@@ -1881,8 +1881,8 @@ fn transition(case: &str) {
 
 use ararat_core::sync::{
     crypto::item::hash_value,
-    membership::{DeviceRotation, Genesis},
-    merge::LogState,
+    membership::{Genesis},
+
 };
 
 fn roster_scope(e: &Epoch) -> Value {
@@ -2064,17 +2064,10 @@ fn rotation_removing_this_device_stops_before_activation() {
     let db = Connection::open_in_memory().unwrap();
     let pins = MemoryPins::default();
     install_pair(&db, &pins, &epoch, &head, [a, b], b);
-    let proposal = Proposal::rotate(DeviceRotation {
-        epoch: &epoch,
-        author: &genesis.keys,
-        selection: RecoverySelection {
+    let (proposal, secrets) = rotation_fixture::rotate(&epoch, &genesis.keys, RecoverySelection {
             lost: &[device(&b)],
             keep: &[],
-        },
-        lease: [5; 16],
-        snapshot_id: [6; 16],
-        cut: &LogState::default(),
-    })
+        })
     .unwrap();
     history.push(proposal.roster);
     let next = Epoch::verify_roster(
@@ -2082,7 +2075,7 @@ fn rotation_removing_this_device_stops_before_activation() {
         epoch.group(),
         GENERATION,
         public_key(&a),
-        &proposal.rotation.unwrap().secrets.content,
+        &secrets.content,
     )
     .unwrap();
     let dir = Directory {
@@ -4313,7 +4306,12 @@ mod restore_notices {
                 128,
                 &restored,
             );
-            assert!(out.is_ok() && Replica::open(&p.a, &p.pa).unwrap().notices().is_empty());
+            out.unwrap();
+            let mac = Replica::open(&p.a, &p.pa).unwrap();
+            assert_eq!(mac.notices().len(), usize::from(rename));
+            if rename {
+                assert!(matches!(&mac.notices()[0], Notice::RestoreDiscarded { title, .. } if title == "Renamed"));
+            }
         }
     }
 

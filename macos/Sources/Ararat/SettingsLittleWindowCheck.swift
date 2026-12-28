@@ -155,11 +155,14 @@ extension Runtime {
                 return
             }
             let destinationTab = (host?.tabs() as? [any ARTabAPI])?.first { $0.liveId == check.littlePageLive }
-            let row = snapshot.spaces.flatMap { $0.today }.first { $0.id == opened.item }
+            check.closeAfterWaits += 1
+            guard let row = snapshot.spaces.flatMap({ $0.today }).first(where: { $0.id == opened.item }) else {
+                note("the opened tab has no sidebar row yet"); return
+            }
             // M3: the window that stays is the empty start, not a second request for the page.
             let emptyStart = tab.url == "about:blank" && !surviving.bar.checkOpenEnabled
                 && surviving.bar.checkAddressText == URLFieldContent.placeholderText
-            var details: [String: Any] = ["space": opened.space, "row": row?.url ?? "",
+            var details: [String: Any] = ["space": opened.space, "row": row.url ?? "", "row_waits": check.closeAfterWaits - 1,
                                           "windows": owner.littleWindows.count,
                                           "surviving_page": tab.url ?? "",
                                           "surviving_open_enabled": surviving.bar.checkOpenEnabled,
@@ -169,7 +172,7 @@ extension Runtime {
             details["kind"] = surviving === opening ? "same" : "reopened"
             check.details["close_after"] = details
             check.report("close_after_keeps", opened.space == check.littleSpaceID
-                         && row?.url == check.littlePageURL && destinationTab != nil
+                         && row.url == check.littlePageURL && destinationTab != nil
                          && destinationTab?.navigationCount == 0 && snapshot.shownSpaceId == check.littleSpaceID
                          && surviving !== opening && emptyStart)
             trace("remember off")

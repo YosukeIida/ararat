@@ -32,6 +32,9 @@ private final class MatrixFakeTab: NSObject {
         owner?.active = itemId
         owner?.activated.append(command)
     }
+    @objc var audible: Bool { playing }
+    @objc var audioMuted = false
+    @objc var capturingMedia = false
     var playing = false
     var didClose = false
     @objc(closeWithCommandId:) func close(_ command: String) { owner?.closed.append(command) }
@@ -65,6 +68,7 @@ private final class MatrixFakeHost: NSObject {
     var activated: [String] = []
     var closed: [String] = []
     var opened: [String] = []
+    var lastOpenedURL: String?
     var backgroundOpened: [String] = []
     var refuseBackground = false
     var splitFrames: [String: NSValue] = [:]
@@ -137,6 +141,7 @@ private final class MatrixFakeHost: NSObject {
     func open(_ url: String, command: String, item: String, profile: String, external: Bool, untrusted: Bool, historyStamp: UInt64) -> Bool {
         openAttempts += 1
         if refuseOpen { return false }
+        lastOpenedURL = url
         if deferOpen {
             pendingOpens[command] = item
             opened.append(command)
@@ -2023,6 +2028,35 @@ func splitCommandsCreatesAndSelectsItsKeyTabOnceWithoutAnEngineSnapshot() async 
 }
 
 @Test @MainActor
+func standaloneNewTabReopensWhenSelectedAtRelaunch() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let session = WorkspaceSession()
+    let engine = try EngineAdapter(path: directory.appendingPathComponent("db").path, windowID: "restore", card: NSView(), session: session)
+    let (fake, host) = matrixFake()
+    let url = "chrome://newtab/"
+    let saved = try session.queue.sync { try #require(try session.store?.createTab(windowId: "restore", url: url)) }
+    let item = try #require(saved.selectedId)
+    let rows = saved.spaces.flatMap(\.today)
+    #expect(rows.contains { $0.id == item && $0.url == url })
+    #expect(session.queue.sync { session.store?.restorationCandidate(windowId: "restore")?.id } == item)
+    var completed = false
+    session.restoringWindows = ["restore"]
+    session.finishCrashRecovery = { completed = true }
+    engine.attach(host)
+    engine.restoreSelection()
+    try await matrixWait { fake.opened.count == 1 }
+    engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: "restore", epoch: 1, rev: 0, command: fake.opened[0]))
+    try await matrixWait { completed }
+    #expect(fake.active == item)
+    #expect(fake.lastOpenedURL == url)
+    fake.active = "link"
+    #expect(engine.pageMatchesSyncSelection(item, rows: rows))
+    engine.shutdown()
+}
+
+@Test @MainActor
 func splitRestorationFinishesAfterAllMembersHaveOpened() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -3253,8 +3287,32 @@ func changedProfileClosesSelectedSplitAndPlayingPageInAnotherWindow() async thro
     #expect(a.entries.first?.profile == "Profile 1")
 }
 
+@Test @MainActor
+func archiveChecksOtherWindowsBeforeTheFirstSidebarUpdate() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let engine = try EngineAdapter(path: dir.appendingPathComponent("db").path, windowID: "second", card: NSView(), session: session)
+    defer { engine.shutdown() }
+    let (host, api) = matrixFake()
+    engine.attach(api)
+    let page = MatrixFakeTab(item: "music", live: "page", profile: "Default", owner: host)
+    host.entries = [page]
+    page.playing = true
+    #expect(engine.rowStates.isEmpty)
+    #expect(session.mediaItems() == ["music"])
+    page.audioMuted = true
+    #expect(session.mediaItems().isEmpty)
+    page.playing = false
+    page.capturingMedia = true
+    #expect(session.mediaItems() == ["music"])
+    host.entries = []
+    #expect(session.mediaItems().isEmpty)
+}
+
 private final class ExpiringStore: WorkspaceStore, @unchecked Sendable {
-    override func liveAutoArchive(windowId: String, now: UInt64) throws -> LiveBatch? {
+    override func liveAutoArchive(windowId: String, now: UInt64, media: [String]) throws -> LiveBatch? {
         LiveBatch(snapshot: snapshot(windowId: windowId), targets: [])
     }
 

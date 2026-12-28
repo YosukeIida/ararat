@@ -297,7 +297,8 @@ fn every_short_sequence(order: Order) {
         if restored {
             assert!((kept, notices) == (2, 0) || (kept, notices) == (0, 1), "{order:?} {steps:?} kept={kept} notices={notices}");
         } else {
-            assert_eq!(notices, 0, "{order:?} {steps:?}");
+            let lost_name = order.clear_first && !order.shared_archived && toggles == 0 && !unchanged;
+            assert_eq!(notices, usize::from(lost_name), "{order:?} {steps:?}");
             if unchanged || order.clear_first { assert_eq!(kept, 0, "{order:?} {steps:?}"); }
         }
     }
@@ -310,4 +311,36 @@ fn only_a_restore_outlasts_a_clear_in_every_short_sequence() {
         let lost_request = (held ^ shared_archived ^ clear_first).then_some(3);
         scope.spawn(move || every_short_sequence(Order { held, shared_archived, clear_first, single: shared_archived ^ clear_first, lost_request }));
     });
+}
+
+#[test]
+fn a_remote_clear_keeps_the_unsent_name_or_url_until_dismissed() {
+    for rename in [true, false] {
+        let mut s = Scene::new(Row::Tab, false);
+        let row = s.row.clone();
+        s.world.macs[1].edit(|w| w.archive_item(&row).unwrap());
+        s.clear(false);
+        s.world.send(1);
+        let url = if rename { "https://first.test" } else { "https://edited.test/" };
+        s.world.macs[0].edit(|w| if rename {
+            w.rename_tab(&row, "Edited").unwrap()
+        } else {
+            w.set_tab_url(&row, url).unwrap()
+        });
+        s.world.reopen(0);
+        s.world.settle().unwrap();
+        assert_eq!(s.kept(), [0; 2]);
+        s.world.reopen(0);
+        s.world.receive(0).unwrap();
+        s.world.macs[0].store().with_replica(|r| {
+            assert!(matches!(r.notices(), [Notice::RestoreDiscarded {
+                key, title, url: Some(saved), reason: RestoreLoss::RemoteDeletion,
+            }] if key.id == row && saved == url && (!rename || title == "Edited")), "{:?}", r.notices());
+            r.dismiss_restores(r.restore_offset(), 1)
+        }).unwrap();
+        s.world.reopen(0);
+        s.world.receive(0).unwrap();
+        assert!(s.lost().is_empty());
+        assert!(s.world.macs[1].store().with_replica(|r| Ok(r.notices().is_empty())).unwrap());
+    }
 }

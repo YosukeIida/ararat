@@ -1,3 +1,6 @@
+use crate::sync;
+#[path = "../../../tests/fixtures/rotation.rs"]
+mod rotation_fixture;
 use super::*;
 use std::cell::Cell;
 const DAY: u64 = 86400;
@@ -653,8 +656,8 @@ fn verified_rotation_keeps_the_restore_deadline() -> Result<()> {
 fn verify_rotated_base(interrupt: bool) -> Result<()> {
     use crate::sync::{
         crypto::Epoch,
-        membership::{DeviceRotation, Genesis, Proposal, RecoverySelection},
-        merge::LogState,
+        membership::{Genesis, RecoverySelection},
+
     };
     let genesis = Genesis::generate("https://example.com".into(), [43; 16])?;
     let epoch = genesis.epoch()?;
@@ -722,23 +725,16 @@ fn verify_rotated_base(interrupt: bool) -> Result<()> {
     mac.image.ack_limit = 0;
     mac.image.contact.blocked_since = Some(NOW);
     mac.save()?;
-    let proposal = Proposal::rotate(DeviceRotation {
-        epoch: &epoch,
-        author: &genesis.keys,
-        selection: RecoverySelection {
+    let (proposal, secrets) = rotation_fixture::rotate(&epoch, &genesis.keys, RecoverySelection {
             lost: &[],
             keep: &[],
-        },
-        lease: [5; 16],
-        snapshot_id: [6; 16],
-        cut: &LogState::default(),
-    })?;
+        })?;
     let next = Epoch::verify_roster(
         &[genesis.roster, proposal.roster],
         epoch.group(),
         epoch.generation(),
         public_key(&seed),
-        &proposal.rotation.unwrap().secrets.content,
+        &secrets.content,
     )?;
     let hash = hash_value("manifest", &old);
     let signed = Manifest {
@@ -1321,22 +1317,15 @@ fn wrong_roster_or_unsigned_extension_cannot_reset() -> Result<()> {
 #[test]
 fn only_replacement_of_the_local_writer_fences_the_writer() -> Result<()> {
     use crate::sync::{
-        membership::{DeviceRotation, RecoverySelection},
-        merge::LogState,
+        membership::{RecoverySelection},
+
     };
     let a = Admissions::new(1)?;
     for change in [
-        Proposal::rotate(DeviceRotation {
-            epoch: &a.epoch,
-            author: &a.genesis.keys,
-            selection: RecoverySelection {
+        rotation_fixture::rotate(&a.epoch, &a.genesis.keys, RecoverySelection {
                 lost: &[],
                 keep: &[],
-            },
-            lease: [5; 16],
-            snapshot_id: [6; 16],
-            cut: &LogState::default(),
-        })?,
+            })?.0,
         Proposal::replace(
             &a.epoch,
             &a.genesis.secrets,
@@ -1817,23 +1806,16 @@ fn rotated_admissions() -> Result<(Admissions, Epoch, Zeroizing<Digest>)> {
 
 fn rotate_group(a: Admissions) -> Result<(Admissions, Epoch, Zeroizing<Digest>)> {
     use crate::sync::{
-        membership::{DeviceRotation, RecoverySelection},
-        merge::LogState,
+        membership::{RecoverySelection},
+
     };
-    let proposal = Proposal::rotate(DeviceRotation {
-        epoch: &a.epoch,
-        author: &a.genesis.keys,
-        selection: RecoverySelection {
+    let (proposal, secrets) = rotation_fixture::rotate(&a.epoch, &a.genesis.keys, RecoverySelection {
             lost: &[],
             keep: &[],
-        },
-        lease: [5; 16],
-        snapshot_id: [6; 16],
-        cut: &LogState::default(),
-    })?;
+        })?;
     let mut history = a.history.clone();
     history.push(proposal.roster);
-    let content = proposal.rotation.unwrap().secrets.content;
+    let content = secrets.content;
     let next = Epoch::verify_roster(
         &history,
         a.epoch.group(),
@@ -3488,23 +3470,16 @@ impl RotatedGroup {
     }
     fn rotate(&mut self, macs: &mut [Replica<'_>; 2], names: &[&str]) -> Result<Vec<String>> {
         use crate::sync::{
-            membership::{DeviceRotation, RecoverySelection},
-            merge::LogState,
+            membership::{RecoverySelection},
+
         };
         let seed = *self.a.genesis.keys.signing;
-        let proposal = Proposal::rotate(DeviceRotation {
-            epoch: &self.epoch,
-            author: &self.a.genesis.keys,
-            selection: RecoverySelection {
+        let (proposal, secrets) = rotation_fixture::rotate(&self.epoch, &self.a.genesis.keys, RecoverySelection {
                 lost: &[],
                 keep: &[digest(&public_key(&self.a.peers[0].signing))],
-            },
-            lease: [5; 16],
-            snapshot_id: [6; 16],
-            cut: &LogState::default(),
-        })?;
+            })?;
         self.history.push(proposal.roster);
-        let content = proposal.rotation.unwrap().secrets.content;
+        let content = secrets.content;
         let next = Epoch::verify_roster(
             &self.history,
             self.epoch.group(),
@@ -4453,6 +4428,76 @@ fn expiry_does_not_count_as_waiting_or_sealed_beside_an_edit() -> Result<()> {
 }
 
 #[test]
+fn receiving_a_space_deletion_releases_its_roots() -> Result<()> {
+    receive_space_change(Verb::Delete)
+}
+
+#[test]
+fn receiving_a_replacement_space_releases_its_old_root() -> Result<()> {
+    receive_space_change(Verb::Create)
+}
+
+fn receive_space_change(verb: Verb) -> Result<()> {
+    use crate::sync::{merge::{Dot, State}, wire::Clock};
+    let mut ws = Workspace::default();
+    ws.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
+    ws.profile_names.insert("Default".into(), crate::model::ProfileName { name: "Home".into(), user_renamed: true });
+    ws.create_space("w", "Home", "home").unwrap();
+    let first = Dot { epoch: 1, device: [3; 32], incarnation: [4; 16], seq: 1 };
+    let clock = Clock { millis: 1, counter: 0, device: first.device };
+    let key = Key::v1("space", "home");
+    let original = records::project(&ws)?;
+    let mut ops = Vec::new();
+    for (key, body) in original.clone() {
+        ops.extend(records::expand(&Operation { key, verb: Verb::Create, body: Some(body) }, None)?);
+    }
+    let empty = State::default();
+    let prior = empty.merged_verified(first, &[], clock, ops)?;
+    let mut cache = None;
+    let ids = original.keys().map(|key| key.id.clone()).collect();
+    prior.check_received_changes(&empty, &BTreeSet::from([clock]), &ids, &mut cache)?;
+
+    let body = if verb == Verb::Delete {
+        None
+    } else {
+        ws.spaces[0].pinned = "new-pinned".into();
+        Some(records::project(&ws)?.remove(&key).unwrap())
+    };
+    let change = Operation { key: key.clone(), verb, body };
+    let fields = records::expand(&change, Some(&original[&key]))?;
+    let next = Clock { millis: 2, ..clock };
+    let received = prior.merged_verified(Dot { seq: 2, ..first }, &[], next, fields)?;
+    let changed = BTreeSet::from([key.id.clone()]);
+    received.check_received_changes(&prior, &BTreeSet::from([next]), &changed, &mut cache)?;
+    assert_eq!(received.winning()[&key].operation.body, change.body);
+    Ok(())
+}
+
+#[test]
+fn a_profile_in_another_state_cannot_authorize_a_received_space() -> Result<()> {
+    use crate::sync::{merge::{Dot, State}, wire::Clock};
+    let device = [3; 32];
+    let dot = Dot { epoch: 1, device, incarnation: [4; 16], seq: 1 };
+    let clock = Clock { millis: 1, counter: 0, device };
+    let clocks = BTreeSet::from([clock]);
+    let empty = State::default();
+    let mut rows = records::project(&rejoin_workspace())?;
+    let profile = rows.keys().find(|key| key.kind == "profile_name").unwrap().clone();
+    let name = Operation { body: rows.remove(&profile), key: profile.clone(), verb: Verb::Create };
+    let other = empty.merged_verified(dot, &[], clock, vec![name])?;
+    let mut cache = None;
+    other.check_received_changes(&empty, &clocks, &BTreeSet::from([profile.id]), &mut cache)?;
+
+    let key = Key::v1("space", "home");
+    let space = Operation { body: rows.remove(&key), key, verb: Verb::Create };
+    let received = empty.merged_verified(dot, &[], clock, records::expand(&space, None)?)?;
+    let changed = BTreeSet::from([space.key.id]);
+    let error = received.check_received_changes(&empty, &clocks, &changed, &mut cache).unwrap_err();
+    assert_eq!(error.0, "Unverified item reference");
+    Ok(())
+}
+
+#[test]
 fn movement_clock_needs_history_on_send_and_receive() -> Result<()> {
     use crate::sync::{merge::{Dot, State}, wire::{Clock, hex}};
     let mut ws = Workspace::default();
@@ -4465,6 +4510,10 @@ fn movement_clock_needs_history_on_send_and_receive() -> Result<()> {
     let dot = Dot { epoch: 1, device, incarnation: [4; 16], seq: 1 };
     let clock = Clock { millis: 11, counter: 0, device };
     let prior = State::default();
+    let receive = |state: &State, clocks: &BTreeSet<Clock>| {
+        let changed = state.winning().keys().map(|key| key.id.clone()).collect();
+        state.check_received_changes(&prior, clocks, &changed, &mut None)
+    };
     for millis in [10, 11, 12] {
         let movement = Clock { millis, ..clock };
         ws.items.get_mut(&tab).unwrap().membership.hlc =
@@ -4479,7 +4528,7 @@ fn movement_clock_needs_history_on_send_and_receive() -> Result<()> {
             let mut orphan = State::default();
             let partial = ops.iter().filter(|op| !op.key.kind.starts_with("space")).cloned().collect();
             orphan.merge_verified(dot, &[], clock, partial)?;
-            assert_eq!(orphan.check_received(&prior, &clocks).unwrap_err().0, "Unverified item reference");
+            assert_eq!(receive(&orphan, &clocks).unwrap_err().0, "Unverified item reference");
             orphan.check_current(&prior, &clocks)?;
             assert!(orphan.check_sent(&prior, clock).is_err());
             let mut other = ws.clone();
@@ -4507,10 +4556,10 @@ fn movement_clock_needs_history_on_send_and_receive() -> Result<()> {
                 assert!(merged.check_changes(&prior, clock).is_err());
                 assert!(merged.check_sent(&prior, clock).is_err());
                 if target == leaf {
-                    assert!(merged.check_received(&prior, &clocks).is_err());
+                    assert!(receive(&merged, &clocks).is_err());
                     assert!(merged.check_current(&prior, &clocks).is_err());
                 } else {
-                    merged.check_received(&prior, &clocks)?;
+                    receive(&merged, &clocks)?;
                     merged.check_current(&prior, &clocks)?;
                     let view = merged.workspace(&other)?;
                     assert_eq!(view.space_of(&tab).unwrap().id, "other");
@@ -4539,7 +4588,7 @@ fn movement_clock_needs_history_on_send_and_receive() -> Result<()> {
                 assert!(invalid.check_changes(&prior, clock).is_err());
                 assert!(invalid.check_sent(&prior, clock).is_err());
                 if cycle {
-                    invalid.check_received(&prior, &clocks)?;
+                    receive(&invalid, &clocks)?;
                     invalid.check_current(&prior, &clocks)?;
                     let view = invalid.workspace(&ws)?;
                     view.check_tree().unwrap();
@@ -4547,19 +4596,19 @@ fn movement_clock_needs_history_on_send_and_receive() -> Result<()> {
                         assert_eq!(view.space_of(id).map(|s| s.id.as_str()), Some("home"), "{:?}", view.items.get(id));
                     }
                 } else {
-                    assert!(invalid.check_received(&prior, &clocks).is_err());
+                    assert!(receive(&invalid, &clocks).is_err());
                     assert!(invalid.check_current(&prior, &clocks).is_err());
                 }
             }
         }
         state.merge_verified(dot, &[], clock, ops)?;
-        let received = state.check_received(&prior, &clocks);
+        let received = receive(&state, &clocks);
         if millis == 11 {
             received?;
         } else {
             assert_eq!(received.unwrap_err().0, "Unverified membership clock");
         }
-        assert_eq!(state.check_received(&prior, &BTreeSet::from([clock, movement])).is_ok(), millis <= 11);
+        assert_eq!(receive(&state, &BTreeSet::from([clock, movement])).is_ok(), millis <= 11);
         assert_eq!(state.check_current(&prior, &clocks).is_ok(), millis <= 11);
     }
     Ok(())
@@ -5387,6 +5436,9 @@ fn collected_tab_history(review: bool, replace: bool) -> Result<()> {
         ops.extend(records::expand(&Operation { key, verb: Verb::Create, body: Some(body) }, None)?);
     }
     local.create_tab("w", "https://local.test/").unwrap();
+    local.create_tab("w", "https://private.test/").unwrap();
+    let private = Key::v1("item", local.selected("w").unwrap());
+    db.execute("INSERT INTO sync_local_key VALUES ('item',?1)", [&private.id])?;
     let tx = db.unchecked_transaction()?;
     crate::storage::write_ops(&tx, &local.to_ops(), false)?;
     tx.commit()?;
@@ -5431,6 +5483,8 @@ fn collected_tab_history(review: bool, replace: bool) -> Result<()> {
         assert_eq!(poll(&mut mac, &relay, if review { 1 } else { 30 })?, Progress::Current);
     }
     let saved = Replica::open(&db, &pins)?.local_workspace()?;
+    assert!(saved.items.contains_key(&private.id));
+    assert!(crate::sync::store::local_keys(&db)?.contains(&private));
     assert!(!saved.items.contains_key(&gone));
     assert_eq!(saved.items.contains_key(&late), replace);
     let expected = if replace { BTreeSet::from([&gone]) } else { BTreeSet::from([&gone, &late]) };

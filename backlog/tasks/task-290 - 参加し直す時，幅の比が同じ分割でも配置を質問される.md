@@ -1,0 +1,22 @@
+---
+id: TASK-290
+title: 参加し直す時，幅の比が同じ分割でも配置を質問される
+status: To Do
+assignee: []
+created_date: '2026-12-27T18:06:09Z'
+labels: []
+dependencies: []
+priority: low
+ordinal: 296000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-048 のレビュー（reports/keep-local-review-4-final.txt）で見つかった．この Mac だけのペインを含む分割に，ほかの Mac の幅が反映された後，同じグループに参加し直すと，0.12/0.38 と 1.00/3.00 のように比が同じ幅のどちらを残すかを聞かれる．どちらを答えても結果は同じ．再現の試験: data/keep-local/review4-width-repro.patch
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 比が同じなら質問が出ない
+<!-- AC:END -->

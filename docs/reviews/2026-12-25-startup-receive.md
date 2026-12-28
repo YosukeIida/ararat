@@ -1,0 +1,9 @@
+# TASK-080. Receiving a deletion during startup
+
+An adopted window keeps its ID and starts selection recovery in `macos/Sources/Ararat/main.swift:1724-1727,2191`. The first engine transaction goes through `EngineAdapter.swift:1532` and `core/ararat-ffi/src/lib.rs:1739`. In a new epoch, `core/ararat-core/src/live.rs:808-829` unloads absent tabs and records a new selection only for a mapped active tab. An empty strip therefore leaves a selected, unloaded tab. The restoration candidate accepts that state at `core/ararat-ffi/src/lib.rs:1078-1086`.
+
+The replica checks the selection at staging and again at installation. A remote deletion can cover both an Archive entry and its later deletion in one receive. The final deletion preserves the selected page under one new Today ID. Receiving Archive alone still clears the selection. Both startup_receive tests lost the selection before the fix and passed afterward, including replay after an interrupted install.
+
+The FFI drains the changes once at `core/ararat-ffi/src/lib.rs:1565-1566`. The session forwards each window's ID at `WorkspaceSession.swift:135-157`. At commit 189a5c54, `EngineAdapter.swift:1994-2000` returned during recovery, handoff, or an outstanding selection request. No second notification followed. Recovery can finish before the selection request clears, as shown by `EngineAdapter.swift:1625,1644` at e3103c3b. A cancelled pending open produces no reply from `engine/ararat/ararat_window_host.mm:4868-4878`.
+
+One adapter claims the ID. It consumes the pending ID once all three conditions clear. The existing successor loader checks the current selection and live mapping again. The Swift fixture startupReceiveLoadsTheReplacementOnce covers both notification orders, a stale candidate, a cancelled open, and handoffs during and after recovery. Swift execution remains pending outside the sandbox.

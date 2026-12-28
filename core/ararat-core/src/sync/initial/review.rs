@@ -22,6 +22,12 @@ fn short(text: &str) -> String {
     }
 }
 
+fn conditions(value: &Value, display: fn(&str) -> String) -> String {
+    value.as_array().into_iter().flatten()
+        .map(|c| format!("{} {}", c["style"].as_str().unwrap_or("Contains"), display(c["text"].as_str().unwrap_or(""))))
+        .collect::<Vec<_>>().join(", ")
+}
+
 fn list(names: &[String]) -> String {
     let first = names.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
     if names.len() > 4 {
@@ -82,15 +88,14 @@ fn chord(value: &Value) -> String {
     label
 }
 
-struct Catalog {
+pub(in crate::sync) struct Catalog {
     rows: BTreeMap<Key, Value>,
     owner: BTreeMap<String, String>,
 }
 
 impl Catalog {
-    fn new(records: &[(Key, Vec<u8>)]) -> Result<Self> {
-        let projection = records.iter().cloned().collect();
-        let owner = owners(&spaces(&projection)?, &items(&projection)?);
+    pub(in crate::sync) fn new(records: &Projection) -> Result<Self> {
+        let owner = owners(&spaces(records)?, &items(records)?);
         let mut rows = BTreeMap::new();
         for (key, raw) in records {
             if key.schema == 1 && records::known(&key.kind) {
@@ -156,7 +161,8 @@ impl Catalog {
                 _ => "tab",
             },
             "routing_rule" => "link rule",
-            _ => "space",
+            "space" => "space",
+            _ => return self.label(key),
         };
         format!("{kind} {}", self.label(key))
     }
@@ -298,19 +304,7 @@ impl Catalog {
             return format!("{} {widths}", v["orientation"].as_str().unwrap_or("Split"));
         }
         if field == "conditions" {
-            return v
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|c| {
-                    format!(
-                        "{} {}",
-                        c["style"].as_str().unwrap_or("Contains"),
-                        short(c["text"].as_str().unwrap_or(""))
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
+            return conditions(v, short);
         }
         if field == "look" {
             let colors = v["colors"]
@@ -363,8 +357,8 @@ impl Catalog {
 
 impl Preview {
     pub fn review(&self) -> Result<Value> {
-        let local = Catalog::new(&self.source)?;
-        let shared = Catalog::new(&self.remote)?;
+        let local = Catalog::new(&self.source.iter().cloned().collect())?;
+        let shared = Catalog::new(&self.remote.iter().cloned().collect())?;
         let mut summary = Vec::new();
         if self.rejoin.remove_or_archive > 0 {
             summary.push(format!("Remove or archive on this Mac · {}", self.rejoin.remove_or_archive));
@@ -551,6 +545,8 @@ impl Preview {
         let additions: BTreeSet<_> = self.added.iter().collect();
         let mut outgoing = vec![];
         let mut incoming = vec![];
+        let mut kept = vec![];
+        let mut saved_local = vec![];
         let mut mapped = BTreeSet::new();
         for (key, row) in &local.rows {
             let mut target = key.clone();
@@ -560,7 +556,22 @@ impl Preview {
                 _ => key.id.clone(),
             };
             mapped.insert(target.clone());
-            if self.local_only.contains(&target) {
+            if self.saved_local.contains(key)
+                && matches!(key.kind.as_str(), "item" | "space" | "routing_rule" | "routing_default" | "settings" | "archive_after")
+                && row["kind"]["type"] != "split"
+                && !row["profile"].as_str().is_some_and(|id| self.original_exclusions.contains(&Key::v1("profile_name", id)))
+                && !local.owner.get(&key.id).is_some_and(|id| self.original_exclusions.contains(&Key::v1("space", id)))
+                && !row["membership"]["parent"].as_str().and_then(|id| {
+                    let parent = local.get("item", id);
+                    if parent["kind"]["type"] == "split" { parent["membership"]["parent"].as_str() } else { Some(id) }
+                }).is_some_and(|id| self.original_exclusions.contains(&Key::v1("item", id)))
+            {
+                saved_local.push(json!({"key":key, "name":local.addition(key)}));
+            }
+            if self.original_exclusions.contains(key) {
+                if !matches!(key.kind.as_str(), "last_selected" | "profile_deletion") {
+                    kept.push(local.label(key));
+                }
                 continue;
             }
             if key.kind == "item"
@@ -586,6 +597,9 @@ impl Preview {
         }
         if !incoming.is_empty() {
             summary.push(format!("Add to this Mac · {}", list(&incoming)));
+        }
+        if !kept.is_empty() {
+            summary.push(format!("Keep on This Mac · {}", list(&kept)));
         }
         if !outgoing.is_empty() {
             summary.push(format!("Share with other Macs · {}", list(&outgoing)));
@@ -628,7 +642,7 @@ impl Preview {
         let mut setting = |field: &str, default: &Value, a: &Value, b: &Value| {
             let l = a.get(field).unwrap_or(default);
             let r = b.get(field).unwrap_or(default);
-            if l != r && (l == default || r == default) {
+            if l != r && (l == default || r == default) && !self.original_exclusions.contains(&Key::v1("settings", "workspace")) {
                 let value = if l == default {
                     shared.value(field, r)
                 } else {
@@ -653,6 +667,7 @@ impl Preview {
         }
         for (from, to, local_source) in [(&local, &shared, true), (&shared, &local, false)] {
             for (key, v) in &from.rows {
+                if local_source && self.original_exclusions.contains(key) { continue; }
                 if key.kind == "key_binding" && !crate::key_bindings::known_command(&key.id) { continue; }
                 if !matches!(
                     key.kind.as_str(),
@@ -699,8 +714,19 @@ impl Preview {
                 summary.push(format!("{prefix}{} · {value}", from.label(key)));
             }
         }
-        let oversized: Vec<_> = self
-            .too_large
+        let mut large: BTreeSet<_> = self.too_large.iter().map(|key| match key.kind.as_str() {
+            "last_selected" => Key::v1("item", &key.id),
+            "profile_deletion" => Key::v1("profile_name", &key.id),
+            _ => key.clone(),
+        }).collect();
+        if !large.is_empty() {
+            for (from, to) in &self.mapping.ids {
+                if large.remove(&Key::v1("item", to)) {
+                    large.insert(Key::v1("item", from));
+                }
+            }
+        }
+        let oversized: Vec<_> = large
             .iter()
             .map(|key| {
                 if key.kind == "space" && self.rebound.contains(key) {
@@ -719,8 +745,56 @@ impl Preview {
                 }
             })
             .collect();
+        let sidebar = self.saved_local.iter().filter(|key| matches!(key.kind.as_str(), "space" | "item"));
         Ok(
-            json!({"kept_profiles":self.kept_profiles,"choices":self.choices,"mapping_options":{"local":local.options(),"shared":shared.options()},"profiles":self.mapping.profiles,"missing":missing,"questions":questions,"summary":summary,"oversized":oversized,"blockers":blockers}),
+            json!({"local_rows":local.local_rows(sidebar, &self.original_exclusions, &large), "saved_local":saved_local,"kept_profiles":self.kept_profiles,"choices":self.choices,"mapping_options":{"local":local.options(),"shared":shared.options()},"profiles":self.mapping.profiles,"missing":missing,"questions":questions,"summary":summary,"oversized":oversized,"blockers":blockers}),
         )
+    }
+}
+
+impl Catalog {
+    pub(in crate::sync) fn deleted_profile(&self, key: &Key) -> bool {
+        matches!(key.kind.as_str(), "space" | "routing_rule")
+            && self.get(&key.kind, &key.id)["profile"].as_str()
+                .is_some_and(|id| self.rows.contains_key(&Key::v1("profile_deletion", id)))
+    }
+
+    pub(in crate::sync) fn local_rows<'a>(&self, saved: impl IntoIterator<Item = &'a Key>, kept: &BTreeSet<Key>, large: &BTreeSet<Key>) -> Vec<Value> {
+        let mut rows = Vec::new();
+        for key in saved {
+            let row = self.get(&key.kind, &key.id);
+            if row.is_null() && key.kind != "settings" { continue; }
+            let kind = match key.kind.as_str() {
+                "space" => "Space",
+                "routing_rule" => "Link rule",
+                "routing_default" => "Default link destination",
+                "settings" => "Settings",
+                "item" => match row["kind"]["type"].as_str() {
+                    Some("split") => continue,
+                    Some("folder") => "Folder",
+                    _ => "Tab",
+                },
+                _ => continue,
+            };
+            let space = match key.kind.as_str() {
+                "space" => Some(&key.id),
+                "item" => self.owner.get(&key.id),
+                _ => None,
+            };
+            let name = match key.kind.as_str() {
+                "routing_rule" => format!("{} → {}", conditions(&row["conditions"], str::to_owned), self.value("destination", &row["destination"])),
+                "routing_default" => self.value("destination", row),
+                "settings" if row.is_null() => "All synced settings (defaults)".into(),
+                "settings" => "All synced settings".into(),
+                _ => row["title"].as_str().or(row["kind"]["saved_title"].as_str()).unwrap_or(kind).to_owned(),
+            };
+            rows.push(json!({
+                "reason": self.deleted_profile(key).then_some("Its profile was deleted. This item will stay on this Mac."),
+                "key": key, "kind": kind, "name": name, "url": row["kind"]["url"],
+                "space": space, "group": space.map(|id| &self.get("space", id)["title"]),
+                "kept": kept.contains(key), "oversized": large.contains(key).then(|| self.oversized(key)),
+            }));
+        }
+        rows
     }
 }

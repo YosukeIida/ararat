@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-27T17:04:22Z'
+updated_date: '2026-12-28T01:46:55Z'
 labels: []
 dependencies: []
 priority: medium
@@ -66,4 +66,20 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-27: 再確認の 10 件を直した設計を develop に入れた（docs/protected-media.ja.md，b1dacba9）．段階 1 は Chromium 159 の後に始められる．プロキシのプロファイルは最初は再生しない．段階 4 の前に，消し方（3.7 節）のレビューが要る．owner の返事待ち: 段階 1〜2 を作り，Spotify で試す前に止まる形でよいか
 
 2026-12-28: owner の指示: 段階 1〜2 まで実装し，Spotify で試す前（段階 3）に聞く．段階 0〜1 を Claude（protected-media-1）に出した．build は chromium-build-159 の APFS の複製（chromium-build-drm）で行う．機能は既定で無効．次: 別の系統のレビュー → 段階 2
+
+2026-12-28: 段階 0 と 1 ができた（079d1de45）．patch 4 つ・13 ファイル・89 行，足した製品のファイル 2,622 行，試験 1,795 行．unit 42，browser 20 が合格．機能は既定で無効で，製品には再生ページの登録が無い．Codex（protected-media-1-review）がレビュー中．通れば段階 2
+
+2026-12-28: 段階 1 のレビューで，段階 2 の前に直す 3 件（同じ初期化データの曲送りで前の曲の session を区別できない，無効でも generateRequest('skd') の動きが変わる，準備中の曲送りで前の読み込みも送られる）と，段階 3 の前の 5 件（reports/protected-media-1-review-final.txt）．落ちる恐れとされた CHECK は macOS では着かない．protected-media-1b（Claude xhigh）が直している
+
+2026-12-28: 段階 1 の指摘をすべて直した（c52f2a12a．unit 52，browser 29 が 3 回続けて合格）．直した所を Codex が確認中（protected-media-1b-review）．段階 2 を Claude（protected-media-2）に出した．段階 3（Spotify で試す）の前で止まり，owner に聞く
+
+2026-12-28: 直しの確認で止める 2 件（履歴の復元で復元の context を共有したまま項目を破棄する．機能が無効でも通る．skd の判定が呼び出し元を見分けられない）．段階 2 の worker（protected-media-2）に，先に直すよう伝えた．develop には入っていない
+
+2026-12-28: 段階 2 ができた（3abb06f7f）．本物の WebKit で，手元の HLS の再生，停止，シーク，曲送り，10 分を超える連続再生．WebKit からの接続 0 件．製品のコード 3,709 行，試験 3,979 行．unit 58，browser 55 が 8 回続けて合格．Codex（protected-media-2-review）がレビュー中．通ったら，段階 3（Spotify で試す）を owner に聞く
+
+2026-12-28: 段階 2 のレビュー: 前の止める 2 件は解消．段階 3 の前に直す 5 件（手順書の記録に URL が残り得る，観測と中止の手順の不足，複数の鍵の要求の期限，失敗の後に残る待機など）．protected-media-2b（Claude xhigh）が直している
+
+2026-12-28: 段階 3 の前の 5 件と，接続先・再生ページ・終了の検査を直した（d1f9432cb．unit 77，browser 72 が 3 回続けて合格．WebKit の process の接続 0 件．引数なしの起動時間に差なし）．Codex（protected-media-2b-review）が確認中．通ったら owner に聞くこと: アカウント，規約，試す間の WARP
+
+2026-12-28: 確認で，段階 3 の前に直す物が 7 件（普段の Keychain への照会，記録に残るホスト名と数値，最初の失敗の後も鍵の処理が続く，手順の曖昧さなど）．決定: 段階 3 は，試すためだけの macOS ユーザーで行う．protected-media-2c（Claude xhigh）が手順書を作り直し，コードも直している
 <!-- SECTION:NOTES:END -->

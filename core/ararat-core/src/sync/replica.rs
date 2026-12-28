@@ -30,6 +30,7 @@ pub use transitions::RELEASED_ROTATION_CHECK;
 use transitions::RotationDownload;
 pub(crate) use poll::PollCache;
 mod creator;
+mod include;
 mod damage;
 pub use damage::LocalDamage;
 mod join;
@@ -273,6 +274,8 @@ fn with_workspace(
     }
 }
 
+pub(super) type ReceivedReferences = Option<(std::sync::Weak<BTreeMap<Key, merge::Entry>>, merge::References)>;
+
 pub struct Replica<'a> {
     db: &'a Connection,
     pins: &'a dyn PinStorage,
@@ -282,6 +285,7 @@ pub struct Replica<'a> {
     image: Image,
     cache: CachedMap,
     rows: Rows,
+    received_references: ReceivedReferences,
     hint: u64,
     reset_roster: Option<Roster>,
     #[cfg(test)]
@@ -327,7 +331,7 @@ fn schema(db: &Connection) -> Result<()> {
  CREATE TABLE IF NOT EXISTS sync_pace(slot INTEGER PRIMARY KEY, retry INTEGER NOT NULL, times BLOB NOT NULL,reservation BLOB,ack_retry INTEGER NOT NULL DEFAULT 0, schedule BLOB, stale INTEGER NOT NULL DEFAULT 0, daily TEXT);")?;
     Ok(())
 }
-fn pending_keys(tx: &Connection, image: &Image, incoming: &[(i64, Intent)]) -> Result<BTreeSet<Key>> {
+fn pending_keys(tx: &Connection, image: &Image, incoming: &[(i64, Intent)]) -> Result<(BTreeSet<Key>, BTreeSet<Key>)> {
     let mut pending: BTreeSet<_> = image
         .queue
         .iter()
@@ -336,8 +340,9 @@ fn pending_keys(tx: &Connection, image: &Image, incoming: &[(i64, Intent)]) -> R
         .flat_map(|i| &i.ops)
         .map(|op| op.key.clone())
         .collect();
-    pending.extend(super::store::local_keys(tx)?);
-    Ok(pending)
+    let private = super::store::local_keys(tx)?;
+    pending.extend(private.iter().cloned());
+    Ok((pending, private))
 }
 
 fn item_body(key: &Key, raw: Option<&[u8]>) -> Result<Option<records::ItemBody>> {
@@ -393,8 +398,9 @@ impl Image {
         Ok(moved)
     }
 
-    fn repair_pending(&self, view: &mut Workspace, incoming: &[(i64, Intent)]) -> Result<Vec<crate::model::Op>> {
-        let mut reattach = BTreeSet::new();
+    fn repair_pending(
+        &self, view: &mut Workspace, incoming: &[(i64, Intent)], mut reattach: BTreeSet<Key>,
+    ) -> Result<Vec<crate::model::Op>> {
         let mut deleting = BTreeSet::new();
         let mut moves = BTreeMap::new();
         let mut order = 0;
@@ -465,14 +471,46 @@ fn reflected_ops(image: &Image, local: &Workspace, pending: &BTreeSet<Key>, refr
     Ok(ops)
 }
 
-fn save_profile_removals(tx: &Transaction<'_>, before: &Workspace, after: &Workspace) -> Result<()> {
+fn keep_private_widths(local: &Workspace, workspace: &mut Workspace, private: &BTreeSet<Key>, ops: &mut [crate::model::Op]) {
+    use crate::model::{ItemKind, Op, Record};
+    for op in ops {
+        let Op::Put(Record::Item(item)) = op else { continue };
+        let ItemKind::Split { width_factors, .. } = &mut item.kind else { continue };
+        let Some(old) = local.split_factors(&item.id) else { continue };
+        let kept: BTreeMap<_, _> = old.into_iter().filter(|(id, _)| private.contains(&Key::v1("item", id))).collect();
+        if kept.is_empty() { continue; }
+        let Some(mut panes) = workspace.split_factors(&item.id) else { continue };
+        let remaining = 1.0 - kept.values().sum::<f64>();
+        let shared: f64 = panes.iter().filter(|(id, _)| !kept.contains_key(id)).map(|(_, width)| width).sum();
+        if remaining <= 0.0 && shared > 0.0 { continue; }
+        for (id, width) in &mut panes {
+            *width = kept.get(id).copied().unwrap_or_else(|| (*width / shared * remaining).max(f64::MIN_POSITIVE));
+        }
+        width_factors.retain(|(id, _)| !panes.iter().any(|(pane, _)| pane == id));
+        width_factors.extend(panes);
+        workspace.apply(op);
+    }
+}
+
+fn save_profile_removals(tx: &Transaction<'_>, before: &Workspace, after: &Workspace, private: &BTreeSet<Key>) -> Result<()> {
     let retired = |profile: &crate::model::Profile| {
         before.logical_profile_id(profile.directory()).is_some_and(|id| after.retired_profiles.contains(&id))
     };
     let save = |message: String| tx.execute("INSERT INTO sync_profile_removals(message) VALUES(?1)", [message]);
     for space in &before.spaces {
-        if retired(&space.profile) && !after.spaces.iter().any(|s| s.id == space.id) {
+        if !retired(&space.profile) { continue; }
+        if !after.spaces.iter().any(|s| s.id == space.id) {
             save(format!("The Space “{}” was removed. Its tabs are in Archive.", space.title))?;
+        } else if private.contains(&Key::v1("space", &space.id)) && !before.deleted_elsewhere(space.profile.directory()) {
+            let count = before.items.values().filter(|item|
+                matches!(item.kind, crate::model::ItemKind::Tab { .. })
+                    && !before.is_archived(&item.id) && after.is_archived(&item.id)
+                    && before.space_of(&item.id).is_some_and(|s| s.id == space.id)
+            ).count();
+            if count > 0 {
+                let tabs = if count == 1 { "tab" } else { "tabs" };
+                save(format!("{count} {tabs} from “{}” moved to Archive.", space.title))?;
+            }
         }
     }
     for (id, stored) in &before.routing_rules {
@@ -556,7 +594,7 @@ fn activate_locked(
         )?;
         if !matches!(refresh, journal::Refresh::None) {
             let incoming = captured(&tx, image.imported)?;
-            let mut pending = pending_keys(&tx, image, &incoming)?;
+            let (mut pending, private) = pending_keys(&tx, image, &incoming)?;
             let mut collected = BTreeSet::new();
             for (id, windows) in image.removed_pages.iter().flatten() {
                 if windows.is_empty() { collected.insert(id.clone()); }
@@ -577,17 +615,21 @@ fn activate_locked(
             let relay_now = retention::relay_millis(pins);
             let mut ops = reflected_ops(image, &local, &pending, refresh)?;
             image.state.skip_future_activity(&mut ops, relay_now)?;
-            crate::storage::write_ops(&tx, &ops, false)?;
             let mut workspace = local.clone();
             for op in &ops {
                 workspace.apply(op);
             }
-            save_profile_removals(&tx, &local, &workspace)?;
+            if !private.is_empty() {
+                keep_private_widths(&local, &mut workspace, &private, &mut ops);
+            }
+            crate::storage::write_ops(&tx, &ops, false)?;
             let mut repairs = image.move_new_panes(&local, &mut workspace, &incoming)?;
             if !repairs.is_empty() {
                 super::store::write(&tx, &repairs, Some(pins))?;
             }
-            repairs.extend(image.repair_pending(&mut workspace, &incoming)?);
+            let open = private.iter().filter(|key| !local.is_archived(&key.id)).cloned().collect();
+            repairs.extend(image.repair_pending(&mut workspace, &incoming, open)?);
+            save_profile_removals(&tx, &local, &workspace, &private)?;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis() as u64;
             let protected = workspace.protect_repaired_today(&repairs, relay_now);
@@ -605,7 +647,7 @@ fn activate_locked(
     let saved = pins.read()?;
     if saved.as_deref() != Some(anchor) {
         if saved != *prior {
-            return Err(invalid("Restored sync writer"));
+            return Err(crate::sync::Error::restored_writer());
         }
         pins.compare_and_set(prior.as_deref(), &anchor)?;
     }
@@ -836,6 +878,7 @@ impl<'a> Replica<'a> {
             image,
             cache,
             rows: Rows::default(),
+            received_references: None,
             hint: 0,
             reset_roster: None,
             #[cfg(test)]
@@ -866,7 +909,7 @@ impl<'a> Replica<'a> {
             activate(db, pins, &image, &anchor, &prior, &refresh, runtime)?;
         }
         if !restoring && (pins.read()?.as_ref() != Some(&anchor) || image.restored_copy(db, pins)?) {
-            return Err(invalid("Restored sync writer"));
+            return Err(crate::sync::Error::restored_writer());
         }
         let mut replica = Self {
             db,
@@ -874,6 +917,7 @@ impl<'a> Replica<'a> {
             runtime,
             anchor: Some(anchor),
             rows,
+            received_references: None,
             saved_notice_count: image.notices.len(),
             image,
             cache,
@@ -911,6 +955,11 @@ impl<'a> Replica<'a> {
     }
 
     fn persist_anchored(&mut self, change: Change, replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>) -> Result<()> {
+        self.persist_rows(change, replacement, check, None)
+    }
+
+    fn persist_rows(&mut self, change: Change, replacement: Option<Option<Vec<u8>>>,
+        check: impl FnOnce(&Transaction<'_>) -> Result<()>, received: Option<journal::ReceivedRows>) -> Result<()> {
         let old = self.anchor.take();
         if matches!(change, Change::Receive { .. }) {
             self.import_pending()?;
@@ -918,12 +967,13 @@ impl<'a> Replica<'a> {
         let runtime = self.runtime.filter(|_| matches!(change, Change::Install | Change::Recover));
         with_workspace(runtime, |publish| {
             let tx = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
-            self.persist_transaction(tx, old, change, replacement, check, publish)
+            self.persist_transaction(tx, old, change, replacement, check, publish, received)
         })
     }
 
     fn persist_transaction(&mut self, tx: Transaction<'_>, old: Option<Vec<u8>>, mut change: Change,
-        replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&Transaction<'_>) -> Result<()>, publish: Option<&mut dyn FnMut(Workspace)>) -> Result<()> {
+        replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&Transaction<'_>) -> Result<()>, publish: Option<&mut dyn FnMut(Workspace)>,
+        received: Option<journal::ReceivedRows>) -> Result<()> {
         if let Change::Receive { state, released, local_deletions, foreign, .. } = &mut change {
             self.image.import_pending(&tx)?;
             self.image.protect_clear(state, foreign)?;
@@ -933,7 +983,8 @@ impl<'a> Replica<'a> {
                 self.image.cancel_stale_archives(&crate::storage::load(&tx)?, foreign, released, retention::relay_millis(self.pins))?;
             }
             retention::keep_folder_exemptions(&mut self.image.queue, state)?;
-            let obsolete = self.image.notify_deleted_tabs(state, &tx, local_deletions)?;
+            let mut obsolete = self.image.notify_deleted_tabs(state, &tx, local_deletions)?;
+            self.image.keep_includes_without_profile(&tx, &mut obsolete)?;
             released.extend(self.image.discard_ops(&obsolete)?);
         }
         let mut reset_changes = BTreeSet::new();
@@ -1029,7 +1080,7 @@ impl<'a> Replica<'a> {
             let pages = self.image.prepare_open_pages(&tx, &refresh, &reset_changes)?;
             self.image.removed_pages.get_or_insert_with(BTreeMap::new).extend(pages);
         }
-        let raw = self.rows.stage(&tx, &mut self.image, change, &refresh)?;
+        let raw = self.rows.stage(&tx, &mut self.image, change, &refresh, received.as_ref())?;
         let anchor = self.image.anchor(&raw)?;
         tx.execute(
             "INSERT INTO sync_replica VALUES(1,?1,?2,?3)",
@@ -1041,6 +1092,10 @@ impl<'a> Replica<'a> {
                 "SELECT image FROM sync_replica WHERE slot=1", [], |r| r.get(0),
             )?;
             let (loaded, _, _) = Rows::load(&tx, &saved)?;
+            if received.is_some() {
+                assert_eq!(loaded.state.entries, self.image.state.entries);
+                assert_eq!(loaded.map, self.image.map);
+            }
             assert!(loaded.queue == self.image.queue, "Saved sync queue differs from memory");
         }
         let staged = publish.as_ref().map(|_| crate::storage::load(&tx)).transpose()?;
@@ -1454,14 +1509,23 @@ fn changes(
     excluded: &BTreeSet<Key>,
     activity: Option<(super::clock::Reading, &[crate::model::Op])>,
 ) -> Result<Option<Intent>> {
+    projected_changes(before, after, &records::project(before)?, &records::project(after)?, excluded, activity)
+}
+
+fn projected_changes(
+    before: &Workspace,
+    after: &Workspace,
+    old: &records::Projection,
+    new: &records::Projection,
+    excluded: &BTreeSet<Key>,
+    activity: Option<(super::clock::Reading, &[crate::model::Op])>,
+) -> Result<Option<Intent>> {
     let (reading, unsampled) = activity.unzip();
     let unsampled = unsampled.unwrap_or_default();
     let visits: BTreeSet<_> = unsampled.iter().filter_map(|op| match op {
         crate::model::Op::Put(crate::model::Record::LastSelected { item, .. }) => Some(item),
         _ => None,
     }).collect();
-    let old = records::project(before)?;
-    let new = records::project(after)?;
     let mut archived = BTreeSet::new();
     let keys: BTreeSet<_> = old.keys().chain(new.keys()).collect();
     let mut ops = vec![];
@@ -1574,7 +1638,16 @@ pub(super) fn capture(
     imported: Option<u64>,
 ) -> Result<()> {
     let unsampled = activity.as_ref().is_some_and(|(_, ops)| !ops.is_empty());
-    if let Some(mut intent) = changes(before, after, &super::store::local_keys(db)?, activity.clone())? {
+    let mut old = records::project(before)?;
+    let mut new = records::project(after)?;
+    let roots = super::store::local_keys(db)?;
+    let mut excluded = roots.clone();
+    super::initial::exclude_local_edits(&mut old, &mut excluded)?;
+    super::initial::exclude_local_edits(&mut new, &mut excluded)?;
+    for key in excluded.difference(&roots) {
+        db.execute("INSERT INTO sync_local_key VALUES (?1, ?2)", params![key.kind, key.id])?;
+    }
+    if let Some(mut intent) = projected_changes(before, after, &old, &new, &excluded, activity.clone())? {
         if intent.ops.iter().any(|op| op.key.kind == "item"
             && (before.is_archived(&op.key.id) || after.is_archived(&op.key.id)))
         {

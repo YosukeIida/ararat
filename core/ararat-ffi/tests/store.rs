@@ -1355,7 +1355,7 @@ fn profile_archive_options_times_and_auto_archive_persist_across_ffi_reopen() {
         assert_eq!(snapshot.spaces[0].archive_after, value);
     }
     store.set_archive_after("test".into(), "space-work".into(), ArchiveAfter::Hours12).unwrap();
-    let archived = store.live_auto_archive("test".into(), started + 12 * 3_600_000 + 1).unwrap().unwrap().snapshot;
+    let archived = store.live_auto_archive("test".into(), started + 12 * 3_600_000 + 1, vec![]).unwrap().unwrap().snapshot;
     assert!(archived.archive.iter().any(|i| i.id == "tab-a"));
     assert!(!archived.spaces[0].today.iter().any(|i| i.id == "tab-a"));
     store.flush().unwrap(); drop(store);
@@ -1370,7 +1370,7 @@ fn idle_auto_archive_returns_none_without_publishing_or_writing() {
     let imported = store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None, None).unwrap().snapshot;
     let now = imported.spaces[0].today.iter().find(|r| r.id == "tab-a").unwrap().last_selected_at.unwrap();
     let before = records(&path);
-    assert_eq!(store.live_auto_archive("test".into(), now).unwrap(), None);
+    assert_eq!(store.live_auto_archive("test".into(), now, vec![]).unwrap(), None);
     assert_eq!(records(&path), before);
 }
 
@@ -1426,7 +1426,7 @@ fn unpin_refreshes_local_usage_in_the_same_persisted_edit() {
     store.move_item("one".into(), "tab-spec".into(), "today-work".into(), 0, false).unwrap();
     let (disk, reopened) = Store::open(&path).unwrap();
     assert!(reopened.last_selected["tab-spec"] >= now); assert_eq!(count(), journal + 1); drop(disk);
-    store.live_auto_archive("one".into(), now + 1).unwrap();
+    store.live_auto_archive("one".into(), now + 1, vec![]).unwrap();
     let (disk, reopened) = Store::open(&path).unwrap();
     assert_eq!(reopened.items["tab-spec"].lifecycle, ararat_core::model::Lifecycle::Unloaded); drop(disk);
 }
@@ -2234,7 +2234,7 @@ fn live_auto_archive_returns_close_targets_and_the_committed_snapshot() {
     let a = store.live_open("one".into(), "tab-a".into(), "https://a.test/".into()).unwrap();
     let pin = store.live_open("one".into(), "tab-spec".into(), "https://pin.test/".into()).unwrap();
     store.select_item("one".into(), "tab-b".into()).unwrap();
-    let batch = store.live_auto_archive("one".into(), u64::MAX).unwrap().unwrap();
+    let batch = store.live_auto_archive("one".into(), u64::MAX, vec![]).unwrap().unwrap();
     assert_eq!(batch.targets.len(), 1);
     assert_eq!(batch.targets[0].live_id, a.id);
     assert_eq!(batch.targets[0].command.item, "tab-a");
@@ -2245,7 +2245,7 @@ fn live_auto_archive_returns_close_targets_and_the_committed_snapshot() {
     assert!(batch.snapshot.archive.iter().any(|entry| entry.id == "tab-a"));
     assert_eq!(batch.snapshot, store.snapshot("one".into()));
     assert!(store.live_settle_close(batch.targets[0].command.id.clone()));
-    assert!(store.live_auto_archive("one".into(), u64::MAX).unwrap().is_none());
+    assert!(store.live_auto_archive("one".into(), u64::MAX, vec![]).unwrap().is_none());
 }
 
 #[test]

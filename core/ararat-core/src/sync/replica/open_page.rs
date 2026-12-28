@@ -26,7 +26,7 @@ fn selected(local: &Workspace) -> BTreeMap<String, Vec<String>> {
 }
 
 impl Image {
-    fn deleted_elsewhere(&self, key: &Key) -> bool {
+    pub(super) fn deleted_elsewhere(&self, key: &Key) -> bool {
         self.state.winning().get(key).is_some_and(|e|
             e.operation.verb == Verb::Delete && e.dot.device != self.pin.stored.local)
     }
@@ -56,7 +56,7 @@ impl Image {
             && self.deleted_elsewhere(&Key::v1("item", id)));
         if pages.is_empty() && reset_changes.is_empty() { return Ok(pages); }
         let incoming = captured(tx, self.imported)?;
-        let pending = pending_keys(tx, self, &incoming)?;
+        let (pending, private) = pending_keys(tx, self, &incoming)?;
         let (missing, _) = store::sync_profiles(&self.state, &local, &pending)?;
         for profile_id in missing {
             let mut directory = format!("Sync-{}", hex(&profile_id.0));
@@ -67,7 +67,7 @@ impl Image {
         }
         let mut after = local.clone();
         for op in reflected_ops(self, &local, &pending, refresh)? { after.apply(&op); }
-        self.repair_pending(&mut after, &incoming)?;
+        self.repair_pending(&mut after, &incoming, private)?;
         pages.retain(|id, _| !after.items.contains_key(id));
         if !reset_changes.is_empty() {
             for item in local.items.values() {
