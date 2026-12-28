@@ -122,8 +122,8 @@ final class LittleWindowCheckState {
                            key: (new ?? window).isKeyWindow, uptime: ProcessInfo.processInfo.systemUptime)
     }
 
-    func inFrontOfEditor(_ window: NSWindow, new: NSWindow? = nil, stage: String) -> Bool {
-        let sample = stackSample(window, new: new)
+    func inFrontOfEditor(_ window: NSWindow, stage: String) -> Bool {
+        let sample = stackSample(window, new: nil)
         details[stage] = sample.details
         return sample.matches
     }
@@ -942,7 +942,9 @@ extension Runtime {
             guard littleWindows.count == check.externalCount + 1,
                   let existing = check.inputWindow,
                   let new = littleWindows.last?.window, new.isKeyWindow else { wait("in-app Little Window"); return }
-            check.mark("in_app_window_order", check.inFrontOfEditor(existing, new: new, stage: "in_app_window_order"))
+            guard let matched = check.observeStack(check.stackSample(existing, new: new), stage: "in_app_window_order")
+            else { wait("in-app Little Window order"); return }
+            check.mark("in_app_window_order", matched)
             finish()
         default:
             break
