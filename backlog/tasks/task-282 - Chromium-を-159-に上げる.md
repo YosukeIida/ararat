@@ -4,7 +4,7 @@ title: Chromium を 159 に上げる
 status: In Progress
 assignee: []
 created_date: '2026-12-27T12:41:40Z'
-updated_date: '2026-12-28T00:34:14Z'
+updated_date: '2026-12-28T01:22:56Z'
 labels:
   - unit:chromium-159
 dependencies: []
@@ -20,8 +20,8 @@ ordinal: 288000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Ararat のエンジンが 159 の最新の安定版で build できる
-- [ ] #2 Swift，中継，Rust の全試験と全 VM（27，26.4）に合格
+- [x] #1 Ararat のエンジンが 159 の最新の安定版で build できる
+- [x] #2 Swift，中継，Rust の全試験と全 VM（27，26.4）に合格
 - [ ] #3 0.0.11 か 0.0.12 からの更新で，プロファイル，Cookie，履歴，タブが残る
 <!-- AC:END -->
 
@@ -37,4 +37,6 @@ ordinal: 288000
 2026-12-28: engine-013（b9309247，Chromium 159.0.8154.113）の build と試験が終わった（reports/engine-013-final.txt）．0.0.13 の候補として全試験と全 VM を流している（gate048）
 
 ��Done にする前に，受け入れ条件ごとの証拠を確かめる
+
+2026-12-28: #3（更新してもデータが残る）は確かめた記録が見つからない．公開後だが，VM で 0.0.12 から 0.0.13 への更新を確かめる
 <!-- SECTION:NOTES:END -->
