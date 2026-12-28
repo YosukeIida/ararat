@@ -1,0 +1,504 @@
+--- a/chrome/browser/extensions/chrome_extension_cookies.h
++++ b/chrome/browser/extensions/chrome_extension_cookies.h
+@@ -68,8 +68,9 @@
+
+   // Deletes all cookies matching the host of `origin` and
+   // synchronously invokes `done_callback` once all cookies are deleted.
+   void ClearCookies(const GURL& origin, base::OnceClosure done_callback);
++  void LoadForSessionMigration(base::OnceClosure done);
+
+   // Test-only method to get the raw underlying test store. This can only be
+   // called when the UI thread and the IO thread are actually the same thread
+   // (e.g. if BrowserTaskEnvironment is in use).
+--- a/chrome/browser/extensions/chrome_extension_cookies.cc
++++ b/chrome/browser/extensions/chrome_extension_cookies.cc
+@@ -6,7 +6,9 @@
+
+ #include <optional>
+
++#include "base/functional/callback_helpers.h"
++#include "base/task/bind_post_task.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/content_settings/cookie_settings_factory.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/extensions/chrome_extension_cookies_factory.h"
+@@ -110,7 +112,19 @@
+           base::BindOnce(callback_wrapper, std::move(done_callback))));
+ }
+
++void ChromeExtensionCookies::LoadForSessionMigration(base::OnceClosure done) {
++  content::GetIOThreadTaskRunner({})->PostTask(
++      FROM_HERE, base::BindOnce(
++                     [](IOData* data, base::OnceClosure loaded) {
++                       data->GetOrCreateCookieStore()->GetAllCookiesAsync(
++                           base::IgnoreArgs<const net::CookieList&>(
++                               std::move(loaded)));
++                     },
++                     base::Unretained(io_data_.get()),
++                     base::BindPostTaskToCurrentDefault(std::move(done))));
++}
++
+ net::CookieStore* ChromeExtensionCookies::GetCookieStoreForTesting() {
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+   CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M161);
+
+--- a/chrome/browser/profiles/profile_impl.h
++++ b/chrome/browser/profiles/profile_impl.h
+@@ -334,7 +334,8 @@
+   // components/keyed_service/core/keyed_service.h
+   // components/keyed_service/content/browser_context_keyed_service_factory.*
+
+   raw_ptr<Profile::Delegate> delegate_;
++  bool ararat_restore_session_data_ = false;
+
+   base::WeakPtrFactory<ProfileImpl> weak_ptr_factory_{this};
+ };
+--- a/chrome/browser/profiles/profile_impl.cc
++++ b/chrome/browser/profiles/profile_impl.cc
+@@ -11,7 +11,10 @@
+ #include <utility>
+ #include <vector>
+
++#include "ararat/core/ararat_hooks.h"
++#include "base/barrier_closure.h"
+ #include "base/command_line.h"
++#include "chrome/browser/extensions/chrome_extension_cookies.h"
+ #include "base/compiler_specific.h"
+ #include "base/environment.h"
+ #include "base/files/file.h"
+@@ -175,7 +178,8 @@
+ #include "content/public/browser/network_service_instance.h"
+ #include "content/public/browser/permission_controller.h"
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/storage_partition.h"
++#include "services/network/public/mojom/cookie_manager.mojom.h"
+ #include "content/public/browser/url_data_source.h"
+ #include "content/public/browser/webid/federated_identity_api_permission_context_delegate.h"
+ #include "content/public/browser/webid/federated_identity_auto_reauthn_permission_context_delegate.h"
+@@ -289,7 +293,11 @@
+
+ class ScopedAllowBlockingForProfile : public base::ScopedAllowBlocking {};
+
++bool (*g_ararat_restore_session_data)() = nullptr;
++
+ namespace {
++
++constexpr char kAraratSessionDataReady[] = "ararat.session_data_ready";
+
+ #if BUILDFLAG(ENABLE_SESSION_SERVICE)
+ // Delay before we explicitly create the SessionService.
+@@ -402,7 +410,8 @@
+ // static
+ void ProfileImpl::RegisterProfilePrefs(
+     user_prefs::PrefRegistrySyncable* registry) {
++  registry->RegisterBooleanPref(kAraratSessionDataReady, false);
+   registry->RegisterBooleanPref(prefs::kSavingBrowserHistoryDisabled, false);
+   registry->RegisterBooleanPref(prefs::kAllowDeletingBrowserHistory, true);
+   registry->RegisterBooleanPref(policy::policy_prefs::kForceGoogleSafeSearch,
+                                 false);
+@@ -857,7 +866,23 @@
+   }
+
+   auto* db_provider = GetDefaultStoragePartition()->GetProtoDatabaseProvider();
+   key_->SetProtoDatabaseProvider(db_provider);
++
++  if (g_ararat_restore_session_data && IsRegularProfile() &&
++      !GetPrefs()->GetBoolean(kAraratSessionDataReady)) {
++    auto loaded = base::BarrierClosure(
++        2, base::BindOnce(
++               [](base::WeakPtr<ProfileImpl> profile) {
++                 if (profile) {
++                   profile->GetPrefs()->SetBoolean(kAraratSessionDataReady, true);
++                 }
++               },
++               weak_ptr_factory_.GetWeakPtr()));
++    GetDefaultStoragePartition()->GetCookieManagerForBrowserProcess()
++        ->GetAllCookies(base::IgnoreArgs<const net::CookieList&>(loaded));
++    extensions::ChromeExtensionCookies::Get(this)->LoadForSessionMigration(
++        loaded);
++  }
+
+   // The WebDistillerViewerSource is not a normal WebUI so it must be registered
+   // as a URLDataSource early.
+@@ -1269,8 +1294,20 @@
+     return;
+   }
+
++  if (g_ararat_restore_session_data && IsRegularProfile()) {
++    auto* prefs = GetPrefs();
++    const bool fresh = prefs->GetInitializationStatus() ==
++                       PrefService::INITIALIZATION_STATUS_CREATED_NEW_PREF_STORE;
++    const bool pending = prefs->HasPrefPath(kAraratSessionDataReady) &&
++                         !prefs->GetBoolean(kAraratSessionDataReady);
++    ararat_restore_session_data_ =
++        !fresh && !pending && ExitTypeService::ShouldRestoreAraratSession(this);
++    prefs->SetBoolean(kAraratSessionDataReady,
++                      fresh || ararat_restore_session_data_);
++  }
++
+ #if BUILDFLAG(IS_CHROMEOS)
+   switch (create_mode) {
+     case CreateMode::kSynchronous:
+       // Synchronous create mode implies that either it is restart after crash,
+       // or we are in tests. In both cases the first loaded locale is correct.
+@@ -1307,9 +1344,12 @@
+   SessionStartupPref startup_pref(SessionStartupPref::GetDefaultStartupType());
+   return startup_pref.ShouldRestoreLastSession();
+ #else
++  if (g_ararat_restore_session_data && IsRegularProfile()) {
++    return ararat_restore_session_data_;
++  }
+   SessionStartupPref startup_pref =
+       StartupBrowserCreator::GetSessionStartupPref(
+           *base::CommandLine::ForCurrentProcess(), this);
+   return ExitTypeService::GetLastSessionExitType(this) == ExitType::kCrashed ||
+          startup_pref.ShouldRestoreLastSession();
+ #endif
+@@ -1330,13 +1370,7 @@
+           features::kClearSessionStorageDiskStateOnStartup)) {
+     return false;
+   }
+-  SessionStartupPref startup_pref =
+-      StartupBrowserCreator::GetSessionStartupPref(
+-          *base::CommandLine::ForCurrentProcess(), this);
+-  // Clear the session storage database when no crash recovery and no session
+-  // restore is needed.
+-  return ExitTypeService::GetLastSessionExitType(this) != ExitType::kCrashed &&
+-         !startup_pref.ShouldRestoreLastSession();
++  return !ShouldRestoreOldSessionCookies();
+ #endif
+ }
+
+--- a/chrome/browser/sessions/exit_type_service.h
++++ b/chrome/browser/sessions/exit_type_service.h
+@@ -76,7 +76,8 @@
+   // Returns the last session exit type. If supplied an incognito profile,
+   // this will return the value for the original profile. See class description
+   // for caveats around `kCrashed`.
+   static ExitType GetLastSessionExitType(Profile* profile);
++  static bool ShouldRestoreAraratSession(Profile* profile);
+
+   // Sets the ExitType for the profile. This may be invoked multiple times
+   // during shutdown; only the first such change (the transition from
+--- a/chrome/browser/sessions/exit_type_service.cc
++++ b/chrome/browser/sessions/exit_type_service.cc
+@@ -5,9 +5,11 @@
+ #include "chrome/browser/sessions/exit_type_service.h"
+
++#include "ararat/core/ararat_hooks.h"
+ #include "base/containers/flat_set.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/memory/raw_ptr.h"
+ #include "build/build_config.h"
++#include "chrome/browser/browser_process.h"
+ #include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/sessions/exit_type_service_factory.h"
+@@ -20,6 +22,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
++#include "chrome/browser/ui/startup/startup_browser_creator.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+ #include "chrome/common/pref_names.h"
+@@ -31,10 +34,12 @@
+ constexpr char kPrefExitTypeCrashed[] = "Crashed";
+ constexpr char kPrefExitTypeNormal[] = "Normal";
+ constexpr char kPrefExitTypeForcedShutdown[] = "SessionEnded";
++constexpr char kAraratNormal[] = "AraratNormal";
++constexpr char kAraratSessionEnded[] = "AraratSessionEnded";
+
+ // Converts the `kSessionExitType` pref to the corresponding EXIT_TYPE.
+ ExitType SessionTypePrefValueToExitType(const std::string& value) {
+-  if (value == kPrefExitTypeForcedShutdown) {
++  if (value == kPrefExitTypeForcedShutdown || value == kAraratSessionEnded) {
+     return ExitType::kForcedShutdown;
+   }
+   if (value == kPrefExitTypeCrashed) {
+@@ -154,6 +159,14 @@
+                            : ExitType::kClean;
+ }
+
++bool ExitTypeService::ShouldRestoreAraratSession(Profile* profile) {
++  const auto& value = profile->GetPrefs()->GetString(prefs::kSessionExitType);
++  return value == kPrefExitTypeCrashed ||
++         ((value == kAraratNormal || value == kAraratSessionEnded) &&
++          (g_ararat_restore_session_data() ||
++           StartupBrowserCreator::WasRestarted()));
++}
++
+ void ExitTypeService::SetCurrentSessionExitType(ExitType exit_type) {
+   if (waiting_for_user_to_ack_crash_) {
+     if (!exit_type_to_apply_on_ack_.has_value()) {
+@@ -167,8 +180,15 @@
+   if (exit_type == ExitType::kCrashed ||
+       current_session_exit_type_ == ExitType::kCrashed) {
+     current_session_exit_type_ = exit_type;
+-    profile_->GetPrefs()->SetString(prefs::kSessionExitType,
+-                                    ExitTypeToSessionTypePrefValue(exit_type));
++    auto value = ExitTypeToSessionTypePrefValue(exit_type);
++    if (exit_type != ExitType::kCrashed && g_ararat_restore_session_data &&
++        profile_->IsRegularProfile() &&
++        (g_ararat_restore_session_data() ||
++         g_browser_process->local_state()->GetBoolean(prefs::kWasRestarted))) {
++      value = exit_type == ExitType::kClean ? kAraratNormal
++                                           : kAraratSessionEnded;
++    }
++    profile_->GetPrefs()->SetString(prefs::kSessionExitType, value);
+   }
+ }
+
+--- a/chrome/browser/sessions/session_data_deleter.cc
++++ b/chrome/browser/sessions/session_data_deleter.cc
+@@ -7,7 +7,8 @@
+ #include <stddef.h>
+ #include <stdint.h>
+
++#include "ararat/core/ararat_hooks.h"
+ #include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/memory/ref_counted.h"
+@@ -185,8 +186,11 @@
+       StartupBrowserCreator::GetSessionStartupPref(
+           *base::CommandLine::ForCurrentProcess(), profile_);
+
+   bool delete_only_by_session_only_policy =
+-      skip_session_cookies || startup_pref.ShouldRestoreLastSession();
++      skip_session_cookies ||
++      (g_ararat_restore_session_data && profile_->IsRegularProfile()
++           ? g_ararat_restore_session_data()
++           : startup_pref.ShouldRestoreLastSession());
+
+   auto deleter = base::MakeRefCounted<SessionDataDeleterInternal>(
+       profile_, delete_only_by_session_only_policy, std::move(callback));
+--- a/chrome/browser/sessions/better_session_restore_browsertest.cc
++++ b/chrome/browser/sessions/better_session_restore_browsertest.cc
+@@ -6,7 +6,14 @@
+
+ #include <string>
+
++#include "ararat/core/ararat_hooks.h"
+ #include "base/command_line.h"
++#include "base/test/run_until.h"
++#include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
++#include "chrome/browser/profiles/profile_test_util.h"
++#include "chrome/browser/sessions/exit_type_service.h"
++#include "content/public/browser/browsing_data_remover.h"
++#include "content/public/test/browsing_data_remover_test_util.h"
+ #include "base/files/file_path.h"
+ #include "base/lazy_instance.h"
+ #include "base/path_service.h"
+@@ -867,7 +874,211 @@
+   }
+ };
+
++class AraratSessionCookiesTest : public InProcessBrowserTest {
++ protected:
++  void SetUpInProcessBrowserTestFixture() override {
++    g_ararat_restore_session_data = [] { return true; };
++  }
++
++  void TearDownInProcessBrowserTestFixture() override {
++    g_ararat_restore_session_data = nullptr;
++  }
++
++  Profile* profile() { return browser()->GetProfile(); }
++  bool WaitForMigration() {
++    return base::test::RunUntil([&] {
++      return profile()->GetPrefs()->GetBoolean("ararat.session_data_ready");
++    });
++  }
++
++  const GURL site{"https://login.test/"};
++  const GURL other{"https://other.test/"};
++};
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, PRE_Restore) {
++  ASSERT_TRUE(content::SetCookie(profile(), site, "login=yes"));
++  content::EnsureCookiesFlushed(profile());
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, Restore) {
++  EXPECT_EQ("login=yes", content::GetCookies(profile(), site));
++  EXPECT_FALSE(SessionStartupPref::GetStartupPref(profile())
++                   .ShouldRestoreLastSession());
++  EXPECT_FALSE(profile()->restored_last_session());
++}
++
++class AraratNewWindowTest : public AraratSessionCookiesTest {
++ protected:
++  void SetUpInProcessBrowserTestFixture() override {
++    g_ararat_restore_session_data = [] { return false; };
++  }
++};
++
++IN_PROC_BROWSER_TEST_F(AraratNewWindowTest, PRE_NewWindow) {
++  ASSERT_TRUE(content::SetCookie(profile(), site, "login=yes"));
++  ASSERT_TRUE(content::SetCookie(profile(), site, "keep=yes; Max-Age=3600"));
++  content::EnsureCookiesFlushed(profile());
++}
++
++IN_PROC_BROWSER_TEST_F(AraratNewWindowTest, NewWindow) {
++  EXPECT_EQ("keep=yes", content::GetCookies(profile(), site));
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, PRE_RestoreAfterNewWindow) {
++  g_ararat_restore_session_data = [] { return false; };
++  ASSERT_TRUE(content::SetCookie(profile(), site, "login=yes"));
++  content::EnsureCookiesFlushed(profile());
++  SessionDataServiceFactory::GetForProfile(profile())->SetForceKeepSessionState();
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, RestoreAfterNewWindow) {
++  EXPECT_TRUE(content::GetCookies(profile(), site).empty());
++}
++
++IN_PROC_BROWSER_TEST_F(AraratNewWindowTest, PRE_LateProfile) {
++  auto* manager = g_browser_process->profile_manager();
++  auto path = manager->user_data_dir().AppendASCII("Profile 1");
++  auto* late = &profiles::testing::CreateProfileSync(manager, path);
++  ASSERT_TRUE(content::SetCookie(late, site, "login=yes"));
++  ASSERT_TRUE(content::SetCookie(late, site, "keep=yes; Max-Age=3600"));
++  content::EnsureCookiesFlushed(late);
++}
++
++IN_PROC_BROWSER_TEST_F(AraratNewWindowTest, LateProfile) {
++  auto* manager = g_browser_process->profile_manager();
++  auto path = manager->user_data_dir().AppendASCII("Profile 1");
++  ASSERT_FALSE(manager->GetProfileByPath(path));
++  g_ararat_restore_session_data = [] { return true; };
++  auto* late = &profiles::testing::CreateProfileSync(manager, path);
++  EXPECT_EQ("keep=yes", content::GetCookies(late, site));
++}
++
++IN_PROC_BROWSER_TEST_F(AraratNewWindowTest, PRE_Restart) {
++  ASSERT_TRUE(content::SetCookie(profile(), site, "login=yes"));
++  content::EnsureCookiesFlushed(profile());
++  profile()->SaveSessionState();
++  SessionDataServiceFactory::GetForProfile(profile())->SetForceKeepSessionState();
++  g_browser_process->local_state()->SetBoolean(prefs::kWasRestarted, true);
++}
++
++IN_PROC_BROWSER_TEST_F(AraratNewWindowTest, Restart) {
++  EXPECT_EQ("login=yes", content::GetCookies(profile(), site));
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, PRE_ForcedShutdown) {
++  ASSERT_TRUE(content::SetCookie(profile(), site, "login=yes"));
++  content::EnsureCookiesFlushed(profile());
++  ExitTypeService::GetInstanceForProfile(profile())
++      ->SetCurrentSessionExitType(ExitType::kForcedShutdown);
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, ForcedShutdown) {
++  EXPECT_EQ(ExitType::kForcedShutdown,
++            ExitTypeService::GetLastSessionExitType(profile()));
++  EXPECT_EQ("login=yes", content::GetCookies(profile(), site));
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, PRE_ClearOnExit) {
++  CookieSettingsFactory::GetForProfile(profile())->SetCookieSetting(
++      site, CONTENT_SETTING_SESSION_ONLY);
++  ASSERT_TRUE(content::SetCookie(profile(), site, "login=yes"));
++  ASSERT_TRUE(content::SetCookie(profile(), other, "login=other"));
++  ASSERT_EQ("login=yes", content::GetCookies(profile(), site));
++  content::EnsureCookiesFlushed(profile());
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, ClearOnExit) {
++  EXPECT_TRUE(content::GetCookies(profile(), site).empty());
++  EXPECT_EQ("login=other", content::GetCookies(profile(), other));
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, PRE_ClearBrowsingData) {
++  ASSERT_TRUE(content::SetCookie(profile(), site, "login=yes"));
++  auto* remover = profile()->GetBrowsingDataRemover();
++  content::BrowsingDataRemoverCompletionObserver observer(remover);
++  remover->RemoveAndReply(
++      base::Time(), base::Time::Max(),
++      chrome_browsing_data_remover::DATA_TYPE_SITE_DATA,
++      content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB, &observer);
++  observer.BlockUntilCompletion();
++  ASSERT_TRUE(content::GetCookies(profile(), site).empty());
++  ASSERT_TRUE(content::SetCookie(profile(), other, "login=other"));
++  content::EnsureCookiesFlushed(profile());
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, ClearBrowsingData) {
++  EXPECT_TRUE(content::GetCookies(profile(), site).empty());
++  EXPECT_EQ("login=other", content::GetCookies(profile(), other));
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, PRE_Private) {
++  auto* otr = profile()->GetPrimaryOTRProfile(true);
++  ASSERT_TRUE(content::SetCookie(otr, site, "login=private"));
++  ASSERT_EQ("login=private", content::GetCookies(otr, site));
++  ASSERT_TRUE(content::SetCookie(profile(), other, "login=regular"));
++  content::EnsureCookiesFlushed(profile());
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, Private) {
++  EXPECT_TRUE(content::GetCookies(profile(), site).empty());
++  EXPECT_TRUE(content::GetCookies(profile()->GetPrimaryOTRProfile(true), site)
++                  .empty());
++  EXPECT_EQ("login=regular", content::GetCookies(profile(), other));
++}
++
++IN_PROC_BROWSER_TEST_F(AraratNewWindowTest, PRE_Crash) {
++  g_ararat_restore_session_data = [] { return true; };
++  ASSERT_TRUE(content::SetCookie(profile(), site, "login=yes"));
++  ASSERT_TRUE(WaitForMigration());
++  ExitTypeService::GetInstanceForProfile(profile())
++      ->SetWaitingForUserToAckCrashForTest(true);
++  content::EnsureCookiesFlushed(profile());
++}
++
++IN_PROC_BROWSER_TEST_F(AraratNewWindowTest, Crash) {
++  ASSERT_EQ(ExitType::kCrashed,
++            ExitTypeService::GetLastSessionExitType(profile()));
++  EXPECT_EQ("login=yes", content::GetCookies(profile(), site));
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, PRE_InterruptedUpgrade) {
++  ASSERT_TRUE(content::SetCookie(profile(), site, "login=old"));
++  ASSERT_TRUE(WaitForMigration());
++  profile()->GetPrefs()->SetBoolean("ararat.session_data_ready", false);
++  ExitTypeService::GetInstanceForProfile(profile())
++      ->SetWaitingForUserToAckCrashForTest(true);
++  content::EnsureCookiesFlushed(profile());
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, InterruptedUpgrade) {
++  ASSERT_EQ(ExitType::kCrashed,
++            ExitTypeService::GetLastSessionExitType(profile()));
++  EXPECT_TRUE(content::GetCookies(profile(), site).empty());
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, PRE_PRE_Upgrade) {
++  ASSERT_TRUE(content::SetCookie(profile(), site, "login=old"));
++  ASSERT_TRUE(WaitForMigration());
++  SessionDataServiceFactory::GetForProfile(profile())->SetForceKeepSessionState();
++  g_ararat_restore_session_data = nullptr;
++  ExitTypeService::GetInstanceForProfile(profile())
++      ->SetCurrentSessionExitType(ExitType::kClean);
++  ASSERT_EQ("Normal", profile()->GetPrefs()->GetString(prefs::kSessionExitType));
++  content::EnsureCookiesFlushed(profile());
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, PRE_Upgrade) {
++  EXPECT_TRUE(content::GetCookies(profile(), site).empty());
++  ASSERT_TRUE(WaitForMigration());
++  ASSERT_TRUE(content::SetCookie(profile(), site, "login=new"));
++  content::EnsureCookiesFlushed(profile());
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, Upgrade) {
++  EXPECT_EQ("login=new", content::GetCookies(profile(), site));
++}
++
+ IN_PROC_BROWSER_TEST_F(NoSessionRestoreTest, PRE_SessionCookies) {
+   StoreDataWithPage("session_cookies.html");
+ }
+

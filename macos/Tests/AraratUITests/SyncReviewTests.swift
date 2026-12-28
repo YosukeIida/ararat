@@ -673,7 +673,7 @@ private func keptProfile(_ label: String, spaces: Int = 0, tabs: Int = 0, folder
         ("Missing pairing pin", "Create a new invitation"),
         ("Missing recovery journal", "Check your recovery phrase"),
         ("Different independent writer", "Check Devices on another Mac"),
-        ("Damaged sync journal", "contact support")
+        ("Damaged sync journal", "github.com/YosukeIida/ararat/issues")
     ] {
         #expect(SyncSettingsPane.statusMessage(reason).contains(advice))
     }

@@ -12,6 +12,8 @@ import AraratEngineAPI
 import AraratKit
 import AraratUI
 
+let launchTrace = CheckLaunch.current
+
 #if ARARAT_SPARKLE_VM && DEBUG
 SparkleVM.prepare()
 #endif
@@ -53,9 +55,11 @@ guard FileManager.default.fileExists(atPath: frameworkPath) else {
   fail("no engine framework at \(frameworkPath)")
 }
 
+launchTrace?.mark("framework-start")
 guard let handle = dlopen(frameworkPath, RTLD_LAZY | RTLD_LOCAL | RTLD_FIRST) else {
   fail("cannot load \(frameworkPath): \(String(cString: dlerror()))")
 }
+launchTrace?.mark("framework-loaded")
 Launcher.handle = handle
 
 // The browser process runs our entry (which stores the callbacks, sets the
@@ -193,9 +197,11 @@ func quitForNewerData(_ message: String) -> Never {
   exit(1)
 }
 
-if let path = ProfileDeletion.requestedPath(CommandLine.arguments),
-   let message = newerWorkspaceMessage(path: path) {
-  MainActor.assumeIsolated { quitForNewerData(message) }
+if let path = ProfileDeletion.requestedPath(CommandLine.arguments) {
+  launchTrace?.mark("store-probe-start")
+  let message = newerWorkspaceMessage(path: path)
+  launchTrace?.mark("store-probe-end")
+  if let message { MainActor.assumeIsolated { quitForNewerData(message) } }
 }
 
 enum Launcher {
@@ -1723,7 +1729,12 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if session == nil || reopening || restoringWindow != nil {
       let owner = root ?? self
       let openIDs = Set(([owner] + owner.children).filter { $0.hasUsableHost }.map(\.windowID))
-      _ = try running.queue.sync { try running.openRegularStore(path: path) }
+      try running.queue.sync {
+        let trace = launchTrace != nil && running.store == nil ? launchTrace : nil
+        trace?.mark("store-open")
+        _ = try running.openRegularStore(path: path)
+        trace?.mark("store-opened")
+      }
       if session == nil { deletion.reconcileAtStartup(reportRegistryError: report) }
       let kept = running.queue.sync { running.store?.keptWindows() ?? [] }
       let launchRoot = session == nil && !reopening && restoringWindow == nil
@@ -1854,10 +1865,12 @@ final class Runtime: NSObject, NSMenuItemValidation {
     typealias Factory = @convention(c) (UnsafeRawPointer, UnsafeRawPointer) -> UnsafeMutableRawPointer?
     let factory = unsafeBitCast(createSymbol, to: Factory.self)
     let hostID = windowID as NSString
+    if session == nil { launchTrace?.mark("window-create") }
     guard let pointer = factory(Unmanaged.passUnretained(container).toOpaque(), Unmanaged.passUnretained(hostID).toOpaque()),
           let host = Unmanaged<AnyObject>.fromOpaque(pointer).takeUnretainedValue() as? any ARWindowHostAPI else {
       throw NSError(domain: "Ararat", code: 3)
     }
+    if session == nil { launchTrace?.mark("first-window") }
     installWindowHost(host)
     if let frame = presentation?.frame {
       host.window().setFrame(WindowPlacement.clamped(NSRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height),
@@ -12175,6 +12188,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
 
 var callbacks = AraratCallbacks(
   prepare_profiles: { _, raw, directory in
+    launchTrace?.mark("prepare-profiles")
     MainActor.assumeIsolated {
       guard let raw, let directory,
             let engine = Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue() as? any ARProfileDeletionAPI
@@ -12182,6 +12196,7 @@ var callbacks = AraratCallbacks(
       do {
         Launcher.profileDeletion = try ProfileDeletion(engine: engine, userData: String(cString: directory),
                                                       arguments: CommandLine.arguments, checkScenario: profileDeleteScenario)
+        launchTrace?.mark("profiles-prepared")
       } catch CoreError.NewerData(let message) {
         quitForNewerData(message)
       } catch {
@@ -12189,7 +12204,14 @@ var callbacks = AraratCallbacks(
       }
     }
   },
+  restore_session_data: {
+    MainActor.assumeIsolated {
+      guard let session = Launcher.profileDeletion?.session else { return false }
+      return session.queue.sync { (session.store?.settings().startup ?? .restoreWindows) == .restoreWindows }
+    }
+  },
   started: { _ in
+    launchTrace?.mark("engine-started")
     MainActor.assumeIsolated {
       if safeStorageCheck != nil { return }
       let value = Runtime()
@@ -12316,18 +12338,22 @@ typealias AraratMain = @convention(c) (
 ) -> Int32
 let araratMain = unsafeBitCast(symbol, to: AraratMain.self)
 let touchIDScreenArgument = "--ararat-screen=passwords-touch-id"
-if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-screen=") })
+if let argument = launchTrace?.argument
     ?? PasswordsStoreCheck.guardOptions(CommandLine.arguments).first(where: { $0 == touchIDScreenArgument })
     ?? (browserPerformance ? "--ararat-check=browser-performance" : nil) {
   let screen = argument.hasPrefix("--ararat-screen=")
   let name = String(argument.dropFirst(screen ? 16 : 15))
   let watchdogSeconds = emptyHostRequested ? 105 : name == "translation" || name == ProfileDeleteFixture.mode ? 240 : name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : screen && ["mediaplayer", "pip"].contains(name) ? 105 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "little-window", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
   let timer = DispatchSource.makeTimerSource(queue: .global())
-  timer.schedule(deadline: .now() + .seconds(watchdogSeconds))
+  let deadline = DispatchTime.now() + .seconds(watchdogSeconds)
+  launchTrace?.mark("watchdog")
+  timer.schedule(deadline: deadline)
   timer.setEventHandler {
+    let launch = launchTrace?.watchdogFields() ?? [:]
     var result: [String: Any] = ["check": name, "ok": false, "timeout": "watchdog", "exit": 1,
       "phase": -1, "attempts": 0, "style_mask": 0, "phase_is_placeholder": true,
       "attempts_are_placeholder": true, "watchdog_seconds": watchdogSeconds]
+    result.merge(launch) { earlier, _ in earlier }
     result.merge(CheckWindowWait.watchdogContext()) { earlier, _ in earlier }
     if screen && ["mediaplayer", "pip"].contains(name) {
       let progress = name == "pip" ? PictureInPictureCheck.progress : Runtime.mediaProgress
@@ -12362,7 +12388,8 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
   timer.resume()
 }
 let result = withUnsafePointer(to: &callbacks) {
-  araratMain(CommandLine.argc, CommandLine.unsafeArgv, UnsafeRawPointer($0))
+  launchTrace?.mark("ararat-main")
+  return araratMain(CommandLine.argc, CommandLine.unsafeArgv, UnsafeRawPointer($0))
 }
 if result == ARARAT_SAFE_STORAGE_UNAVAILABLE {
   Launcher.startupWatchdog?.cancel()

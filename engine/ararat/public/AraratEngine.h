@@ -27,6 +27,7 @@ typedef enum AraratHostKind {
 // The callbacks the engine calls on its own stages; any function may be null.
 typedef struct AraratCallbacks {
   void (*prepare_profiles)(void* ctx, void* engine, const char* user_data);
+  bool (*restore_session_data)(void);
   void (*started)(void* ctx);
   void (*will_shut_down)(void* ctx);
   bool (*reopen)(void* ctx, bool has_visible_windows);

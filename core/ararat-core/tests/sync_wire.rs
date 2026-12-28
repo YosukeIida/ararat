@@ -2,7 +2,7 @@ mod sync_support;
 
 use ararat_core::sync::{
     crypto::{self, Epoch, HandoffScope},
-    records, snapshot,
+    records,
     wire::*,
 };
 use hpke::{
@@ -139,30 +139,17 @@ fn rejects_noncanonical_and_oversized_encodings_before_allocating() {
     deep.push(0xf6);
     assert!(decode(&deep, 4096).is_err());
     assert!(decode(&[0x80], 0).is_err());
-    assert!(
-        Log::parse(&array([
-            bytes([0; 32]),
-            array([]),
-            Clock::default().value(),
-            array(vec![
-                Operation {
-                    key: Key::v1("settings", "workspace"),
-                    verb: Verb::Delete,
-                    body: None
-                }
-                .value();
-                2
-            ])
-        ]))
-        .is_err()
-    );
+    let device = [1; 32];
+    let op = Operation { key: Key::v1("settings", "workspace"), verb: Verb::Delete, body: None };
+    assert!(ararat_core::sync::merge::State::default().merge_verified(
+        ararat_core::sync::merge::Dot { epoch: 1, device, incarnation: [1; 16], seq: 1 },
+        &[], Clock { millis: 1, counter: 0, device }, vec![op; 2],
+    ).is_err());
 }
 
 #[test]
-fn signed_genesis_and_ciphertext_are_bound_to_scope() {
-    let (epoch, _, mut genesis, mut lineage) = fixture();
-    genesis.chunks[0][300] ^= 1;
-    assert!(snapshot::verify(&epoch, &genesis, 0).is_err());
+fn signed_roster_and_item_ciphertext_are_bound_to_scope() {
+    let (epoch, mut lineage) = fixture();
     lineage[1][100] ^= 1;
     assert!(
         Epoch::verify_roster(
@@ -174,15 +161,28 @@ fn signed_genesis_and_ciphertext_are_bound_to_scope() {
         )
         .is_err()
     );
-    let (_, _, _, lineage) = fixture();
+    let (_, lineage) = fixture();
     assert!(
         Epoch::verify_roster(&lineage, GROUP, [0; 16], crypto::public_key(&A), &CONTENT).is_err()
     );
-    let sealed = seal(&Default::default(), &epoch, &A, Vec::new(), 10);
-    assert!(epoch.open(&sealed.raw, &[0; 32]).is_err());
-    let mut tampered = sealed.raw.clone();
-    tampered[400] ^= 1;
-    assert!(epoch.open(&tampered, &sealed.header.name).is_err());
+    use crypto::item::{ItemHeader, ItemKeys};
+    let keys = ItemKeys::new(&CONTENT, epoch.group(), epoch.epoch());
+    let mut header = ItemHeader {
+        author: device(&A), operation: [1; 16], id: keys.name("item", "tab"),
+        generation: [2; 16], version: [3; 16], deleted: false,
+    };
+    let plain = array([text("item"), text("tab"), bytes([4])]);
+    let mut row = keys.seal(&A, &header, &plain).unwrap();
+    let key = crypto::public_key(&A);
+    assert_eq!(keys.open(&key, &header, &row).unwrap(), plain);
+    header.id[0] ^= 1;
+    assert!(keys.open(&key, &header, &row).is_err());
+    header.id[0] ^= 1;
+    let Value::Array(parts) = &mut row else { panic!() };
+    let Value::Array(body) = &mut parts[0] else { panic!() };
+    let Value::Bytes(ciphertext) = &mut body[2] else { panic!() };
+    ciphertext[0] ^= 1;
+    assert!(keys.open(&key, &header, &row).is_err());
 }
 
 #[test]
@@ -309,7 +309,7 @@ fn published_ed25519_and_xchacha_vectors_match_the_resolved_primitives() {
 
 #[test]
 fn a_non_genesis_sponsors_handoff_requires_its_signed_roster_digest() {
-    let (_, _, _, mut roster) = fixture();
+    let (_, mut roster) = fixture();
     let seed = [61; 32];
     let candidate = device(&seed);
     let recipient = X25519HkdfSha256::derive_keypair(&seed);
@@ -404,17 +404,19 @@ fn golden_nested_archive_and_restore_carry_the_root_and_one_root_stamp() {
     ] {
         let fixture = &data[case];
         let bytes = unhex_vec(fixture["hex"].as_str().unwrap());
-        let log = Log::parse(&decode(&bytes, LOG_LIMIT).unwrap()).unwrap();
-        assert_eq!(encode(&log.value()), bytes);
-        assert_eq!(log.operations.len(), if archived { 1 } else { 2 });
-        let root = &log.operations[0];
+        let value = decode(&bytes, LOG_LIMIT).unwrap();
+        let rows = value.as_array().unwrap()[3].as_array().unwrap();
+        let ops: Vec<_> = rows.iter().map(|row| Operation::parse(row).unwrap()).collect();
+        assert_eq!(array(ops.iter().map(Operation::value)), array(rows.clone()));
+        assert_eq!(ops.len(), if archived { 1 } else { 2 });
+        let root = &ops[0];
         assert_eq!(root.key, Key::v1("item_place", "outer"));
         assert_eq!(root.verb, Verb::Put);
         let place: Json = serde_json::from_slice(root.body.as_deref().unwrap()).unwrap();
         assert_eq!(place["state"] == "archived", archived);
         assert!(place.get("kind").is_none() && place.get("title").is_none());
         if !archived {
-            assert_eq!(log.operations[1].key, Key::v1("last_selected", "outer"));
+            assert_eq!(ops[1].key, Key::v1("last_selected", "outer"));
         }
     }
 }

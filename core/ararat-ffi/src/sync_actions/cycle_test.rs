@@ -1,3 +1,6 @@
+use ararat_core::sync;
+#[path = "../../../ararat-core/tests/fixtures/rotation.rs"]
+mod rotation_fixture;
 #[path = "../../../ararat-core/tests/fixtures/test_folder.rs"]
 mod test_folder;
 #[path = "../../../ararat-core/tests/sync_support/http_origin.rs"]
@@ -9,7 +12,7 @@ use ararat_core::model::{Op, ProfileId, ProfileName, Record};
 use ararat_core::sync::{
     crypto::public_key,
     membership::DeviceKeys,
-    merge::LogState,
+
     wire::*,
 };
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
@@ -1670,6 +1673,73 @@ fn second(dir: &std::path::Path, name: &str) -> (Arc<WorkspaceStore>, Arc<Mac>) 
     b.create_space("w".into(), format!("Local on {name}"), format!("space-{name}")).unwrap();
     b.create_tab("w".into(), format!("https://{name}.test")).unwrap();
     (b, other)
+}
+
+#[test]
+fn retired_approval_resumes_after_the_journal_is_cleared() {
+    use ararat_core::sync::membership::{OperatorAction, OperatorStatement};
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let (b, mac) = second(dir.path(), "recover");
+    let edits = tabs(&b);
+    b.store.flush().unwrap();
+    drop(b);
+    let reopen = || open(&dir.path().join("recover.sqlite"), mac.clone());
+    let origin = "https://example.com";
+    let group = [7u8; 16];
+    let keys = DeviceKeys::generate().unwrap();
+    let hash = [1u8; 32];
+    let candidate = json!({
+        "origin": origin, "generation": GENERATION, "group": group, "operator": public_key(&OPERATOR),
+        "genesis": hash, "signing": *keys.signing, "sealing": *keys.sealing,
+    });
+    let mut credentials = candidate.clone();
+    credentials["epoch"] = json!(1);
+    credentials["content"] = json!(hash);
+    credentials["recovery"] = json!(hash);
+    let plan = json!({
+        "candidate": candidate, "credentials": credentials, "backup": "backup", "choices": "{}", "approval": hash,
+        "plan": {
+            "auth": {"group": group, "epoch": 1, "revision": 1, "tip": hash, "entropy": hash},
+            "generation": GENERATION, "genesis": hash, "device": keys.candidate().unwrap().id,
+            "approval": hash, "parent": hash, "lost": [], "keep": [], "reviewed": [],
+        },
+    });
+    let resume = || reopen().advance_replica_recovery(None, mac.clone());
+    for case in ["forged", "group", "old", "origin", "foreign_group", "foreign_keys", "retired"] {
+        let notice = OperatorStatement {
+            kind: OperatorAction::Retire, origin: if case == "origin" { "https://other.example" } else { origin }.into(),
+            generation: if case == "old" { [42; 16] } else { GENERATION },
+            group: if case == "group" { [8; 16] } else { group }, roster: None,
+        };
+        let signature = notice.sign(if case == "forged" { &[0; 32] } else { &OPERATOR });
+        *mac.reply.lock().unwrap() = Some(Box::new(move |q| {
+            if q.url.ends_with("/v1/time") { return (200, array([uint(1_796_002_000), bytes([44; 16])])); }
+            assert!(q.url.contains("/retired/"));
+            (200, array([notice.value(), bytes(signature)]))
+        }));
+        let mut saved = plan.clone();
+        if case == "foreign_group" { saved["credentials"]["group"] = json!(vec![8u8; 16]); }
+        if case == "foreign_keys" { saved["credentials"]["sealing"] = json!(hash); }
+        let raw = serde_json::to_vec(&saved).unwrap();
+        *mac.recovery.lock().unwrap() = Some(raw.clone());
+        if case == "retired" { mac.refuse_credentials.store(true, SeqCst); }
+        assert!(resume().is_err(), "{case}");
+        assert_eq!(mac.recovery_read().unwrap(), Some(raw));
+        assert!(!reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
+    }
+    mac.stop_after_plan.store(true, SeqCst);
+    assert!(resume().is_err());
+    assert!(matches!(resume().unwrap(), SyncReplicaRecoveryStep::Retired));
+    assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
+    mac.stop_after_plan.store(true, SeqCst);
+    assert!(reopen().cancel_replica_recovery(None, mac.clone()).is_err());
+    mac.refuse_clear.store(true, SeqCst);
+    assert!(resume().is_err());
+    assert!(matches!(resume().unwrap(), SyncReplicaRecoveryStep::Cancelled));
+    assert!(mac.recovery_read().unwrap().is_none());
+    assert!(mac.pins.lock().unwrap().is_none() && mac.installed.lock().unwrap().is_none());
+    assert_eq!(tabs(&reopen()), edits);
 }
 
 #[test]
@@ -3535,17 +3605,13 @@ fn second_admission_after_the_roster_is_fetched() {
 fn rotate_preview_group(group: &SyncGroupAction, joined: &SyncGroupAction, remove: bool) {
     use ararat_core::sync::{
         crypto::digest,
-        membership::{DeviceRotation, Proposal, RecoverySelection},
+        membership::RecoverySelection,
     };
     let author = &group.device.keys;
     let device = author.candidate().unwrap().id;
     let removed = joined.device.keys.candidate().unwrap().id;
-    let proposal = Proposal::rotate(DeviceRotation {
-        epoch: &joined.epoch, author,
-        selection: RecoverySelection { lost: if remove { std::slice::from_ref(&removed) } else { &[] }, keep: &[] },
-        lease: [5; 16], snapshot_id: [6; 16], cut: &LogState::default(),
-    }).unwrap();
-    let content = &proposal.rotation.unwrap().secrets.content;
+    let (proposal, secrets) = rotation_fixture::rotate(&joined.epoch, author, RecoverySelection { lost: if remove { std::slice::from_ref(&removed) } else { &[] }, keep: &[] }).unwrap();
+    let content = &secrets.content;
     let read = public_key(&epoch_key(content, group.epoch.group(), 2, "relay"));
     let body = array([
         bytes(&proposal.roster), bytes(digest(&proposal.roster)), bytes(read),
@@ -3698,7 +3764,7 @@ fn roster_store(
 fn rotation_and_removal_while_away() {
     use ararat_core::sync::crypto::digest;
     use ararat_core::sync::{
-        membership::{AdmissionTarget, DeviceRotation, Proposal, RecoverySelection},
+        membership::{AdmissionTarget, Proposal, RecoverySelection},
         snapshot::state::{Manifest, Tree, state_root},
     };
     let origin = "https://relay.test";
@@ -3719,13 +3785,10 @@ fn rotation_and_removal_while_away() {
     let later = head(3, &genesis.keys, Some(ararat_core::sync::crypto::item::hash_value("manifest", &pinned)));
     let peer_id = digest(&public_key(&peer.signing));
     let lost = [peer_id];
-    let rotated = Proposal::rotate(DeviceRotation {
-        epoch: &epoch, author: &genesis.keys, selection: RecoverySelection { lost: &lost, keep: &[] },
-        lease: [5; 16], snapshot_id: [6; 16], cut: &LogState::default(),
-    }).unwrap();
+    let (rotated, secrets) = rotation_fixture::rotate(&epoch, &genesis.keys, RecoverySelection { lost: &lost, keep: &[] }).unwrap();
     let old = history.clone();
     history.push(rotated.roster);
-    let content = &rotated.rotation.as_ref().unwrap().secrets.content;
+    let content = &secrets.content;
     let next = verify(&history, content);
     let proof = {
         let id = digest(&history[0]);
@@ -6644,7 +6707,7 @@ fn recover_through_ffi(rotate: bool, changed: bool) {
         assert!(!b.can_cancel_replica_recovery(mac.clone()).unwrap());
         let backup = dir.join("updated").display().to_string();
         b.initial_sync_backup(backup.clone()).unwrap();
-        let updated = b.preview_recovered_merge(backup.clone(), choices.clone(), mac.clone()).unwrap();
+        let updated = b.preview_recovered_merge(backup.clone(), choices.clone(), mac.clone()).unwrap().unwrap();
         assert_ne!(updated.approval, review.initial.approval);
         let approval = SyncInitialApproval { backup, choices, approval: updated.approval, creator: false };
         assert!(matches!(b.advance_replica_recovery(Some(approval), mac.clone()).unwrap(), SyncReplicaRecoveryStep::Installed));
@@ -7467,7 +7530,7 @@ fn restart_late_add(freeze: bool) {
     let backup = backup("updated");
     reopen().initial_sync_backup(backup.clone()).unwrap();
     let choices = serde_json::from_slice::<serde_json::Value>(&saved).unwrap()["choices"].as_str().unwrap().to_owned();
-    let initial = reopen().preview_recovered_merge(backup.clone(), choices.clone(), mac.clone()).unwrap();
+    let initial = reopen().preview_recovered_merge(backup.clone(), choices.clone(), mac.clone()).unwrap().unwrap();
     let approval = SyncInitialApproval { backup, choices, approval: initial.approval, creator: false };
     mac.interrupt_pin.store(true, SeqCst);
     assert!(reopen().advance_replica_recovery(Some(approval), mac.clone()).is_err());
@@ -8085,7 +8148,7 @@ fn delayed_recovery(rotate: bool, when: &str) {
                 b.initial_sync_backup(backup.clone()).unwrap();
                 let plan = serde_json::from_slice::<serde_json::Value>(&saved.unwrap()).unwrap();
                 let choices = plan["choices"].as_str().unwrap().to_owned();
-                let updated = b.preview_recovered_merge(backup.clone(), choices.clone(), mac.clone()).unwrap();
+                let updated = b.preview_recovered_merge(backup.clone(), choices.clone(), mac.clone()).unwrap().unwrap();
                 let approval = SyncInitialApproval { backup, choices, approval: updated.approval, creator: false };
                 assert!(matches!(b.advance_replica_recovery(Some(approval), mac.clone()).unwrap(), SyncReplicaRecoveryStep::Installed));
                 let bytes = mac.installed.lock().unwrap().clone().unwrap();
@@ -8502,8 +8565,12 @@ fn orphan_route(state: &str, pair: bool) {
                     copy.deny_bootstrap.store(code, SeqCst);
                     let result = b.advance_replica_recovery(None, copy.clone());
                     copy.deny_bootstrap.store(0, SeqCst);
-                    assert!(matches!(&result, Err(CoreError::Store { message })
-                        if message == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."), "{code}: {:?}", result.err());
+                    let expected = if code == 403 {
+                        "Ararat can’t verify the old sync group. Your edits stay on this Mac. Resume recovery to check again. If this continues, ask your sync server operator whether the group was retired. For the Ararat sync server, open an issue at github.com/YosukeIida/ararat/issues."
+                    } else {
+                        "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."
+                    };
+                    assert!(matches!(&result, Err(CoreError::Store { message }) if message == expected), "{code}: {:?}", result.err());
                 }
             }
             if interruption.ends_with("remove") || interruption == "corrupt" {
@@ -9151,6 +9218,10 @@ fn moved_phrase() { moved_workspace("phrase"); }
 
 #[test]
 #[ignore]
+fn moved_newer_pin_phrase() { moved_workspace("newer_pin_phrase"); }
+
+#[test]
+#[ignore]
 fn moved_resume_phrase() { moved_workspace("resume_phrase"); }
 
 #[test]
@@ -9164,6 +9235,10 @@ fn moved_cancel_changed_phrase() { moved_workspace("changed_phrase"); }
 #[test]
 #[ignore]
 fn moved_cancel_retired_phrase() { moved_workspace("retired_phrase"); }
+
+#[test]
+#[ignore]
+fn moved_resume_retired_phrase() { moved_workspace("resume_retired_phrase"); }
 
 #[test]
 #[ignore]
@@ -9270,10 +9345,26 @@ fn moved_workspace(case: &str) {
     }
     let mut kc;
     if case.ends_with("phrase") || case == "full" {
-        let lost = if case == "full" { vec![prior.clone()] } else { vec![] };
+        let lost = if matches!(case, "full" | "resume_retired_phrase") { vec![prior.clone()] } else { vec![] };
         stage_recovery(&copy, &mac, &now, backup("new"), lost).unwrap();
         drop(copy);
-        if matches!(case, "changed_phrase" | "retired_phrase") {
+        if case == "newer_pin_phrase" {
+            let pending = mac.recovery_read().unwrap().unwrap();
+            b.create_tab("w".into(), "https://later.test".into()).unwrap();
+            settle_copy(&b, &old, &mut kb);
+            let pin = old.pins.lock().unwrap().clone();
+            *mac.pins.lock().unwrap() = pin.clone();
+            for _ in 0..2 {
+                let reopened = open(&path, mac.clone());
+                assert!(matches!(reopened.replica_installed(kb.clone()),
+                    Err(CoreError::Store { message }) if message == ararat_core::sync::replica::RecoveryPlan::KEY_MISMATCH));
+                assert_eq!(mac.recovery_read().unwrap().as_ref(), Some(&pending));
+                assert_eq!(*mac.pins.lock().unwrap(), pin);
+                assert!(tabs(&reopened).contains(&edit));
+            }
+            return;
+        }
+        if matches!(case, "changed_phrase" | "retired_phrase" | "resume_retired_phrase") {
             advance(1_900_000);
             if case == "changed_phrase" {
                 remove_and_switch(&a, &owner, &now, &[]);
@@ -9281,7 +9372,11 @@ fn moved_workspace(case: &str) {
                 NEW_GENERATION.store(true, SeqCst);
             }
             let reopened = open(&path, mac.clone());
-            assert!(reopened.cancel_replica_recovery(None, mac.clone()).is_err());
+            if case == "resume_retired_phrase" {
+                assert!(reopened.advance_replica_recovery(None, mac.clone()).is_err());
+            } else {
+                assert!(reopened.cancel_replica_recovery(None, mac.clone()).is_err());
+            }
             assert!(mac.recovery_read().unwrap().is_some());
             drop(reopened);
             let previous = if case == "changed_phrase" {
@@ -9301,6 +9396,16 @@ fn moved_workspace(case: &str) {
                 }));
                 None
             };
+            if case == "resume_retired_phrase" {
+                let pending = mac.recovery_read().unwrap();
+                for _ in 0..2 {
+                    let reopened = open(&path, mac.clone());
+                    assert!(matches!(reopened.advance_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Retired));
+                    assert!(reopened.can_cancel_replica_recovery(mac.clone()).unwrap());
+                    assert_eq!(mac.recovery_read().unwrap(), pending);
+                    assert!(tabs(&reopened).contains(&edit));
+                }
+            }
             let reopened = open(&path, mac.clone());
             assert!(matches!(reopened.cancel_replica_recovery(previous, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
             assert!(mac.recovery_read().unwrap().is_none());
@@ -9713,7 +9818,11 @@ fn old_relay(route: &'static str, code: u16) {
             CoreError::Sync { message, .. } | CoreError::Store { message } => message,
             error => panic!("{error:?}"),
         };
-        assert_eq!(message, format!("Relay returned HTTP {code}"));
+        if route == "devices" && code == 404 {
+            assert!(message.starts_with("Ararat can’t verify the old sync group."), "{message}");
+        } else {
+            assert_eq!(message, format!("Relay returned HTTP {code}"));
+        }
     }
     advance(61_000);
     match route {
@@ -10356,7 +10465,7 @@ fn preview_new_phrase(
     action.preview(backup.into(), "{}".into(), vec![], mac.clone()).map(|_| ())
 }
 
-fn finish_after_corrupt(rotate: bool) {
+fn finish_after_corrupt(rotate: bool, retire: bool) {
     let (a, owner, dir, group) = creator();
     let mut ka = group.credential_bytes().unwrap();
     let lost = if rotate {
@@ -10400,12 +10509,45 @@ fn finish_after_corrupt(rotate: bool) {
     };
     assert!(matches!(&first, Ok(SyncReplicaRecoveryStep::NeedsApproval { not_removed, .. }) if not_removed.is_empty()), "{:?}", first.err());
     assert!(mac.recovery_read().unwrap().is_some());
+    if retire {
+        use ararat_core::sync::membership::{OperatorAction, OperatorStatement};
+        let notice = OperatorStatement {
+            kind: OperatorAction::Retire, origin: loopback().into(), generation: GENERATION,
+            group: current.epoch.group(), roster: None,
+        };
+        let body = array([notice.value(), bytes(notice.sign(&OPERATOR))]);
+        *mac.reply.lock().unwrap() = Some(Box::new(move |q| {
+            if q.url.ends_with("/v1/time") { return (200, array([uint(1_796_002_000), bytes(GENERATION)])); }
+            if q.url.contains("/retired/") { return (200, body.clone()); }
+            (403, Value::Null)
+        }));
+        let saved = mac.recovery_read().unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let count = || db.query_row("SELECT count(*) FROM sync_rotation", [], |r| r.get::<_, i64>(0)).unwrap();
+        db.execute_batch("CREATE TRIGGER stop BEFORE DELETE ON sync_rotation BEGIN SELECT RAISE(ABORT,'stop'); END;").unwrap();
+        assert!(next().is_err());
+        assert!(count() > 0 && mac.recovery_read().unwrap() == saved);
+        db.execute_batch("DROP TRIGGER stop").unwrap();
+        mac.refuse_credentials.store(true, SeqCst);
+        assert!(next().is_err());
+        assert!(count() == 0 && mac.recovery_read().unwrap() == saved);
+        let reopened = open(&path, mac.clone());
+        assert!(reopened.preview_recovered_merge("backup".into(), "{}".into(), mac.clone()).unwrap().is_none());
+        assert!(reopened.can_cancel_replica_recovery(mac.clone()).unwrap());
+        drop(reopened);
+        assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Retired));
+        let reopened = open(&path, mac.clone());
+        assert!(matches!(reopened.cancel_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
+        assert!(tabs(&reopened).contains(&created) && dir.join("first").exists());
+        assert!(mac.recovery_read().unwrap().is_none() && mac.pins.lock().unwrap().is_none());
+        return;
+    }
     let reopened = open(&path, mac.clone());
     let backup = dir.join("updated").display().to_string();
     reopened.initial_sync_backup(backup.clone()).unwrap();
     let saved = mac.recovery_read().unwrap().unwrap();
     let choices = serde_json::from_slice::<serde_json::Value>(&saved).unwrap()["choices"].as_str().unwrap().to_owned();
-    let initial = reopened.preview_recovered_merge(backup.clone(), choices.clone(), mac.clone()).unwrap();
+    let initial = reopened.preview_recovered_merge(backup.clone(), choices.clone(), mac.clone()).unwrap().unwrap();
     let installed = reopened.advance_replica_recovery(Some(SyncInitialApproval {
         backup,
         choices,
@@ -10442,11 +10584,19 @@ fn finish_after_corrupt(rotate: bool) {
 
 #[test]
 #[ignore]
-fn finish_add() { finish_after_corrupt(false); }
+fn finish_add() { finish_after_corrupt(false, false); }
 
 #[test]
 #[ignore]
-fn finish_rotate() { finish_after_corrupt(true); }
+fn finish_rotate() { finish_after_corrupt(true, false); }
+
+#[test]
+#[ignore]
+fn retired_approval_after_add() { finish_after_corrupt(false, true); }
+
+#[test]
+#[ignore]
+fn retired_approval_after_rotation() { finish_after_corrupt(true, true); }
 
 fn finish_reopen_after_rewrite_case(rotate: bool) {
     let (a, owner, dir, group) = creator();
@@ -10502,7 +10652,7 @@ fn finish_reopen_after_rewrite_case(rotate: bool) {
     reopened.initial_sync_backup(backup.clone()).unwrap();
     let saved = mac.recovery_read().unwrap().unwrap();
     let choices = serde_json::from_slice::<serde_json::Value>(&saved).unwrap()["choices"].as_str().unwrap().to_owned();
-    let initial = reopened.preview_recovered_merge(backup.clone(), choices.clone(), mac.clone()).unwrap();
+    let initial = reopened.preview_recovered_merge(backup.clone(), choices.clone(), mac.clone()).unwrap().unwrap();
     let installed = reopened.advance_replica_recovery(Some(SyncInitialApproval {
         backup,
         choices,

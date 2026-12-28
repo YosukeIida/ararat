@@ -55,6 +55,9 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     var recoveryRetries = 0
     var cancellable = true
     override func canCancelReplicaRecovery(platform: SyncPlatform) throws -> Bool { cancellable }
+    override func previewRecoveredMerge(backup: String, choices: String, platform: SyncPlatform) throws -> SyncInitialPreview? {
+        nil
+    }
     override func canCancelReplicaRotation(bytes: Data) throws -> Bool { cancellable }
     override func advanceReplicaRecovery(approval: SyncInitialApproval?, platform: SyncPlatform) throws -> SyncReplicaRecoveryStep {
         recoveryCalls += 1
@@ -378,8 +381,6 @@ func syncStatusDuringReceive() async throws {
     try await waitUntil { notices.contains("Receiving edits…") && during.status.restoreNotice == store.loss }
     #expect(before.status.connectionStatus == "Receiving edits…")
     #expect(during.status.connectionStatus == "Receiving edits…")
-    #expect(!during.status.checkingHistory && during.status.historyDetail == nil)
-    #expect(during.status.connectionStatus == "Receiving edits…")
     #expect(notices.contains("Receiving edits…"))
     #expect(during.status.restoreNotice == store.loss)
 
@@ -392,10 +393,9 @@ func syncStatusDuringReceive() async throws {
     #expect(during.status.connectionStatus == "Waiting to send")
     #expect(during.status.pending?.queued == pending)
     var checking = during.status
-    checking.check = SyncCheckProgress(step: "logs", checked: 1, target: 4, waiting: nil)
     checking.pending?.items = 30
-    #expect(checking.waitingEdits(1) == "1 edit waiting (30 tabs and folders left to send). It’ll be sent when the check finishes.")
-    #expect(checking.waitingEdits(2) == "2 edits waiting (30 tabs and folders left to send). They’ll be sent when the check finishes.")
+    #expect(checking.waitingEdits(1) == "1 edit waiting (30 tabs and folders left to send)")
+    #expect(checking.waitingEdits(2) == "2 edits waiting (30 tabs and folders left to send)")
     let ending = SyncSettingsModel(sync: sync)
     ending.attach()
     resume.signal()
@@ -770,17 +770,11 @@ func replicaWaitKeepsLocalEditsVisibleAndDefersRetry() async throws {
     #expect(store.requests == 2)
 }
 
-@Test func syncStatusHistoryMessages() {
+@Test func syncStatusOnlyShowsTheHistoryHeadingDuringReplacement() {
     var status = WorkspaceSyncStatus()
-    status.check = SyncCheckProgress(step: "logs", checked: 0, target: 0, waiting: nil)
-    status.checkPurpose = .recovery
-    #expect(status.historyHeading == "Checking history for recovery…")
-    #expect(status.historyDetail == "If you quit, you’ll need to enter your recovery phrase again. The check continues from here.")
-    status.checkPurpose = .replacement
-    status.check?.target = 800
-    status.check?.checked = 512
-    #expect(status.historyHeading == "Checking sync history…")
-    #expect(status.historyDetail == "512 of 800 changes checked.")
+    #expect(status.replacementCheckHeading == nil)
+    status.checkingReplacement = true
+    #expect(status.replacementCheckHeading == "Checking sync history…")
 }
 
 @Test @MainActor
@@ -815,7 +809,7 @@ func pairingMessagesOnlyAffectPairing() {
             "This Mac couldn’t finish pairing. Click Cancel Pairing, then create a new invitation on your other Mac.")
         let ordinary = SyncSettingsPane.statusMessage(reason)
         #expect(!ordinary.contains("Cancel Pairing"))
-        #expect(reason == "Unexpected CBOR tuple length" || ordinary.contains("contact support"))
+        #expect(reason == "Unexpected CBOR tuple length" || ordinary.contains("github.com/YosukeIida/ararat/issues"))
     }
     #expect(SyncSettingsPane.statusMessage("Relay request failed", pairing: true) ==
             SyncSettingsPane.statusMessage("Relay request failed"))
@@ -3325,6 +3319,44 @@ func recoveryPrecedesRejoinAndReplacement() async throws {
 }
 
 @Test @MainActor
+func retiredGroupWhileReviewingMergeOffersCancellation() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    let initial = SyncInitialPreview(approval: Data(count: 32), readiness: true, previewJson: "{}")
+    store.recoverySteps = [.success(.needsApproval(initial: initial, notRemoved: []))]
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.recoveryAction == .reviewMerge }
+    try sync.resumePreview()
+    try await waitUntil { model.status.recovery == .retired }
+    #expect(model.status.canCancelRecovery && model.status.recoveryAction == nil)
+}
+
+@Test @MainActor
+func retiredRecoveryOffersCancellationAfterRestart() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    store.recoverySteps = [.success(.retired), .success(.retired)]
+    for _ in 0..<2 {
+        let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+        let model = SyncSettingsModel(sync: sync)
+        model.rootMode = .recovery
+        model.attach()
+        defer { model.detach() }
+        sync.tick()
+        try await waitUntil { model.status.recovery == .retired }
+        #expect(model.status.operationMessage == "This sync group has been retired. Click Cancel Recovery so you can start a new sync group without losing your edits on this Mac.")
+        #expect(model.status.canCancelRecovery && model.status.recoveryAction == nil)
+        #expect(model.rootMode == nil && !model.status.offerNewPhrase)
+    }
+}
+
+@Test @MainActor
 func recoveryRefusalAndReviewSurviveRestart() async throws {
     let (path, platform, store, slot) = try statusParts()
     let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
@@ -3486,6 +3518,11 @@ func uncertainRecoveryStaysPendingUntilResumed() async throws {
     var locked = model.status
     locked.error = "Keychain locked"
     #expect(!locked.offerNewPhrase)
+    locked.error = "Ararat can’t verify the old sync group. Your edits stay on this Mac. Resume recovery to check again. If this continues, ask your sync server operator whether the group was retired. For the Ararat sync server, open an issue at github.com/YosukeIida/ararat/issues."
+    #expect(!locked.offerNewPhrase)
+    #expect(syncErrorText(locked) == locked.error)
+    locked.error = "This sync group has been retired. Ararat can’t match the saved recovery record to this plan. Your edits stay on this Mac. Keep a backup of this Mac and report the problem at github.com/YosukeIida/ararat/issues. Don’t include your recovery phrase."
+    #expect(!locked.offerNewPhrase && syncErrorText(locked) == locked.error)
     model.rootMode = .newPhrase
     model.run { _ -> Void in throw CoreError.Store(message: "Wrong phrase") }
     try await waitUntil { model.error == "Wrong phrase" }

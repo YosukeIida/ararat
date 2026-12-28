@@ -22,7 +22,7 @@ fn only_explicit_new_profile_answers_release_both_namesakes() {
     shared
         .retired_profiles
         .extend(local.profile_bindings.values());
-    let mut remote = LogState::default();
+    let mut remote = State::default();
     publish_for_preview(&mut remote, &shared, 1);
     let preview = |answers: &Choices| replica_preview([1; 16], &local, answers, &remote, None);
     let mut choices = Choices::default();

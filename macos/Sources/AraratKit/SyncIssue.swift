@@ -71,7 +71,7 @@ package enum SyncIssue: Equatable {
         case .rejected:
             "Ararat couldn’t send this Mac’s edits. They’re still on this Mac. Click Retry to check again."
         case .verification, .invalidCopy, .changingPhrase, .pairing:
-            "Ararat couldn’t verify the sync data. Keep a backup of this Mac and contact support."
+            "Ararat couldn’t verify the sync data. Keep a backup of this Mac and report the problem at github.com/YosukeIida/ararat/issues. Don’t include your recovery phrase."
         }
     }
 }

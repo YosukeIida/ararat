@@ -4,7 +4,7 @@ mod sync_world;
 
 use ararat_core::{
     model::Workspace,
-    sync::{initial, merge::LogState, records, wire::*},
+    sync::{initial, records, wire::*},
 };
 use sync_world::*;
 
@@ -104,10 +104,9 @@ fn a_removed_command_is_not_offered_for_publication() {
         ws.key_binding_overrides
             .insert(command.into(), Some(shortcut("y", true, true)));
     }
-    let preview = initial::preview(
+    let preview = initial::creator_preview(
         [0; 16],
         &ws,
-        &LogState::default(),
         &initial::Choices::default(),
     )
     .unwrap();

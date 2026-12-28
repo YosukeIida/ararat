@@ -167,7 +167,7 @@ fn version_twelve_keeps_local_edits_and_rolls_back_a_failed_reset() {
         assert_eq!(records(&sql), before);
         sql.execute_batch("DROP TRIGGER fail_reset").unwrap();
         let (store, _) = reopen(&path);
-        assert!(!store.sync_enabled());
+        assert!(!store.replica_active());
         assert_eq!(version(), 12);
         assert_eq!(count("uncaptured_edits"), 0);
         assert_eq!(records(&sql), before);
@@ -203,7 +203,7 @@ fn version_twelve_preserves_pairing_only_workspace_without_a_notice() {
         INSERT INTO sync_pair_anchor VALUES (X'01', X'02', X'03');").unwrap();
     let before = records(&conn);
     let (db, _) = sync_support::reopen(&path);
-    assert!(!db.sync_enabled());
+    assert!(!db.replica_active());
     assert!(!db.sync_update_notice().unwrap());
     assert_eq!(before, records(&conn));
 }
@@ -279,11 +279,12 @@ fn version_twelve_resets_old_log_and_accepts_the_first_new_receipt() {
         sql.pragma_update(None, "user_version", version).unwrap();
         let before = records(&sql);
         let (db, _) = reopen(&path);
-        assert!(!db.sync_enabled());
+        assert_eq!(sql.query_row("SELECT count(*) FROM sync_configuration", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         assert_eq!(records(&sql), before);
         assert!(pins.legacy.lock().unwrap().is_none());
-        assert!(db.pending_sync_reset().unwrap().is_none());
-        assert_eq!(db.sync_replacement_device().unwrap(), None);
+        assert!(!db.replica_active());
+        assert_eq!(sql.query_row("SELECT count(*) FROM sync_reset", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert!(pins.slot.lock().unwrap().is_none());
         assert!(db.sync_update_notice().unwrap());
         assert_eq!(
             sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))

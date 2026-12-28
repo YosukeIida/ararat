@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 
 pub use ciborium::value::Value;
 use serde::{Deserialize, Serialize};
@@ -297,7 +296,7 @@ impl Operation {
         ])
     }
 
-    pub(super) fn parse(value: &Value) -> Result<Self> {
+    pub fn parse(value: &Value) -> Result<Self> {
         let [kind, schema, id, verb, body] = tuple(value)?;
         let verb = match string(verb)? {
             "create" => Verb::Create,
@@ -329,70 +328,24 @@ impl Operation {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Log {
-    pub base: Digest,
-    pub dependencies: Vec<Head>,
-    pub clock: Clock,
-    pub operations: Vec<Operation>,
-}
-
-impl Log {
-    pub fn value(&self) -> Value {
-        array([
-            bytes(self.base),
-            array(self.dependencies.iter().map(Head::value)),
-            self.clock.value(),
-            array(self.operations.iter().map(Operation::value)),
-        ])
-    }
-
-    pub fn parse(value: &Value) -> Result<Self> {
-        let [base, dependencies, clock, records] = tuple(value)?;
-        let operations: Vec<_> = list(records)?
-            .iter()
-            .map(Operation::parse)
-            .collect::<Result<_>>()?;
-        if operations
-            .iter()
-            .map(|op| &op.key)
-            .collect::<BTreeSet<_>>()
-            .len()
-            != operations.len()
-        {
-            return Err(invalid("Duplicate key in sync batch"));
-        }
-        Ok(Self {
-            base: fixed(base)?,
-            dependencies: heads(dependencies)?,
-            clock: Clock::parse(clock)?,
-            operations,
-        })
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Coordinate {
-    Log(u64),
     Chunk { snapshot: Group, index: u64 },
 }
 
 impl Coordinate {
     fn class(self) -> &'static str {
         match self {
-            Self::Log(_) => "log",
             Self::Chunk { .. } => "snapshot-chunk",
         }
     }
     pub(super) fn limit(self) -> usize {
         match self {
-            Self::Log(_) => LOG_LIMIT,
             Self::Chunk { .. } => CHUNK_LIMIT,
         }
     }
     fn value(self) -> Value {
         match self {
-            Self::Log(seq) => uint(seq),
             Self::Chunk { snapshot, index } => array([bytes(snapshot), uint(index)]),
         }
     }
@@ -438,60 +391,6 @@ impl Header {
             optional(self.checkpoint),
             optional(self.guard),
         ])
-    }
-
-    pub fn parse(value: &Value) -> Result<Self> {
-        let [
-            v,
-            class,
-            group,
-            epoch,
-            device,
-            coordinate,
-            previous,
-            revision,
-            name,
-            checkpoint,
-            guard,
-        ] = tuple(value)?;
-        version(v)?;
-        let coordinate = match string(class)? {
-            "log" => Coordinate::Log(natural(coordinate)?),
-            "snapshot-chunk" => {
-                let [snapshot, index] = tuple(coordinate)?;
-                Coordinate::Chunk {
-                    snapshot: fixed(snapshot)?,
-                    index: number(index)?,
-                }
-            }
-            _ => return Err(invalid("Unknown sync blob class")),
-        };
-        let header = Self {
-            group: fixed(group)?,
-            epoch: natural(epoch)?,
-            device: fixed(device)?,
-            coordinate,
-            previous: maybe_fixed(previous)?,
-            revision: natural(revision)?,
-            name: fixed(name)?,
-            checkpoint: maybe_fixed(checkpoint)?,
-            guard: maybe_fixed(guard)?,
-        };
-        match coordinate {
-            Coordinate::Log(seq)
-                if header.checkpoint.is_some() && (seq == 1) == header.previous.is_none() =>
-            {
-                Ok(header)
-            }
-            Coordinate::Chunk { .. }
-                if header.checkpoint.is_none()
-                    && header.previous.is_none()
-                    && header.guard.is_none() =>
-            {
-                Ok(header)
-            }
-            _ => Err(invalid("Invalid blob header scope")),
-        }
     }
 }
 

@@ -48,11 +48,16 @@ enum CheckWindowWait {
     }
 
     static func timeoutContext(screen: TimeoutScreen = screen) -> [String: Any] {
+        let start = DispatchTime.now()
         let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
         let context = timeoutContext(bundleID: bundleID, windows: windows as? [[String: Any]],
                                      ownPID: ProcessInfo.processInfo.processIdentifier)
-        return context.merging(screen.capture()) { _, new in new }
+        let capture = DispatchTime.now()
+        var result = context.merging(screen.capture()) { _, new in new }
+        result["timeout_screen_ms"] = Double(DispatchTime.now().uptimeNanoseconds - capture.uptimeNanoseconds) / 1e6
+        result["window_query_ms"] = Double(capture.uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
+        return result
     }
 
     static func timeoutContext(bundleID: String?, windows: [[String: Any]]?, ownPID: Int32) -> [String: Any] {
@@ -83,7 +88,7 @@ enum CheckWindowWait {
             completed.signal()
         }
         // Why bound the wait: the watchdog must still exit if AppKit is hung.
-        _ = completed.wait(timeout: .now() + .milliseconds(500))
+        context["main_queue_responded"] = completed.wait(timeout: .now() + .milliseconds(500)) == .success
         let observed = snapshot.withLock { $0 }
         if focusTimedOut {
             context["window_focus_at_failure"] = observed.focus ?? foreignFocus() ?? "Ararat key window unavailable to watchdog"

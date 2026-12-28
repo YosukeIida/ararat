@@ -68,7 +68,6 @@ pub fn epoch_key(
 pub struct Epoch {
     roster: Arc<Roster>,
     revision: u64,
-    pub(super) keys: BlobKeys,
 }
 
 pub(super) struct BlobKeys {
@@ -111,7 +110,6 @@ impl Epoch {
             ));
         }
         Ok(Self {
-            keys: BlobKeys::new(secret, roster.group, epoch),
             roster,
             revision: index as u64 + 1,
         })
@@ -161,15 +159,6 @@ impl Epoch {
             .expect("verified epoch contains its base")
     }
 
-    pub(super) fn roster_revision(&self, hash: &Digest) -> Option<u64> {
-        self.roster
-            .revisions
-            .iter()
-            .take(self.revision as usize)
-            .position(|r| &r.hash == hash)
-            .map(|index| index as u64 + 1)
-    }
-
     pub fn open_roster_handoff(
         &self,
         device: &Device,
@@ -201,99 +190,6 @@ impl Epoch {
                 .find(|revision| revision.recovery.is_some() && !revision.members.contains_key(&digest(&self.roster.genesis_key)))
                 .is_some_and(|revision| revision.author == device)
     }
-
-    pub(super) fn header_key(&self, header: &Header) -> Result<Device> {
-        let revision = self.roster.revision(header.revision)?;
-        if revision.epoch == header.epoch {
-            return self.key(header.revision, &header.device);
-        }
-        let (base_revision, base) = self.epoch_base_revision();
-        if matches!(header.coordinate, Coordinate::Chunk { .. })
-            && header.revision + 1 == base_revision
-            && header.device == base.author
-        {
-            return self.key(base_revision, &header.device);
-        }
-        Err(invalid(
-            "Blob authorizing revision belongs to another epoch",
-        ))
-    }
-
-    pub(super) fn check_sealed_head(&self, header: &Header, chain: Digest) -> Result<()> {
-        if let Coordinate::Log(seq) = header.coordinate {
-            self.roster.verify_replacement_head(Head {
-                dot: Dot {
-                    epoch: header.epoch,
-                    device: header.device,
-                    seq,
-                },
-                digest: chain,
-            })?;
-        }
-        Ok(())
-    }
-
-    pub fn seal(&self, header: Header, payload: &[u8], seed: &[u8; 32]) -> Result<Sealed> {
-        let key = self.header_key(&header)?;
-        self.latest_key(&header.device)?;
-        if key != public_key(seed) {
-            return Err(invalid("Blob signing key mismatch"));
-        }
-        self.check_header(&header)?;
-        self.keys.seal(header, payload, seed)
-    }
-
-    fn check_header(&self, header: &Header) -> Result<()> {
-        if header.group != self.group() || header.epoch != self.epoch() {
-            return Err(invalid("Blob outside authorized group or epoch"));
-        }
-        Header::parse(&header.value())?;
-        Ok(())
-    }
-
-    pub fn open(&self, raw: &[u8], expected_name: &Digest) -> Result<Opened> {
-        self.open_named(raw, Some(expected_name))
-    }
-
-    pub(super) fn open_named(&self, raw: &[u8], expected_name: Option<&Digest>) -> Result<Opened> {
-        let blob = decode(raw, LOG_LIMIT + 512)?;
-        let [header_value, nonce, sealed, signature] = tuple(&blob)?;
-        let header_version = number(&tuple::<11>(header_value)?[0])?;
-        let header = if header_version == 1 {
-            Header::parse(header_value)?
-        } else {
-            let mut compatible = list(header_value)?.to_vec();
-            compatible[0] = uint(1);
-            Header::parse(&array(compatible))?
-        };
-        self.check_header(&header)?;
-        let (nonce, sealed, signature) = (fixed(nonce)?, binary(sealed)?, fixed(signature)?);
-        let limit = header.coordinate.limit();
-        if sealed.len() < 1040 || sealed.len() > limit + 16 || (sealed.len() - 16) % 1024 != 0 {
-            return Err(invalid("Invalid sealed bucket length"));
-        }
-        let sealed_hash = digest(sealed);
-        verify(
-            &self.header_key(&header)?,
-            &signature_input(header_value, nonce, sealed_hash),
-            &signature,
-        )?;
-        if expected_name.is_some_and(|name| *name != header.name) || header.name != self.keys.name(&header) {
-            return Err(invalid("Blob name mismatch"));
-        }
-        if header_version != 1 {
-            return Err(invalid("Unsupported sync envelope version"));
-        }
-        let chain = chain_digest(header_value, nonce, sealed_hash, signature);
-        self.check_sealed_head(&header, chain)?;
-        let padded = decrypt(&self.keys.content, &nonce, sealed, &encode(header_value))?;
-        let payload = unpad(&padded)?.to_vec();
-        Ok(Opened {
-            header,
-            payload,
-            chain,
-        })
-    }
 }
 
 impl BlobKeys {
@@ -317,29 +213,20 @@ impl BlobKeys {
         let sealed = encrypt(&self.content, &nonce, &padded, &encode(&header_value))?;
         let sealed_hash = digest(&sealed);
         let signature = sign(seed, &signature_input(&header_value, nonce, sealed_hash));
-        let chain = chain_digest(&header_value, nonce, sealed_hash, signature);
         let raw = encode(&array([
             header_value,
             bytes(nonce),
             bytes(sealed),
             bytes(signature),
         ]));
-        Ok(Sealed { header, chain, raw })
+        Ok(Sealed { header, raw })
     }
 }
 
 #[derive(Debug)]
-pub struct Sealed {
+pub(super) struct Sealed {
     pub header: Header,
-    pub chain: Digest,
     pub raw: Vec<u8>,
-}
-
-#[derive(Debug)]
-pub struct Opened {
-    pub(crate) header: Header,
-    pub(crate) chain: Digest,
-    pub(crate) payload: Vec<u8>,
 }
 
 fn signature_input(header: &Value, nonce: [u8; 24], sealed_hash: Digest) -> Value {
@@ -349,15 +236,6 @@ fn signature_input(header: &Value, nonce: [u8; 24], sealed_hash: Digest) -> Valu
         bytes(nonce),
         bytes(sealed_hash),
     ])
-}
-
-fn chain_digest(header: &Value, nonce: [u8; 24], sealed_hash: Digest, sig: [u8; 64]) -> Digest {
-    digest(&encode(&array([
-        header.clone(),
-        bytes(nonce),
-        bytes(sealed_hash),
-        bytes(sig),
-    ])))
 }
 
 pub(super) fn pad(payload: &[u8], limit: usize) -> Result<Zeroizing<Vec<u8>>> {

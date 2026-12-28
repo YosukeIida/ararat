@@ -656,6 +656,7 @@ fn resume_batches(db: &Connection, pins: &InterruptPins, ids: &[[u8; 16]]) -> Re
                 current.get(&op.key).map(Vec::as_slice),
             )?);
         }
+        let changed = fields.iter().map(|op| op.key.id.clone()).collect();
         mac.image.state.merge_verified(
             Dot {
                 epoch: 1,
@@ -668,9 +669,9 @@ fn resume_batches(db: &Connection, pins: &InterruptPins, ids: &[[u8; 16]]) -> Re
             fields,
         )?;
         mac.image.state.check_sent(&old, clock)?;
-        mac.image
-            .state
-            .check_received(&old, &BTreeSet::from([clock]))?;
+        mac.image.state.check_received_changes(
+            &old, &BTreeSet::from([clock]), &changed, &mut mac.received_references,
+        )?;
         mac.persist(Change::Install)?;
         let view = crate::storage::load(db)?;
         assert_eq!(view.profile_bindings["Default"], ProfileId([7; 16]));

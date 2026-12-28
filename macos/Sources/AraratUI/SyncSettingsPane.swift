@@ -206,7 +206,7 @@ final class SyncSettingsModel: ObservableObject {
             guard let self else { return }
             switch event {
             case .status(let status):
-                if status.recoverySelection == nil && (self.status.recoverySelection != nil || status.canSetUp || status.recovery == .pending || status.error == WorkspaceSyncStatus.keysReturned) {
+                if status.recoverySelection == nil && (self.status.recoverySelection != nil || status.canSetUp || status.recovery == .pending || status.recovery == .retired || status.error == WorkspaceSyncStatus.keysReturned) {
                     self.preview = nil
                 }
                 if let message = status.operationMessage, message != self.status.operationMessage {
@@ -218,7 +218,7 @@ final class SyncSettingsModel: ObservableObject {
                    status.rotationLimit == nil, status.changingGroup {
                     self.announceOperation(SyncSettingsPane.statusMessage(error, groupChange: true, rotating: status.rotating, automatic: status.retriesAutomatically))
                 }
-                if (status.recovery == .installed || status.recovery == .cancelled) && self.status.recovery != status.recovery ||
+                if (status.recovery == .installed || status.recovery == .cancelled || status.recovery == .retired) && self.status.recovery != status.recovery ||
                     status.canRejoin && !self.status.canRejoin {
                     self.rootMode = nil
                 }
@@ -483,9 +483,6 @@ struct SyncConnectionStatus: View {
         Label(status.connectionStatus, systemImage: status.active ? "arrow.triangle.2.circlepath" : "pause.circle")
             .font(.headline)
             .textSelection(.enabled)
-        if status.checkingHistory, let detail = status.historyDetail {
-            Text(detail).textSelection(.enabled)
-        }
         if let pending = status.pending {
             let held = pending.blocked + pending.oversized + pending.dependent
             let queued = reviewedEdits ?? pending.queued
@@ -516,7 +513,7 @@ struct SyncConnectionStatus: View {
                 }
             }
         }
-        if let error = status.error, !status.checkingHistory, status.rotationLimit == nil, error != status.operationMessage {
+        if let error = status.error, status.rotationLimit == nil, error != status.operationMessage {
             let waiting = status.connectionStatus == "Waiting to send" ||
                 status.active && (error == "Relay request failed" || error == "Relay returned HTTP 429")
             let reason = switch status.failureKind {

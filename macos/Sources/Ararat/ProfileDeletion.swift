@@ -49,7 +49,9 @@ final class ProfileDeletion: ObservableObject {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         if exists {
+            CheckLaunch.current?.mark("store-open")
             let store = try session.openRegularStore(path: path)
+            CheckLaunch.current?.mark("store-opened")
             blocked = store.blockedProfileDirectories()
             if !blocked.isEmpty {
                 let snapshot = store.snapshot(windowId: "")
