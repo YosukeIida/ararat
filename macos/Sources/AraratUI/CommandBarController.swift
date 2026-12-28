@@ -128,6 +128,7 @@ public final class CommandBarController {
     public static let resignGrace: TimeInterval = 0.6
     /// The clock, injectable for tests.
     public var now: () -> Date = { Date() }
+    public var predictionsAreOff: () -> Bool = { japanesePredictionsAreOff() }
     public private(set) var openedAt: Date?
     private var store: CommandBarStore?
     public var hasStore: Bool { store != nil }

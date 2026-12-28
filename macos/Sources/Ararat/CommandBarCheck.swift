@@ -186,6 +186,7 @@ extension Runtime {
       let suggestion = Suggestion(title: "どらえもん 映画", subtitle: "", url: nil, key: nil,
                                   target: .searchTerms(terms: "どらえもん 映画"), score: 0)
       bar.updateSearchSuggestions([suggestion], generation: bar.queryGeneration)
+      bar.predictionsAreOff = { true }
       key(125, chars: "\u{F701}", flags: [.function, .numericPad], panel: presenter.panel)
       commandBarConditions["marked_commands"] = stayed && bar.isOpen && !editor.hasMarkedText()
         && bar.query == query && bar.selectedIndex == 1

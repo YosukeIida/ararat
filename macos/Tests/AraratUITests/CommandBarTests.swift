@@ -621,6 +621,7 @@ func arrowsConfirmUnconvertedTextAndMoveOnceInTheUpdatedResults() throws {
         store.results[query] = CommandBarResult(rows: rows, privateWindow: false)
         let (controller, view, window) = try mountedBar(store)
         defer { _ = window }
+        controller.predictionsAreOff = { true }
         let editor = try #require(view.field.currentEditor() as? NSTextView)
         editor.insertText("前")
         let mark = NSAttributedString(string: text, attributes: attributes)
@@ -643,6 +644,7 @@ func arrowsReachSearchSuggestionsShownForUnconvertedText() throws {
     store.results["ものりしっく"] = CommandBarResult(rows: [barRow("ものりしっく", target: .searchTerms(terms: "ものりしっく"))], privateWindow: false)
     let (controller, view, window) = try mountedBar(store)
     defer { _ = window }
+    controller.predictionsAreOff = { true }
     let editor = try #require(view.field.currentEditor() as? NSTextView)
     let mark = NSAttributedString(string: "ものりしっく", attributes: [.underlineStyle: NSUnderlineStyle.thick.rawValue])
     editor.setMarkedText(mark, selectedRange: NSRange(location: mark.length, length: 0), replacementRange: editor.selectedRange())
@@ -651,6 +653,40 @@ func arrowsReachSearchSuggestionsShownForUnconvertedText() throws {
     editor.keyDown(with: try barKeyEvent("\u{F701}", keyCode: 125, flags: [.function, .numericPad]))
     #expect(!editor.hasMarkedText() && controller.query == "ものりしっく")
     #expect(controller.result.rows.count == 2 && controller.selectedIndex == 1)
+}
+
+@Test @MainActor
+func arrowsFollowTheJapanesePredictionSettingWhileTheBarStaysOpen() throws {
+    let settings = FileManager.default.temporaryDirectory.appendingPathComponent("ararat-ime-\(UUID().uuidString)").path
+    defer { try? FileManager.default.removeItem(atPath: settings + ".plist") }
+    let store = FakeCommandBarStore()
+    store.results["こん"] = CommandBarResult(rows: [barRow("こん", target: .searchTerms(terms: "こん")),
+                                                  barRow("次", target: .command(id: "next"))], privateWindow: false)
+    let (controller, view, window) = try mountedBar(store)
+    defer { _ = window }
+    let editor = try #require(view.field.currentEditor() as? NSTextView)
+    let mark = NSAttributedString(string: "こん", attributes: [.underlineStyle: NSUnderlineStyle.thick.rawValue])
+    let romaji = "com.apple.inputmethod.Kotoeri.RomajiTyping"
+    let kana = "com.apple.inputmethod.Kotoeri.KanaTyping"
+    let steps: [(CFPropertyList?, String?, Bool)] = [
+        (nil, romaji, false), (kCFBooleanFalse, romaji, true), (kCFBooleanFalse, kana, true),
+        (kCFBooleanFalse, "com.google.inputmethod.Japanese", false), (kCFBooleanFalse, "com.apple.keylayout.US", false),
+        (kCFBooleanFalse, nil, false), (kCFBooleanTrue, romaji, false), (kCFBooleanFalse, romaji, true),
+        ("broken" as CFString, romaji, false)
+    ]
+    for (value, source, selectsResult) in steps {
+        CFPreferencesSetAppValue("JIMPrefPredictiveCandidateKey" as CFString, value, settings as CFString)
+        try #require(CFPreferencesAppSynchronize(settings as CFString))
+        controller.predictionsAreOff = { japanesePredictionsAreOff(source: source, settings: settings) }
+        for (key, code) in [("\u{F701}", UInt16(125)), ("\u{F700}", 126)] {
+            editor.setMarkedText(mark, selectedRange: NSRange(location: 2, length: 0),
+                                 replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+            controller.update(query: "こん")
+            editor.keyDown(with: try barKeyEvent(key, keyCode: code, flags: [.function, .numericPad]))
+            #expect(controller.selectedIndex == (selectsResult ? 1 : 0), "\(String(describing: value)) \(source ?? "none") \(code)")
+            #expect(editor.hasMarkedText() == !selectsResult && controller.isOpen)
+        }
+    }
 }
 
 @Test @MainActor
@@ -672,6 +708,7 @@ func conversionAndAmbiguousMarksKeepArrowsWithTheInputMethod() throws {
                                                       barRow("次", target: .command(id: "next"))], privateWindow: false)
         let (controller, view, window) = try mountedBar(store)
         defer { _ = window }
+        controller.predictionsAreOff = { true }
         let editor = try #require(view.field.currentEditor() as? NSTextView)
         editor.setMarkedText(mark, selectedRange: selection, replacementRange: editor.selectedRange())
         try #require(controller.result.rows.count == 2)
