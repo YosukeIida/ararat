@@ -35,6 +35,7 @@ namespace ararat {
 namespace {
 
 constexpr double kMaxRate = 16;
+constexpr double kMaxStep = 2;
 constexpr base::TimeDelta kKeyTimeout = base::Seconds(15);
 constexpr base::TimeDelta kSegmentTimeout = base::Seconds(9);
 
@@ -272,11 +273,16 @@ void ProtectedMediaPlayer::OnPageMessage(std::string_view op,
 
 void ProtectedMediaPlayer::RecordProgress(double time) {
   auto* record = ProtectedMediaRecord::Get();
-  const int second = base::saturated_cast<int>(time);
-  const int progress = page_rate_ == 0 ? 0 : 1 + second / 10;
+  const double passed = time - std::exchange(last_time_, time);
+  if (passed > 0 && passed <= kMaxStep) {
+    played_ += passed;
+  }
+  const int played = base::saturated_cast<int>(played_);
+  const int progress = page_rate_ == 0 ? 0 : 1 + played / 10;
   if (record && std::exchange(recorded_, progress) != progress) {
-    record->Add("state",
-                {{"playing", page_rate_ != 0}, {"second", second}});
+    record->Add("state", {{"playing", page_rate_ != 0},
+                          {"second", base::saturated_cast<int>(time)},
+                          {"played", played}});
   }
 }
 

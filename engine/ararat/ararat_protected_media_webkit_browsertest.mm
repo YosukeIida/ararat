@@ -1656,7 +1656,8 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, SaysHowThePagePlays) {
   EXPECT_TRUE(WaitForRecord(" source hls-data while-playing=0\n"));
   EXPECT_TRUE(WaitForRecord(" playlist-host count=7 media.example\n"));
   EXPECT_TRUE(WaitForRecord(" segment whole=1 net=0 http=206 bytes="));
-  EXPECT_TRUE(WaitForRecord(" state playing=1 second=0\n"));
+  EXPECT_TRUE(WaitForRecord(" state playing=1 second=0 played=0\n"));
+  EXPECT_FALSE(Recorded().contains("stopped"));
   EXPECT_TRUE(content::ExecJs(tab(), "window.before = element"));
   GetProtectedMediaSources().hosts = {};
   Start(Playlist(6, "https://other.example/ARARAT-MARKER.mp4"));

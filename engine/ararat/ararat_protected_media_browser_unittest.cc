@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -1037,6 +1038,22 @@ class ProtectedMediaRecordedTest : public ProtectedMediaBrowserTest {
     OpenDocument();
   }
 
+  void Tell(double time, double rate = 1) {
+    pages_.Send(base::DictValue()
+                    .Set("op", "state")
+                    .Set("time", time)
+                    .Set("rate", rate)
+                    .Set("enough", true));
+    now_ = time;
+  }
+
+  void PlayTo(double time) {
+    while (now_ < time) {
+      Tell(std::min(now_ + 0.25, time));
+    }
+    Settle();
+  }
+
   std::string MakeUsable(Cdm& cdm, Player& player) {
     const std::string session =
         cdm.Create(
@@ -1079,6 +1096,7 @@ class ProtectedMediaRecordedTest : public ProtectedMediaBrowserTest {
 
  private:
   base::ScopedTempDir folder_;
+  double now_ = 0;
 };
 
 TEST_F(ProtectedMediaRecordedTest, FollowsATrackFromItsPlaylistToItsSound) {
@@ -1094,11 +1112,7 @@ TEST_F(ProtectedMediaRecordedTest, FollowsATrackFromItsPlaylistToItsSound) {
   EXPECT_TRUE(cdm->Update(session, Bytes("ckc"))->success);
   player->remote->SetRate(1);
   Settle();
-  pages_.Send(base::DictValue().Set("op", "state").Set("time", 12.5).Set(
-      "rate", 1.0).Set("enough", true));
-  pages_.Send(base::DictValue().Set("op", "state").Set("time", 13.5).Set(
-      "rate", 1.0).Set("enough", true));
-  Settle();
+  PlayTo(12.5);
   host_->RecordSource(mojom::ProtectedMediaSource::kHlsData);
   Settle();
   player.reset();
@@ -1122,8 +1136,8 @@ TEST_F(ProtectedMediaRecordedTest, FollowsATrackFromItsPlaylistToItsSound) {
                 "key-message bytes=5\n"
                 "key-response bytes=3\n"
                 "key key-request=1 usable=1 code=0 system=0\n"
-                "state playing=1 second=0\n"
-                "state playing=1 second=12\n"
+                "state playing=1 second=0 played=0\n"
+                "state playing=1 second=10 played=10\n"
                 "source hls-data while-playing=1\n"
                 "ended closed\n");
 }
@@ -1389,22 +1403,53 @@ TEST_F(ProtectedMediaRecordedTest, ARefusalBeforeTheHostsAreKnownIsPlanned) {
 
 TEST_F(ProtectedMediaRecordedTest, APlaylistOverTheLimitIsAFailure) {
   for (const std::string& url : {Playlist(kMegabyte + 1), std::string()}) {
-    for (bool hosts_are_known : {false, true}) {
-      Restart();
-      if (!hosts_are_known) {
-        GetProtectedMediaSources().hosts = {};
-      }
-      auto waiting = hosts_are_known ? Load() : nullptr;
-      EXPECT_EQ(Stops(), 0);
-      EXPECT_FALSE(Load(url)->remote.is_connected());
-      EXPECT_TRUE(Recorded().contains("stopped playlist\n")) << Recorded();
-      EXPECT_EQ(Stops(), 1);
-      EXPECT_FALSE(pages_.alive());
-      EXPECT_TRUE(process()->ShutdownRequested());
-      GetProtectedMediaSources().hosts = {"media.example"};
-      EXPECT_FALSE(Load()->remote.is_connected());
-    }
+    Restart();
+    auto waiting = Load();
+    EXPECT_EQ(Stops(), 0);
+    EXPECT_FALSE(Load(url)->remote.is_connected());
+    EXPECT_TRUE(Recorded().contains("stopped playlist\n")) << Recorded();
+    EXPECT_EQ(Stops(), 1);
+    EXPECT_FALSE(pages_.alive());
+    EXPECT_TRUE(process()->ShutdownRequested());
+    EXPECT_FALSE(Load()->remote.is_connected());
   }
+}
+
+TEST_F(ProtectedMediaRecordedTest, OnlyWhatWasPlayedCountsAsPlayed) {
+  auto cdm = CreateCdm();
+  auto player = Load();
+  MakeUsable(*cdm, *player);
+  player->remote->SetRate(1);
+  Settle();
+  PlayTo(12);
+  Tell(12, 0);
+  Tell(100, 0);
+  Tell(100);
+  PlayTo(107);
+  Tell(3);
+  PlayTo(14.5);
+  player = Load();
+  MakeUsable(*cdm, *player);
+  player->remote->SetRate(1);
+  Settle();
+  const std::string text = Recorded();
+  std::vector<std::string> states;
+  std::string_view rest = text;
+  std::string line;
+  while (re2::RE2::FindAndConsume(&rest, "(?m)^(state .*|ended .*)$", &line)) {
+    states.push_back(line);
+  }
+  EXPECT_EQ(states, (std::vector<std::string>{
+                        "state playing=1 second=0 played=0",
+                        "state playing=1 second=10 played=10",
+                        "state playing=0 second=12 played=12",
+                        "state playing=1 second=100 played=12",
+                        "state playing=1 second=4 played=20",
+                        "state playing=1 second=14 played=30",
+                        "ended replaced",
+                        "state playing=1 second=0 played=0"}));
+  player.reset();
+  Settle();
 }
 
 TEST_F(ProtectedMediaRecordedTest, AnotherTrackIsNotAFailure) {

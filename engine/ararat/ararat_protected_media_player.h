@@ -84,6 +84,8 @@ class ProtectedMediaPlayer : public mojom::ProtectedMediaPlayer {
   double volume_ = 1;
   base::ScopedClosureRunner audible_;
   int recorded_ = 0;
+  double played_ = 0;
+  double last_time_ = 0;
   std::map<uint32_t, base::OneShotTimer> key_timers_;
   const std::vector<ProtectedMediaSegment> segments_;
   mojo::Remote<network::mojom::URLLoaderFactory> network_;
