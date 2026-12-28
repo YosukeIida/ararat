@@ -26,6 +26,11 @@ enum MediaStoreCheck {
                 engine.checkMediaStore(step) { done.resume(returning: $0) }
             }
         }
+        func clearPlayback() async -> Bool {
+            await withCheckedContinuation { done in
+                EngineSiteSettingsHost.shared.clearPlaybackData { done.resume(returning: $0) }
+            }
+        }
         func clear(_ name: String, _ range: ClearBrowsingRange = .allTime,
                    _ types: ClearBrowsingTypes = .cookies) async -> UInt64 {
             await withCheckedContinuation { done in
@@ -67,8 +72,11 @@ enum MediaStoreCheck {
             guard await probe.clearConfirmedSiteData(origin: site, profile: target) == "Some data could not be cleared." else { return false }
             if scenario == "failure" {
                 guard await check("retained"),
-                      await probe.clearConfirmedSiteData(origin: site, profile: target) == nil else { return false }
-                return await check("removed")
+                      await probe.clearConfirmedSiteData(origin: site, profile: target) == nil,
+                      await check("removed"), await check("playing"),
+                      await clearPlayback() == false, await check("retry"),
+                      await clearPlayback() else { return false }
+                return await check("reset")
             }
             probe.openPrivacyPane()
             probe.openClearSheet()
@@ -91,10 +99,7 @@ enum MediaStoreCheck {
             guard case .failed(target, let message) = deletion.state,
                   message.contains("Some data could not be cleared."),
                   deletion.pending?.directory == target, await check("unchanged") else { return false }
-            let cleared = await withCheckedContinuation { done in
-                EngineSiteSettingsHost.shared.clearPlaybackData { done.resume(returning: $0) }
-            }
-            guard cleared, await check("reset") else { return false }
+            guard await clearPlayback(), await check("reset") else { return false }
             try deletion.retry()
             while case .running = deletion.state { try await Task.sleep(for: .milliseconds(50)) }
             guard case .deleted(target, _) = deletion.state else { return false }
