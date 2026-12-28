@@ -4,7 +4,7 @@ title: Chromium を 159 に上げる
 status: In Progress
 assignee: []
 created_date: '2026-12-27T12:41:40Z'
-updated_date: '2026-12-27T16:47:41Z'
+updated_date: '2026-12-28T00:34:14Z'
 labels:
   - unit:chromium-159
 dependencies: []
@@ -35,4 +35,6 @@ ordinal: 288000
 2026-12-28: 全員向けの安定版は 159.0.8154.113（160 は 0.5% 以下の先行配布，versionhistory で確認）．engine-013 が，0.0.13 の束との合流，.113 への更新，build をしている
 
 2026-12-28: engine-013（b9309247，Chromium 159.0.8154.113）の build と試験が終わった（reports/engine-013-final.txt）．0.0.13 の候補として全試験と全 VM を流している（gate048）
+
+��Done にする前に，受け入れ条件ごとの証拠を確かめる
 <!-- SECTION:NOTES:END -->

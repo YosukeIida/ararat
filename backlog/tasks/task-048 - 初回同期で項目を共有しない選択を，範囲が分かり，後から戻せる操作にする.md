@@ -4,7 +4,7 @@ title: 初回同期で項目を共有しない選択を，範囲が分かり，�
 status: In Progress
 assignee: []
 created_date: '2026-12-16T16:08:23Z'
-updated_date: '2026-12-27T18:44:26Z'
+updated_date: '2026-12-28T00:34:15Z'
 labels: []
 dependencies: []
 priority: medium
@@ -64,4 +64,6 @@ TASK-041 の報告（syncstall-3.md）では，この Mac だけの space で開
 2026-12-28: 止める 2 件を直した（038f9f5a．core 1,356 合格）．直した所だけの最後のレビュー中（keep-local-review-4）
 
 2026-12-28: 最後のレビューは止める指摘なし．大きさの検査の直しも入れ，core の全試験が合格．0.0.14 の束 = pstack/keep-local-review-4/work．残り: Swift と中継の全件，VM
+
+��Done にする前に，受け入れ条件ごとの証拠を確かめる
 <!-- SECTION:NOTES:END -->

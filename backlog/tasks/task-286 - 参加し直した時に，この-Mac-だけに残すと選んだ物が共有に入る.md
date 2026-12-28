@@ -1,10 +1,10 @@
 ---
 id: TASK-286
 title: 参加し直した時に，この Mac だけに残すと選んだ物が共有に入る
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T14:30:36Z'
-updated_date: '2026-12-27T18:44:26Z'
+updated_date: '2026-12-28T00:34:12Z'
 labels: []
 dependencies: []
 priority: medium
@@ -19,8 +19,8 @@ TASK-048 のレビューで見つかった，前からある問題．creator.rs:
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 参加し直しの確認で，前に除外した物が分かり，選び直せる
-- [ ] #2 聞かれずに共有に入らない
+- [x] #1 参加し直しの確認で，前に除外した物が分かり，選び直せる
+- [x] #2 聞かれずに共有に入らない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -39,4 +39,6 @@ TASK-048 のレビューで見つかった，前からある問題．creator.rs:
 2026-12-28: 止める 2 件を直した（038f9f5a．core 1,356 合格）．直した所だけの最後のレビュー中（keep-local-review-4）
 
 2026-12-28: 最後のレビューは止める指摘なし．大きさの検査の直しも入れ，core の全試験が合格．0.0.14 の束 = pstack/keep-local-review-4/work．残り: Swift と中継の全件，VM
+
+2026-12-28: 0.0.13 を Stable に公開した（c685e9506）．Rust 1,581，Swift 1,664，中継 1,178，全 VM（27 と 26.4 が各 194）に合格
 <!-- SECTION:NOTES:END -->

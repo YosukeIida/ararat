@@ -1,10 +1,10 @@
 ---
 id: TASK-280
 title: Chromium の新しいタブのページの読み込み中の表示が終わらない
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T11:27:42Z'
-updated_date: '2026-12-27T12:22:11Z'
+updated_date: '2026-12-28T00:34:14Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,7 +19,7 @@ chrome://new-tab-page/ で，ページは出るが読み込みが終わらない
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 ページを開いて数秒で読み込み中の表示が終わる
+- [x] #1 ページを開いて数秒で読み込み中の表示が終わる
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -28,4 +28,6 @@ chrome://new-tab-page/ で，ページは出るが読み込みが終わらない
 2026-12-27: Codex（close-twice-ntp）に出した．0.0.13 向け
 
 2026-12-27: 直しが届いた（pstack/close-twice-ntp/work，5e56c8cf）．親が差分を読んだ．0.0.13 向け．残り: Swift，エンジンの build，VM
+
+2026-12-28: 0.0.13 を Stable に公開した（c685e9506）．Rust 1,581，Swift 1,664，中継 1,178，全 VM（27 と 26.4 が各 194）に合格
 <!-- SECTION:NOTES:END -->

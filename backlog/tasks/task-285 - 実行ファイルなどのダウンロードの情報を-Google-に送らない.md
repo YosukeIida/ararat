@@ -4,7 +4,7 @@ title: 実行ファイルなどのダウンロードの情報を Google に送�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T13:30:09Z'
-updated_date: '2026-12-27T16:47:40Z'
+updated_date: '2026-12-28T00:34:14Z'
 labels: []
 dependencies: []
 priority: high
@@ -32,4 +32,6 @@ TASK-171 の調査で見つかった．キーが無いのに Safe Browsing の�
 2026-12-27: 直しが届いた（beef86eb）．キーが無い時は Safe Browsing 全体を無効にする．親が差分を読み，0.0.13 の束に入れた．残り: エンジンの build，ブラウザ試験（KeylessDownloadBrowserTest），VM の通信の記録
 
 2026-12-28: engine-013（b9309247，Chromium 159.0.8154.113）の build と試験が終わった（reports/engine-013-final.txt）．0.0.13 の候補として全試験と全 VM を流している（gate048）
+
+��Done にする前に，受け入れ条件ごとの証拠を確かめる
 <!-- SECTION:NOTES:END -->

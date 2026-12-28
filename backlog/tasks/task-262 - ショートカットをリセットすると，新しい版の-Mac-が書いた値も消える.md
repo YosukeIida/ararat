@@ -1,10 +1,10 @@
 ---
 id: TASK-262
 title: ショートカットをリセットすると，新しい版の Mac が書いた値も消える
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T14:29:59Z'
-updated_date: '2026-12-27T13:52:50Z'
+updated_date: '2026-12-28T00:34:13Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,7 +19,7 @@ TASK-214 の 4-7 の監査（reports/old-log-4-7-audit-final.txt）で見つか�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 仕様書と実装が合う
+- [x] #1 仕様書と実装が合う
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -32,4 +32,6 @@ TASK-214 の 4-7 の監査（reports/old-log-4-7-audit-final.txt）で見つか�
 2026-12-27: リセットで，知らない版の値を残すように直した（5aec8126）．Rust 1,322 件合格．親が差分を読んだ．残り: sync-setup-fix と合わせたレビュー，中継，Swift，VM．0.0.13 向け
 
 2026-12-27: レビュー合格（reports/sync-013-review-final.txt）．0.0.13 の束（pstack/no-download-pings/work）に入れた．残り: 束の全試験，VM
+
+2026-12-28: 0.0.13 を Stable に公開した（c685e9506）．Rust 1,581，Swift 1,664，中継 1,178，全 VM（27 と 26.4 が各 194）に合格
 <!-- SECTION:NOTES:END -->
