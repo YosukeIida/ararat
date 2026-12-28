@@ -552,7 +552,13 @@ fn deletions_after_a_floor_before_the_chain_are_still_checked() -> Result<()> {
 }
 
 pub(super) fn install(db: &Connection, pins: &Pins) -> Result<()> {
-    let (_, dir, pin) = initial();
+    install_in_group(db, pins, [42; 16])
+}
+
+pub(super) fn install_in_group(db: &Connection, pins: &Pins, group: Group) -> Result<()> {
+    let (mut manifest, dir, mut pin) = initial();
+    if let Value::Array(scope) = &mut manifest.scope { scope[2] = bytes(group); }
+    pin.stored.signed = encode(&manifest.sign(&A)?);
     Replica::install(
         db,
         pins,

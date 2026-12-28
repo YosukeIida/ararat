@@ -1,10 +1,10 @@
 ---
 id: TASK-277
 title: タブの無い別プロファイルの Space を前に出すと，⌘Q で終了できない
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27T10:23:13Z'
-updated_date: '2026-12-27T16:38:56Z'
+updated_date: '2026-12-28T02:50:40Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,7 +20,7 @@ ordinal: 283000
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 その場面で ⌘Q が，ほかの場面と同じに動く
-- [ ] #2 同じ理由で効かないほかのショートカットが無い
+- [x] #2 同じ理由で効かないほかのショートカットが無い
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -31,4 +31,8 @@ ordinal: 283000
 2026-12-27: 直しが届き（c3ab49e9），親が差分を読んで 0.0.12 の束に入れた．残り: エンジンの build，VM（--ararat-screen=quit --ararat-quit-confirm-check=empty-profile）
 
 ��#2（ほかに効かないショートカットが無いか）は，まだ一覧で確かめていないので残す
+
+2026-12-28: owner が Low にも取り組む方針を示した．0.0.15 向けに Codex（empty-space-keys，medium）に出した
+
+2026-12-28: ⌘Q と同じ理由で効かないショートカットは，ほかに無い（予約された 12 件を照合し，メニューの全項目 × 5 状態の表を docs/menu-bar.ja.md に書いた．code の読解と静的な試験で，実機のキー入力では見ていない）．製品の変更なし．0.0.15 の束に入れた
 <!-- SECTION:NOTES:END -->

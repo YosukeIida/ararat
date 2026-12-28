@@ -204,7 +204,12 @@ fn recover(rotate: bool) {
     }
     assert!(relay.trip.get().is_none());
     relay.trip.set(Some(("bootstrap?after=0", "401_twice")));
-    assert_eq!(advance().err().unwrap().0, "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check.");
+    let message = advance().err().unwrap().0;
+    assert!(message.starts_with(if rotate {
+        "Ararat couldn’t confirm whether this Mac joined."
+    } else {
+        "Ararat can’t verify the old sync group."
+    }), "{message}");
     assert!(!plan.can_cancel(&reopen(), &keys));
     let joined = || match advance().unwrap() {
         RecoveryStep::Joined(done) => done,

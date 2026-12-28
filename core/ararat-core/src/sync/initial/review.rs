@@ -569,7 +569,7 @@ impl Preview {
                 saved_local.push(json!({"key":key, "name":local.addition(key)}));
             }
             if self.original_exclusions.contains(key) {
-                if key.kind != "last_selected" {
+                if !matches!(key.kind.as_str(), "last_selected" | "profile_deletion") {
                     kept.push(local.label(key));
                 }
                 continue;
@@ -714,8 +714,19 @@ impl Preview {
                 summary.push(format!("{prefix}{} · {value}", from.label(key)));
             }
         }
-        let oversized: Vec<_> = self
-            .too_large
+        let mut large: BTreeSet<_> = self.too_large.iter().map(|key| match key.kind.as_str() {
+            "last_selected" => Key::v1("item", &key.id),
+            "profile_deletion" => Key::v1("profile_name", &key.id),
+            _ => key.clone(),
+        }).collect();
+        if !large.is_empty() {
+            for (from, to) in &self.mapping.ids {
+                if large.remove(&Key::v1("item", to)) {
+                    large.insert(Key::v1("item", from));
+                }
+            }
+        }
+        let oversized: Vec<_> = large
             .iter()
             .map(|key| {
                 if key.kind == "space" && self.rebound.contains(key) {
@@ -736,7 +747,7 @@ impl Preview {
             .collect();
         let sidebar = self.saved_local.iter().filter(|key| matches!(key.kind.as_str(), "space" | "item"));
         Ok(
-            json!({"local_rows":local.local_rows(sidebar, &self.original_exclusions, &self.too_large), "saved_local":saved_local,"kept_profiles":self.kept_profiles,"choices":self.choices,"mapping_options":{"local":local.options(),"shared":shared.options()},"profiles":self.mapping.profiles,"missing":missing,"questions":questions,"summary":summary,"oversized":oversized,"blockers":blockers}),
+            json!({"local_rows":local.local_rows(sidebar, &self.original_exclusions, &large), "saved_local":saved_local,"kept_profiles":self.kept_profiles,"choices":self.choices,"mapping_options":{"local":local.options(),"shared":shared.options()},"profiles":self.mapping.profiles,"missing":missing,"questions":questions,"summary":summary,"oversized":oversized,"blockers":blockers}),
         )
     }
 }

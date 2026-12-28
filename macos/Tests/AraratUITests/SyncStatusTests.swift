@@ -54,6 +54,8 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     var recoveryCalls = 0
     var recoveryRetries = 0
     var cancellable = true
+    var newerWriter: Data?
+    override func newerRecoveryWriter(platform: SyncPlatform) throws -> Data? { newerWriter }
     override func canCancelReplicaRecovery(platform: SyncPlatform) throws -> Bool { cancellable }
     override func previewRecoveredMerge(backup: String, choices: String, platform: SyncPlatform) throws -> SyncInitialPreview? {
         nil
@@ -4116,6 +4118,30 @@ func recoveryCommitWinsWhileCancelling(step: SyncReplicaRecoveryStep) async thro
         if step == .pending { sync.tick() }
         try await waitUntil { model.status.recovery == .installed }
     }
+}
+
+@Test @MainActor
+func cancelledRecoveryWithNewerPinOffersReplacement() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let group = try #require(try slot.read(.group))
+    let saved = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: group)
+    let id = try syncCredentialDevice(bytes: saved.credentials)
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    store.moved = true
+    store.newerWriter = id
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.error?.contains("Cancel Recovery") == true }
+    #expect(model.status.canCancelRecovery && model.status.restoredWriter == nil)
+    try await sync.cancelRecovery()
+    try await waitUntil { model.status.restoredWriter?.device == id }
+    #expect(!model.status.replacing && model.status.recovery == .cancelled)
+    #expect(try slot.read(.group) == group)
+    #expect(try slot.recoveryRead() == nil)
 }
 
 @Test @MainActor

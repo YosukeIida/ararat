@@ -1,10 +1,10 @@
 ---
 id: TASK-289
 title: 同期データの破損を直すと，この Mac だけに残す記録も消える
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T17:04:54Z'
-updated_date: '2026-12-28T00:04:54Z'
+updated_date: '2026-12-28T07:51:25Z'
 labels: []
 dependencies: []
 priority: medium
@@ -36,4 +36,6 @@ TASK-286 のレビューで見つかった．前からの動きで，コード�
 2026-12-28: 止める 1 件を直した（37d37ecd8．core 1,370 合格）．0.0.14 の束に合流．直した所だけを確認中（damage-keep-local-check，medium）
 
 2026-12-28: 確認で止める指摘なし（reports/damage-keep-local-check-final.txt）．決定: 破損の直しと参加し直しの間に非共有の分割へ足したペインは，確認画面を通るので，そのままにする．残り: 0.0.14 の中継の全件，VM
+
+2026-12-28: 0.0.14 を Stable に公開した（7a9f4e628）．Rust 1,612，Swift 1,668，中継 1,178，全 VM（27 と 26.4 が各 194．gate061）に合格
 <!-- SECTION:NOTES:END -->

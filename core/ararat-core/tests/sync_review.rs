@@ -428,6 +428,35 @@ fn review_names_additions_preferences_and_moves() {
     assert!(review["questions"].to_string().contains("Spec (renamed)"));
 }
 #[test]
+fn oversized_activity_alone_offers_the_same_action_as_its_tab() {
+    let mut p = run(&arc(), &State::default(), &Choices::default()).unwrap();
+    p.mapping.ids.insert("tab-spec".into(), "copy".into());
+    for (id, name, allowed) in [("tab-spec", "Spec (renamed)", true), ("tab-a", "A", false)] {
+        p.too_large = [Key::v1("last_selected", &p.mapping.id(id))].into();
+        let review = p.review().unwrap();
+        let rows = review["oversized"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["key"], serde_json::json!(Key::v1("item", id)));
+        assert_eq!(rows[0]["name"], name);
+        assert_eq!(rows[0]["allowed"], allowed);
+    }
+}
+
+#[test]
+fn oversized_profile_marker_is_shown_once_with_the_profile() {
+    let mut w = arc();
+    w.rename_profile("Default".into(), "Personal").unwrap();
+    let id = hex(&w.profile_bindings["Default"].0);
+    let mut p = run(&w, &State::default(), &Choices::default()).unwrap();
+    p.too_large = [Key::v1("profile_name", &id), Key::v1("profile_deletion", &id)].into();
+    let review = p.review().unwrap();
+    let rows = review["oversized"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], "Personal");
+    assert_eq!(rows[0]["allowed"], false);
+}
+
+#[test]
 fn oversized_containers_and_panes_cannot_be_excluded() {
     let l = arc();
     let mut p = run(&l, &State::default(), &Choices::default()).unwrap();
