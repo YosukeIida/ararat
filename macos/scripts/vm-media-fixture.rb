@@ -43,7 +43,7 @@ class MediaFixture
     key = cipher.random_key
     cipher.iv = "\0" * 16
     encrypted = cipher.update(segment(0, first)) + cipher.final
-    @parts = [INIT, key, encrypted, segment(1, second)]
+    @parts = [INIT, key, encrypted, segment(1, second), segment(0, second)]
     @markers = { ciphertext: encrypted.byteslice(256, 32), decrypted: first, clear: second }
   end
 

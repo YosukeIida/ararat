@@ -142,14 +142,19 @@ class PlayingPage : public ProtectedMediaPage::Client {
       source = "data:audio/wav;base64," + base::Base64Encode(header + std::string(240000, '\x80'));
     } else {
       std::string playlist =
-          "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n"
-          "#EXT-X-MAP:URI=\"ararat-media://1/0\"\n";
-      playlist += audio_ == Audio::kHls
-                      ? "#EXT-X-KEY:METHOD=AES-128,URI=\"ararat-media://1/1\"\n"
-                      : "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://fixture\","
-                        "KEYFORMAT=\"com.apple.streamingkeydelivery\",KEYFORMATVERSIONS=\"1\"\n";
-      playlist += "#EXTINF:3.993832,\nararat-media://1/2\n#EXT-X-KEY:METHOD=NONE\n"
-                  "#EXTINF:3.993832,\nararat-media://1/3\n#EXT-X-ENDLIST\n";
+          "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n";
+      if (audio_ == Audio::kSkd)
+        playlist += "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://fixture\","
+                    "KEYFORMAT=\"com.apple.streamingkeydelivery\",KEYFORMATVERSIONS=\"1\"\n";
+      playlist += "#EXT-X-MAP:URI=\"ararat-media://1/0\"\n";
+      if (audio_ == Audio::kHls) {
+        playlist += "#EXT-X-KEY:METHOD=AES-128,URI=\"ararat-media://1/1\"\n"
+                    "#EXTINF:3.993832,\nararat-media://1/2\n#EXT-X-KEY:METHOD=NONE\n"
+                    "#EXTINF:3.993832,\nararat-media://1/3\n";
+      } else {
+        playlist += "#EXTINF:3.993832,\nararat-media://1/4\n";
+      }
+      playlist += "#EXT-X-ENDLIST\n";
       source = "data:application/vnd.apple.mpegurl;base64," + base::Base64Encode(playlist);
     }
     page_->Post(R"({"op":"load","generation":1,"muted":true,"url":")" + source + R"("})");
@@ -187,7 +192,7 @@ class PlayingPage : public ProtectedMediaPage::Client {
   std::unique_ptr<ProtectedMediaPage> page_;
   base::RepeatingClosure ready_;
   Audio audio_ = Audio::kWave;
-  std::array<std::string, 4> parts_;
+  std::array<std::string, 5> parts_;
   bool passed_ = false;
   bool played_first_ = false;
 };
