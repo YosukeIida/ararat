@@ -40,6 +40,11 @@ enum MediaStoreCheck {
             }
         }
         guard await check("open"), let store = deletion.session.store else { return false }
+        if scenario == "legacy" || scenario == "cache" { return true }
+        if scenario == "immediate" {
+            guard await clear(target) == 0 else { return false }
+            return await check("removed")
+        }
         let snapshot = try deletion.session.queue.sync {
             if store.snapshot(windowId: "w").spaces.isEmpty {
                 _ = try store.createSpace(windowId: "w", name: "Work", spaceId: "work")
@@ -48,11 +53,22 @@ enum MediaStoreCheck {
             return store.snapshot(windowId: "w")
         }
         if scenario == "seed" { return true }
+        if scenario == "stalled" {
+            guard await check("timedout"), await clear(target) & (1 << 10) != 0,
+                  await check("lost") else { return false }
+            return await check("unchanged")
+        }
+        if scenario == "timeout" {
+            guard await clear(target) & (1 << 10) != 0, await check("timedout"),
+                  await check("retained"), await clear(target) == 0 else { return false }
+            return await check("removed")
+        }
+        if scenario == "unused", await clear(target) != 0 { return false }
         if scenario == "copy" || scenario == "reuse" {
             guard await clear(target) == 0 else { return false }
             return await check("isolated")
         }
-        if scenario == "clear" || scenario == "lost" || scenario == "failure" {
+        if ["clear", "lost", "disabled", "failure"].contains(scenario) {
             let adapter = WorkspaceAdapter(windowID: "w", session: deletion.session)
             let model = SettingsModel(snapshot: snapshot, adapter: adapter, publish: { _ in }, resetWidth: {},
                                       keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
@@ -85,6 +101,7 @@ enum MediaStoreCheck {
             while probe.clearing { try await Task.sleep(for: .milliseconds(50)) }
             guard probe.clearError == "Some data could not be cleared.",
                   await clear(target) & (1 << 10) != 0, await check("unchanged") else { return false }
+            if scenario == "disabled" { return true }
         }
         if scenario == "verify" {
             guard deletion.pending?.directory == target else { return false }
