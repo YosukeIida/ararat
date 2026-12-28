@@ -1,9 +1,10 @@
 ---
 id: TASK-290
 title: 参加し直す時，幅の比が同じ分割でも配置を質問される
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T18:06:09Z'
+updated_date: '2026-12-28T02:47:04Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,3 +21,9 @@ TASK-048 のレビュー（reports/keep-local-review-4-final.txt）で見つか�
 <!-- AC:BEGIN -->
 - [ ] #1 比が同じなら質問が出ない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-28: owner が Low にも取り組む方針を示した．0.0.15 向けに Codex（sharing-leftovers，medium）に出した
+<!-- SECTION:NOTES:END -->

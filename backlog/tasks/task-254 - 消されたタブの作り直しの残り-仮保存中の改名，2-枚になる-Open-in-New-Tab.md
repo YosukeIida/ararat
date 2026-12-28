@@ -4,7 +4,7 @@ title: '消されたタブの作り直しの残り: 仮保存中の改名，2 �
 status: In Progress
 assignee: []
 created_date: '2026-12-26T07:27:13Z'
-updated_date: '2026-12-27T06:35:55Z'
+updated_date: '2026-12-28T02:47:05Z'
 labels: []
 dependencies: []
 priority: low
@@ -29,4 +29,6 @@ TASK-250 のレビュー（reports/open-window-review-final.txt の (b)1，2，4
 2026-12-27: develop に統合した．仮保存中に改名や移動をしてもページが残る．同じ URL が開いている通知には Open in New Tab を出さない．次の候補の VM で見てから Done にする
 
 2026-12-27: 残りは #2（知らせから，もう開いているページへ移る操作）．根拠: reports/board-triage-final.txt
+
+2026-12-28: owner が Low にも取り組む方針を示した．0.0.15 向けに Codex（notice-opens-tab，medium）に出した
 <!-- SECTION:NOTES:END -->

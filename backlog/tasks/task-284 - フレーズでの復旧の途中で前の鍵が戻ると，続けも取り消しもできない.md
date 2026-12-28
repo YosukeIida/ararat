@@ -1,9 +1,10 @@
 ---
 id: TASK-284
 title: フレーズでの復旧の途中で前の鍵が戻ると，続けも取り消しもできない
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T13:06:29Z'
+updated_date: '2026-12-28T02:47:04Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,3 +21,9 @@ TASK-141 のレビューで見つかった．前からある．鍵と編集は�
 <!-- AC:BEGIN -->
 - [ ] #1 続けるか取り消すかのどちらかで進める
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-28: owner が Low にも取り組む方針を示した．0.0.15 向けに Codex（recovery-pin-return，medium）に出した．鍵に触るのでレビューを通す
+<!-- SECTION:NOTES:END -->
