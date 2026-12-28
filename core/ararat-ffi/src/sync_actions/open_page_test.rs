@@ -372,7 +372,9 @@ fn interrupted_receive_keeps_only_the_selected_tab() {
         assert_ne!(ids[0], id);
         assert_eq!(b.store.replica_local().unwrap().selected("w"), Some(ids[0].as_str()));
         assert!(copies(&b, "https://hidden.test/").is_empty());
-        assert!(b.replica_notices().unwrap().restore.is_none());
+        let lost = b.replica_notices().unwrap().restore.unwrap();
+        assert_eq!((lost.count, lost.title.as_str(), lost.url.as_deref()), (1, "Not selected", Some("https://hidden.test/")));
+        assert!(matches!(lost.reason, crate::sync_actions::session::SyncRestoreLoss::RemoteDeletion));
     }
 }
 
