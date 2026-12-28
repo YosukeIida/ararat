@@ -2212,6 +2212,7 @@ pub(super) fn replica_batches(
         counter: u32::MAX,
         device: [255; 32],
     };
+    let mut item_fields = None;
     for (folder, group) in operation_groups(additions, previous, rebinds, shared)? {
         let mut cost = 0;
         let mut fields = Vec::new();
@@ -2225,7 +2226,7 @@ pub(super) fn replica_batches(
             }
         }
         if folder.is_some() {
-            cost = super::replica::initial_folder_size(state, clock, fields);
+            cost = super::replica::initial_folder_size(state, clock, fields, &mut item_fields);
         }
         if cost > super::crypto::item::ITEM_LIMIT {
             if let Some(key) = folder {
