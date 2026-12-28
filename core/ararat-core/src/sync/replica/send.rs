@@ -1208,7 +1208,7 @@ impl Replica<'_> {
             if let Some(outcome) = ack.take() {
                 let report = self.acknowledge(&s);
                 if let Err(AckError::Failed(error)) = &report
-                    && (error.0 == "Restored sync writer" || matches!(error.1, crate::storage::StoreFailure::Http(429, _)))
+                    && matches!(error.1, crate::storage::StoreFailure::RestoredWriter | crate::storage::StoreFailure::Http(429, _))
                 {
                     return Err(error.clone());
                 }

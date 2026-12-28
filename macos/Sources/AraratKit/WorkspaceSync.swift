@@ -95,12 +95,21 @@ struct KeychainSyncCredentials: SyncCredentialSlot {
 
 extension CoreError {
     public var storeMessage: String? {
-        switch self {
+        guard let reason = storeReason else { return nil }
+        return SyncIssue(reason)?.message() ?? reason
+    }
+
+    package var storeReason: String? {
+        let reason: String? = switch self {
         case .Sync(_, .groupBusy(let seconds)):
             SyncRotationLimit(retryAfter: seconds).groupBusyMessage
         case .Store(let message), .Sync(let message, _): message
         default: nil
         }
+        if let reason, SyncIssue(reason) != nil {
+            WorkspaceSync.log.notice("sync_stopped reason=\(reason, privacy: .public)")
+        }
+        return reason
     }
 }
 
@@ -372,9 +381,13 @@ public struct WorkspaceSyncStatus: Sendable {
     package static let devicesChanged = "Devices changed. Review the list again before continuing."
     package static func knownStatusMessage(_ error: String, rotating: Bool = false, recovery: Bool = false) -> String? {
         if recovery && error != "Invalid sync signature" { return recoveryPhraseMessage(error) }
+        if let issue = SyncIssue(error) {
+            switch issue {
+            case .rotationReview, .removed, .replaced, .rejected, .fenced: return issue.message()
+            default: return nil
+            }
+        }
         return switch error {
-        case "Rotation review does not match verified roster":
-            WorkspaceSyncStatus.devicesChanged
         case WorkspaceSyncStatus.historyConflict:
             "Sync stopped because this Mac’s history doesn’t match the group. Your edits stay on this Mac. To sync again, remove this Mac under Devices on another Mac, then click \(rotating ? "Resume" : "Retry") here."
         case "Reset verification failed", "Invalid reset root", "Invalid sync signature":
@@ -385,8 +398,6 @@ public struct WorkspaceSyncStatus: Sendable {
             "This Mac can’t send edits because the sync server reported an older state. Your edits stay on this Mac. Ararat may be able to send them after 30 days. To sync sooner, set up another Mac with your recovery phrase and remove this Mac there."
         case "Waiting for deletion collection":
             "The sync server still has a deletion record for an item you imported again. Your edits stay on this Mac. Ararat will retry automatically."
-        case "This sync incarnation is fenced", "Writer fenced":
-            WorkspaceSyncStatus.restored
         case "Unsupported sync envelope version", "Relay returned HTTP 426":
             "Sync is paused. Update Ararat to continue."
         case "Finish syncing before showing the recovery phrase":
@@ -399,12 +410,6 @@ public struct WorkspaceSyncStatus: Sendable {
             "The sync server could not verify this Mac. Your edits stay on this Mac. Try again in five minutes. If this continues, check Devices on another Mac."
         case "Relay returned HTTP 403":
             "The sync server refused this Mac. It may have been removed from the group. Check Devices on another Mac. Your edits stay on this Mac."
-        case "Signed roster no longer admits this device":
-            "This Mac was removed from the sync group. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group."
-        case "Writer sequence rejected":
-            "Ararat couldn’t send this Mac’s edits. They’re still on this Mac. Click Retry to check again."
-        case "Writer replaced":
-            "This Mac was replaced by a restored copy. Its workspace and unsent edits stay on this Mac. To sync again, pair it from another Mac."
         case "Owner approval is for a different preview", "The local or remote inputs need a new preview approval":
             "The workspace changed. Choose Review Later, then open Review Workspace Merge and check your answers."
         case "Invalid schema-1 item membership", "Invalid record reference or membership clock at author's cut":
@@ -468,7 +473,7 @@ public struct WorkspaceSyncStatus: Sendable {
     package private(set) var failureKind: SyncFailureKind = .other
 
     mutating func recordFailure(_ error: Error, resetting: Bool = false) {
-        self.error = (error as? CoreError)?.storeMessage ?? error.localizedDescription
+        self.error = (error as? CoreError)?.storeReason ?? error.localizedDescription
         if rosterDeparture {
             rotation = .idle
             rotationLimit = nil
@@ -516,8 +521,10 @@ public struct WorkspaceSyncStatus: Sendable {
         stalled = count >= 3 && previous.since.duration(to: now) >= .seconds(30)
     }
 
+    package var issue: SyncIssue? { error.flatMap(SyncIssue.init) }
+
     private var rosterDeparture: Bool {
-        error == "Signed roster no longer admits this device" || error == "Writer replaced" || error == Self.groupRetired
+        issue == .removed || issue == .replaced || error == Self.groupRetired
     }
 
     public var authorizationRefused: Bool {
@@ -559,7 +566,7 @@ public struct WorkspaceSyncStatus: Sendable {
             return active && retryAt == nil && dailyLimit == nil &&
                 pending?.paused != true
         case .other:
-            return active && (resetVerificationFailed || error == "Conflicting membership manifest" || error == "Invalid roster transition" ||
+            return active && (resetVerificationFailed || issue == .membership ||
                 error == "Relay returned HTTP 409" || error == "Waiting for deletion collection")
         case .groupBusy, .relayLimit, .reviewRequired, .interruptedAdmission, .joinPending, .joinChanged, .replacementHistoryNotCovered: return false
         }
@@ -572,14 +579,14 @@ public struct WorkspaceSyncStatus: Sendable {
         if case .needsApproval = recovery { return "Review first sync" }
         if resetReview != nil { return "Sync stopped on this Mac" }
         if reset != nil || failureKind == .reviewRequired || rosterDeparture { return "Sync can’t continue on this Mac" }
-        if restoredWriter?.removed == true && error == nil { return progress }
+        if restoredWriter?.removed == true && error == nil { return SyncIssue(progress)?.message() ?? progress }
         if sendingStopped { return "Sending stopped" }
         if receiving {
             if let historyHeading { return historyHeading }
             if publishing { return "First sync" }
             return (pending?.queued ?? 0) > 0 ? "Waiting to send" : "Receiving edits…"
         }
-        if progress == "Writer fenced" { return Self.restored }
+        if SyncIssue(progress) == .fenced { return Self.restored }
         if dailyLimitMessage != nil || retryAt != nil || (retryInitialPreview && retriesAutomatically) {
             return "Waiting to send"
         }
@@ -1174,8 +1181,12 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private func mappedRecoveryError(_ error: Error) -> Error {
         guard status.recovery == .pending, let message = status.error,
-              message != (error as? CoreError)?.storeMessage else { return error }
+              message != (error as? CoreError)?.storeReason else { return error }
         return invalid(message)
+    }
+
+    private func failureReason(_ error: Error) -> String {
+        (error as? CoreError)?.storeReason ?? error.localizedDescription
     }
 
     private func message(_ error: Error) -> String {
@@ -1229,7 +1240,7 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private func pairingFailed(_ error: Error, candidate: String? = nil, now start: ContinuousClock.Instant = .now) {
         let now = max(start, .now)
-        let reason = message(error)
+        let reason = failureReason(error)
         if reason == "Local edits changed during sync. Try again." {
             nextSync = now
             pace.retry(at: nextSync)
@@ -1443,7 +1454,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             closePreview()
             throw invalid(WorkspaceSyncStatus.changedReview)
         }
-        guard status.recovery.blocksSync, let message = (error as? CoreError)?.storeMessage else { return }
+        guard status.recovery.blocksSync, let message = (error as? CoreError)?.storeReason else { return }
         switch message {
         case "Finish the pending recovery first":
             closePreview()
@@ -1451,7 +1462,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             status.error = WorkspaceSyncStatus.alreadyJoined
             publishRecovery()
             throw error
-        case "Signed roster no longer admits this device":
+        case _ where SyncIssue(message) == .removed:
             closePreview()
             try resumeRecovery()
             throw error
@@ -1611,7 +1622,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         if pair != nil, heartbeat || force {
             do { try advancePair() }
             catch {
-                if case .joinTarget = pair, message(error) == "Unexpected CBOR tuple length" {
+                if case .joinTarget = pair, failureReason(error) == "Unexpected CBOR tuple length" {
                     pair = nil
                     pairDeadline = nil
                     status.resumingPairing = true
@@ -1646,7 +1657,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 }
                 try finishRejoin()
             } catch {
-                if message(error) == WorkspaceSyncStatus.keysReturned {
+                if failureReason(error) == WorkspaceSyncStatus.keysReturned {
                     nextSync = now + .seconds(60)
                     return
                 }
@@ -1705,7 +1716,10 @@ public final class WorkspaceSync: @unchecked Sendable {
                 status.replacementReason = approved.reason
                 do {
                     fenceWriter(try store.replicaWriterIdentity(bytes: saved.credentials), successor: approved.newDevice)
-                } catch { if force || status.error != message(error), !findDamage(after: error) { status.recordFailure(error) } }
+                } catch {
+                    let reason = failureReason(error)
+                    if force || status.error != reason, !findDamage(after: error) { status.recordFailure(error) }
+                }
                 emit(.status(status))
                 return
             }
@@ -1797,7 +1811,7 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private func findDamage(after error: Error) -> Bool {
         if case CoreError.Sync(_, let kind) = error, kind != .other { return false }
-        return !message(error).hasPrefix("Relay ") && findDamage()
+        return !failureReason(error).hasPrefix("Relay ") && findDamage()
     }
 
     private func findDamage() -> Bool {
@@ -1877,14 +1891,14 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private func replicaFailure(_ error: Error) -> Error? {
         if findDamage(after: error) { return nil }
-        if ["Relay generation changed", "Relay returned HTTP 403"].contains(message(error)),
+        if ["Relay generation changed", "Relay returned HTTP 403"].contains(failureReason(error)),
            (try? acceptRetirement(savedGroup.credentials)) != nil {
             status.error = WorkspaceSyncStatus.groupRetired
             return nil
         }
         if (try? retiredAfterReplacement(nil)) == true {
             markRetired()
-        } else if message(error) == "Restored sync writer" {
+        } else if SyncIssue(failureReason(error)) == .restored {
             do {
                 let old = try store.replicaWriterIdentity(bytes: savedGroup.credentials)
                 fenceWriter(old, successor: nil)
@@ -2527,10 +2541,10 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private var refreshedReplacement: Replacement?
 
-    private static let log = Logger(subsystem: "net.iodine2.ararat", category: "sync")
+    fileprivate static let log = Logger(subsystem: "net.iodine2.ararat", category: "sync")
 
     private func replacementFailure(_ error: Error, credentials: Data) -> Error {
-        guard let failure = error as? CoreError, let reason = failure.storeMessage else { return error }
+        guard let failure = error as? CoreError, let reason = failure.storeReason else { return error }
         let button = status.replacing ? "Resume Replacement" : "Review Replacement…"
         if case .Sync(_, .replacementHistoryNotCovered) = failure {
             return CoreError.Sync(message: "Ararat couldn’t verify all the changes this Mac had already seen. Sync is paused. Keep your backup and check your latest edits on another Mac before continuing. To sync again, remove this Mac under Devices on another Mac, then click \(button) here and pair it.", kind: .replacementHistoryNotCovered)
@@ -2551,6 +2565,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         let press = "then click \(button) here and pair it."
         let kept = "Your spaces, tabs and unsent edits stay on this Mac. If you have another Mac in the group, remove this Mac there under Devices, " + press
         let message: String
+        let issue = SyncIssue(reason)
         switch reason {
         case "Relay generation changed", "Relay returned HTTP 403":
             guard (try? acceptRetirement(credentials)) != nil else {
@@ -2560,22 +2575,17 @@ public final class WorkspaceSync: @unchecked Sendable {
         case "Invalid prior content key":
             status.phraseCopy = true
             message = "This copy of your data was made before the recovery phrase changed, so this Mac can’t resume sync with it. " + kept
-        case "The copy has a pending rotation handoff":
+        case _ where issue == .changingPhrase:
             status.phraseCopy = true
             message = "This copy of your data was made while the recovery phrase was changing, so this Mac can’t resume sync with it. " + kept
-        case "Invalid reset root", "Stale sync writer", "Stale reset confirmation",
-             "The local or remote inputs need a new preview approval",
-             "Missing replacement rotation proofs", "Unknown roster revision":
+        case _ where issue == .changedCopy, "Invalid reset root", "Stale reset confirmation",
+             "The local or remote inputs need a new preview approval", "Missing replacement rotation proofs":
             message = "The sync group changed. Click \(button) to try again."
-        case "Sync stopped pending reset", "Conflicting sync history",
+        case _ where issue == .invalidCopy, "Sync stopped pending reset", "Conflicting sync history",
              "Invalid replacement rotation", "Invalid replacement history",
              "Replacement continuity check failed", "Invalid item order",
              "Conflicting rotation history", "Conflicting replacement history",
-             "Collection boundary conflicts with pin", "Invalid sync signature",
-             "Replacement conflicts with independent pin", "Invalid base chunk",
-             "The replacement was not admitted.",
-             "Replacement does not follow the approved roster.",
-             "Bootstrap did not reach the advertised roster":
+             "Invalid sync signature", "Invalid base chunk", "The replacement was not admitted.":
             message = "Ararat couldn’t verify this Mac’s sync data. " + kept
         case "database or disk is full", "Review the edits on the replaced Mac again.", "Finish the pending recovery first":
             return error
@@ -2741,8 +2751,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         do {
             try store.prepareReplicaRotation(bytes: bytes, review: review, keep: keep, platform: platform)
         } catch {
-            let reason = (error as? CoreError)?.storeMessage
-            if reason == "The roster changed. Review the devices again." || reason == "Rotation review does not match verified roster" {
+            if SyncIssue(failureReason(error)) == .rotationReview {
                 status.rotationLost = review.lost
                 status.rotation = .review
             }

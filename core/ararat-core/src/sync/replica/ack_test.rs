@@ -1367,13 +1367,13 @@ fn restored_ack_must_be_local_current_and_strictly_ahead() -> Result<()> {
         Replica::open(&db, &pins)?;
     }
     replica.image.contact.pending = Some(([7; 32], Contact { relay: NOW, wall: NOW, reading: None }));
-    assert_eq!(replica.inspect_copy_proof(&future), Err(invalid("Restored sync writer")));
+    assert_eq!(replica.inspect_copy_proof(&future), Err(crate::sync::Error::restored_writer()));
     replica.image.contact.pending = None;
     replica.image.attempt = Some(vec![0]);
-    assert_eq!(replica.inspect_copy_proof(&future), Err(invalid("Restored sync writer")));
+    assert_eq!(replica.inspect_copy_proof(&future), Err(crate::sync::Error::restored_writer()));
     replica.image.attempt = None;
-    assert_eq!(replica.inspect_copy_proof(&future), Err(invalid("Restored sync writer")));
-    assert!(matches!(Replica::open(&db, &pins), Err(e) if e == invalid("Restored sync writer")));
+    assert_eq!(replica.inspect_copy_proof(&future), Err(crate::sync::Error::restored_writer()));
+    assert!(matches!(Replica::open(&db, &pins), Err(e) if e == crate::sync::Error::restored_writer()));
     db.execute("UPDATE sync_restored_copy SET device=?1", [[7; 32]])?;
     Replica::open(&db, &pins)?;
     db.execute("UPDATE sync_restored_copy SET device=?1", [pin.stored.local])?;
@@ -1392,7 +1392,9 @@ fn replacement_checks_keep_a_changed_roster_apart_from_bad_data() {
         (replacement_error, "Invalid replacement rotation"),
     ] {
         for wrap in [VerifyError::InvalidProof, VerifyError::InvalidMembership] {
-            assert_eq!(convert(wrap(invalid("Unknown roster revision"))).0, "Unknown roster revision");
+            let changed = crate::sync::Error::unknown_roster_revision();
+            assert_eq!(convert(wrap(changed.clone())), changed);
+            assert_eq!(convert(wrap(invalid("Unknown roster revision"))).0, bad);
             assert_eq!(convert(wrap(invalid("Invalid membership proof"))).0, bad);
         }
         assert_eq!(convert(VerifyError::Fork).0, bad);
@@ -1635,7 +1637,7 @@ fn pin_mismatch_receive_leaves_the_verified_map_alone() -> Result<()> {
     late.pass.store(2, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
         receive_map(&mut mac, map.clone(), pin, &dir).err(),
-        Some(invalid("Restored sync writer"))
+        Some(crate::sync::Error::restored_writer())
     );
     let cached = runtime.verified.lock().unwrap().clone().unwrap();
     assert!(cached.matches(&old_map));

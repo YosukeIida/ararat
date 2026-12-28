@@ -85,6 +85,6 @@ impl Replica<'_> {
         tx.execute("INSERT OR REPLACE INTO sync_restored_copy VALUES(1,?1,?2)",
             params![self.image.pin.stored.local, encode(proof)])?;
         tx.commit()?;
-        Err(invalid("Restored sync writer"))
+        Err(crate::sync::Error::restored_writer())
     }
 }

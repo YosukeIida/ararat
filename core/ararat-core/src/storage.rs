@@ -94,6 +94,8 @@ pub enum StoreFailure {
     GroupKeyChanged,
     JoinPending,
     JoinChanged,
+    UnknownRosterRevision,
+    RestoredWriter,
     ReplacementHistoryNotCovered,
     HistoryLimit(u64),
     Other,
@@ -105,6 +107,14 @@ pub struct StoreError(pub String, pub StoreFailure);
 impl StoreError {
     pub fn new(message: String) -> Self {
         Self(message, StoreFailure::Other)
+    }
+
+    pub(crate) fn unknown_roster_revision() -> Self {
+        Self("Unknown roster revision".into(), StoreFailure::UnknownRosterRevision)
+    }
+
+    pub(crate) fn restored_writer() -> Self {
+        Self("Restored sync writer".into(), StoreFailure::RestoredWriter)
     }
 
     pub fn history_limit(reset: u64) -> Self {

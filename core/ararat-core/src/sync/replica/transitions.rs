@@ -58,9 +58,9 @@ impl VerifiedRotation {
 
 pub(super) fn replacement_error(error: VerifyError) -> crate::sync::Error {
     match error {
-        VerifyError::InvalidProof(e) if !matches!(e.1, StoreFailure::Other) || e.0 == "Invalid prior content key" => e,
+        VerifyError::InvalidProof(e) if !matches!(e.1, StoreFailure::Other | StoreFailure::RestoredWriter) || e.0 == "Invalid prior content key" => e,
         VerifyError::InvalidProof(e) | VerifyError::InvalidMembership(e)
-            if e.0 == "Unknown roster revision" => e,
+            if e.1 == StoreFailure::UnknownRosterRevision => e,
         VerifyError::MissingDirectory => crate::sync::Error::http(404),
         _ => invalid("Invalid replacement rotation"),
     }
@@ -69,7 +69,7 @@ pub(super) fn replacement_error(error: VerifyError) -> crate::sync::Error {
 pub(super) fn continuity_error(error: VerifyError) -> crate::sync::Error {
     match error {
         VerifyError::InvalidProof(e) | VerifyError::InvalidMembership(e)
-            if e.0 == "Unknown roster revision" => e,
+            if e.1 == StoreFailure::UnknownRosterRevision => e,
         _ => invalid("Replacement continuity check failed"),
     }
 }

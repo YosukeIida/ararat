@@ -655,7 +655,7 @@ impl Roster {
             .checked_sub(1)
             .and_then(|index| usize::try_from(index).ok())
             .and_then(|index| self.revisions.get(index))
-            .ok_or_else(|| invalid("Unknown roster revision"))
+            .ok_or_else(crate::sync::Error::unknown_roster_revision)
     }
 
     pub(super) fn read_key(&self, revision: &Revision) -> Device {
