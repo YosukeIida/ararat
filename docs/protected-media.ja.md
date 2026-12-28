@@ -1067,7 +1067,7 @@ sed -n '/^### 段階3の手順/,/^### 段階6の合格条件/p' docs/protected-m
    - 見える物：`started engine=`の行が1つだけ出て，`steps.md`の先頭の版と同じである．
    - 違った時：`no matches found`，版の違い，`stopped`の行のどれでも，Spotifyを開かずに終わり方に進む．
 9. **次の起動でタブを開かないようにする**
-   - する事：Settings（command＋,）のGeneralで，「When Ararat opens」を「Open a new window」に変える．
+   - する事：Settings（command＋,）を開き，左の一覧でGeneralを選んで，「When Ararat opens」を「Open a new window」に変える．
    - 見える物：「Open a new window」が選ばれている．
    - 違った時：Spotifyを開かずに終わり方に進む．
 10. **Spotifyにログインする**
