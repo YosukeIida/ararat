@@ -5397,12 +5397,12 @@ fn unsent_tab_notice_cost() -> Result<()> {
 }
 
 #[test]
-fn thirty_days_away_purges_only_previously_shared_tabs_after_collection() -> Result<()> {
+fn thirty_days_away_purges_deleted_and_repair_archived_tabs_after_collection() -> Result<()> {
     collected_tab_history(false, false)
 }
 
 #[test]
-fn matching_other_macs_purges_only_previously_shared_tabs_after_collection() -> Result<()> {
+fn matching_other_macs_purges_deleted_and_repair_archived_tabs_after_collection() -> Result<()> {
     collected_tab_history(true, false)
 }
 
@@ -5487,7 +5487,9 @@ fn collected_tab_history(review: bool, replace: bool) -> Result<()> {
     assert!(crate::sync::store::local_keys(&db)?.contains(&private));
     assert!(!saved.items.contains_key(&gone));
     assert_eq!(saved.items.contains_key(&late), replace);
-    let expected = if replace { BTreeSet::from([&gone]) } else { BTreeSet::from([&gone, &late]) };
+    assert!(saved.is_archived(&private.id));
+    if replace { assert!(saved.is_archived(&late)); }
+    let expected = BTreeSet::from([&gone, &late, &private.id]);
     assert_eq!(saved.history_purges.values().map(|(_, id, _)| id).collect::<BTreeSet<_>>(), expected);
     assert_eq!(saved.history_purges.len(), expected.len());
     assert_eq!(Replica::open(&db, &pins)?.local_workspace()?.history_purges, saved.history_purges);
