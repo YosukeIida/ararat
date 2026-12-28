@@ -273,14 +273,14 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | `ararat_protected_media_cdm.{h,cc}` | `media.mojom.ContentDecryptionModule`の実装．sessionの所属と世代，大きさと数の上限 | `media/webkit/browser/webkit_cdm.{h,cc}` | 400行 |
 | `ararat_protected_media_page.{h,mm}` | 再生ページのinterface（ヘッダー．段階1で作成した）と，その本物．非表示の窓，WKWebView，メッセージの往復，scheme handler，content rule list，WebKitのprocessの終了の検出 | `media/webkit/browser/webkit_player_page.{h,mm}` | 380行 |
 | `ararat_protected_media_page.inc` | 再生ページのHTMLとJavaScript．C++の文字列として読み込む．読み込みごとの`<video>`と旧式の鍵のsessionだけを持つ | `media/webkit/browser/webkit_player.html` | 240行 |
-| `ararat_protected_media_data.{h,mm}` | プロファイルごとのWebKitのdata storeと，その所有の記録．作成，削除待ち，削除（3.7節） | 新規 | 260行 |
+| `ararat_protected_media_store.{h,mm}` | プロファイルごとのWebKitのdata storeと，その所有の記録．作成，削除待ち，削除（3.7節） | 新規 | 260行 |
 | `ararat_protected_media_renderer.{h,cc}` | renderer processの側の登録．文書の判定の問い合わせ，Safariの層の実行，鍵の方式の差し替え（`com.apple.fps`の定義を含む．受け付ける問い合わせはCompassと同じ），記録の時だけのページの観察，rendererとdemuxerとCDMのfactoryの登録，HLSのBlobの読み取り | `media/webkit/renderer/webkit_renderer_hooks.{h,cc}`，`safari_page.{h,cc}`，`webkit_cdm_factory.{h,cc}`，`fairplay_key_system_info.{h,cc}` | 380行 |
 | `ararat_protected_media_demuxer.{h,cc}` | 読まないdemuxer．メタデータが届くまで初期化を待つ．browserへの接続を持ち，エラーをpipelineに報告する | `media/webkit/renderer/webkit_url_demuxer.{h,cc}`，`webkit_mse_relay.{h,cc}`の`Connection` | 300行 |
 | `ararat_protected_media_audio_renderer.{h,cc}` | `media::Renderer`．時刻の外挿（上限あり），シーク，buffering state | `media/webkit/renderer/webkit_renderer.{h,cc}` | 300行 |
 | `ararat_safari_page.inc` | Safariの層．5.2節の表のとおり．既存の`ararat_translation_script.inc`と同じく，C++の文字列として読み込む | `media/webkit/renderer/safari_page.js` | 420行 |
 | `ararat_safari_record.inc` | 記録の引数を付けた起動でだけ，Safariの層の後に実行する．ページが呼ぶ再生と鍵のAPIを観察し，7節の「記録に入る物」の行にする | 無し（新しく書く） | 130行 |
 
-段階2までに作成した物（表のうち`_data`のほかの全部）は，数えると3,709行，試験は3,979行である．段階1の後は2,735行と2,577行だった．ほかに，起動の引数の機能の指定を1つにまとめる`ararat_enabled_features.{h,cc}`を加えた（7節の「既定で無効」）．目標の合計の約4,000行には，段階4の`_data`（約260行）を加えると，少し超える見込みである．改訂の前の目標の約3,500行から増えた分は，プレイリストの再構成，区間の取得，data storeの所有の記録である．
+段階2までに作成した物（表のうち`_store`のほかの全部）は，数えると3,709行，試験は3,979行である．段階1の後は2,735行と2,577行だった．ほかに，起動の引数の機能の指定を1つにまとめる`ararat_enabled_features.{h,cc}`を加えた（7節の「既定で無効」）．段階4の`_store`は，所有の記録を読み戻す間の再生と削除の順序を制御し，記録の破損にも対処するため，目標の260行を超えた．VM専用の検査は`ararat_protected_media_store_check.mm`に分けた．
 
 ### 3.3 Compassから写す物，書き直す物，捨てる物
 
@@ -304,14 +304,15 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 
 ### 3.4 Chromiumのpatch
 
-4つのpatchに分ける．
+段階3までの4つのpatchに，段階4で消去と保存のためのpatchを1つ加える．
 
 | patch | 触るファイル | 目的 | 追加の目標 | 159での適用 |
 | --- | --- | --- | --- | --- |
 | `protected-media-skd-init-data.patch` | `media/base/eme_constants.{h,cc}`，`media/cdm/cdm_type_conversion.cc`，`components/cdm/renderer/external_clear_key_key_system_info.cc`，`third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc`，`third_party/blink/renderer/modules/encryptedmedia/media_key_session.cc` | 初期化データの種類に`skd`と`sinf`を加える．`skd`は，ページに届く`encrypted`イベントの種類を，Compassと同じ`skd`にするためである．ページが渡す文字列の`skd`は，`generateRequest`で，hookが受け入れた時だけ認識する（5.1節）．`sinf`は，`com.apple.fps`についての問い合わせに答えるための名前だけで，`generateRequest`では，どの文書でも拒否する | 29行 | Compassの5個は適用できた．158と159でファイルは一致する．`media_key_session.cc`はCompassが触らないファイルで，Araratのhunkを159で書いた |
 | `protected-media-hls-demuxer-hook.patch` | `media/filters/demuxer_manager.{h,cc}` | Chromium自身のHLS demuxerの前に，埋め込み側のdemuxerを試す．Blobのプレイリストを読むために，Chromium自身のHLS demuxerの読み取りを渡す | 37行 | Compassの2個は適用できた．158と159でファイルは一致する |
 | `protected-media-renderer-hooks.patch` | `content/renderer/media/media_factory.cc`，`chrome/renderer/chrome_content_renderer_client.cc`，`chrome/renderer/BUILD.gn`，`media/mojo/clients/BUILD.gn` | rendererとCDMのfactoryを差し込むhook，鍵の方式の差し替え，Safariの層の実行 | 26行 | Compassの4個は適用できた．Araratのhunkは書き直すので，実装の時に確認する |
-| `protected-media-browser-hooks.patch` | `chrome/browser/chrome_browser_interface_binders.cc`，`chrome/browser/universal_web_contents_observers.cc`．段階4で`chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc`を加える | frameのMojoの窓口の登録，WebContentsの作成の通知．段階4で，メディアのライセンスの消去への参加 | 12行 | 1個目はCompassのpatchが適用できた．残りの2個はCompassが触らないファイルで，未確認である |
+| `protected-media-browser-hooks.patch` | `chrome/browser/chrome_browser_interface_binders.cc`，`chrome/browser/universal_web_contents_observers.cc` | frameのMojoの窓口の登録，WebContentsの作成の通知 | 12行 | 1個目はCompassのpatchが適用できた．2個目はCompassが触らないファイルである |
+| `protected-media-store.patch` | `chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc`，`chrome/browser/profiles/profiles_state.cc` | メディアのライセンスの消去への参加，所有の記録のLocal Stateへの登録 | 13行 | 段階4で追加 |
 
 数は次のように分ける．
 
@@ -319,8 +320,8 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | --- | --- | --- |
 | Compassが同じ経路のために変更するChromiumのファイル | 21個 | 数えた |
 | その追加の行 | 空白行を除いて289行，空白行を含めて314行．削除は2行 | 数えた．`git apply --numstat`の値は314と2である |
-| Araratが触るファイル | 14個（Compassの21個から9個を外し，2個を加える）．段階4で1個を加えて15個になる | 段階2の実装で数えた |
-| Araratの追加の行 | 110行（削除は4行） | HLSのBlobを読む変更の後に数えた（`git apply --numstat`） |
+| Araratが触るファイル | 段階2の14個に段階4で2個を加え，16個 | 目標の15個を超えた1個は，プロファイルの削除の記録を登録している`profiles_state.cc`である．同じ場所に所有の記録を登録する1行を加えた |
+| Araratの追加の行 | 段階2の110行に段階4で13行を追加（削除は4行） | `git apply --numstat`で数える |
 | 下の「戻し方」を全部使った時のファイル | 20個 | 上限の見込み |
 
 Compassの21個から外す9個は次のとおりである．
@@ -463,7 +464,7 @@ Local Stateに，data storeごとの記録を持つ．プロファイルのデ�
 
 Local Stateが壊れていると，Chromiumは空の設定で起動を続ける（`components/prefs/json_pref_store.cc` 159:83-94）．その起動（`PrefService::GetInitializationStatus`で分かる）と，形を読めない記録がある時は，所有の記録を失った状態として，Local Stateに書く．この状態で，識別子の一覧に，記録に無い識別子が1つも無ければ，消し残したdata storeは無いので，状態を解く．あれば，持ち主の分からないdata storeがあるので，プロファイルの削除と，Spotifyを含むメディアのライセンスの消去を，失敗として返す．利用者が設定の画面で，このアプリの再生用のデータを全部消す操作を選ぶと，一覧の識別子を全部削除して，状態を解く．この操作は，同じアプリの，ほかのユーザーデータのディレクトリの分も消すので，その事を画面に書く．
 
-`--ararat-check`と`--ararat-screen`の起動では，非永続のdata storeだけを使う．ホストのMacのライブラリに，検査がdata storeを残さないためである．永続のdata storeを使う検査は，VMの検査だけで行う．
+ホストのMacのライブラリに検査用のdata storeを残さないため，`--ararat-check`と`--ararat-screen`での再生には非永続のdata storeを使う．例外は使い捨てのVMで動かす`--ararat-check=media-store`だけである．この検査はホストでの起動を拒否する．通常の再生ではUUIDのバージョンを4，検査では8に固定し，互いの識別子を開いたり消したりしない．
 
 #### プロファイルの削除
 
@@ -472,12 +473,12 @@ Local Stateが壊れていると，Chromiumは空の設定で起動を続ける�
 | 既存の段階 | 加える処理 | 場所 |
 | --- | --- | --- |
 | 削除の確定（窓を閉じ，プロファイルのホストを解放する所） | そのプロファイルの記録を全部削除待ちにし，読み戻して確認してから，再生ページを破棄する．既存の確定はcoreのストアに書かれ（`macos/Sources/Ararat/ProfileDeletion.swift:230-243`），Local Stateとは別の書き込みなので，確定の後，この書き込みの前に終了する場合がある | `:633-650` |
-| 完了の直前（ディレクトリが消え，記録に`marked`を付ける所） | 削除待ちの記録が全部「削除済み」になるまで，完了を返さない．残っていれば，失敗を返し，再試行を受け付ける | `:474-515` |
+| 登録を解除した後（`finishUnregistered`） | `marked`は従来どおりChromium側の削除の進行を表す．WebKitの削除が成功するまで所有の記録を残し，記録を消した事を読み戻して確認するまで，coreに完了を返さない．失敗した時は再試行を受け付ける | `ararat_profile_deletion.mm`の`completeDeletion` |
 | 起動時の再開 | coreに削除待ちのプロファイルがある時，既存の削除の記録が持つ同一性と同じプロファイルの記録を，削除待ちにする．その後に，削除待ちの記録のdata storeを，窓を開く前に削除する | `:248-310` |
 
 同じパスに新しいプロファイルが作成された場合（`:325-355`），新しいプロファイルは同一性が違うので，別の記録と別のUUIDになる．前のプロファイルの記録は削除待ちのまま処理され，新しいプロファイルのdata storeには触らない．
 
-既存のProfile deletionの検査（`docs/vm-checks.md`）に，次の場合を加える．data storeを一度も作成していないプロファイル，再生中のプロファイル，削除の確定の直後の終了，data storeの削除の成功の後で記録を消す前の終了，同じパスの再利用，複製したユーザーデータのディレクトリでの起動（元のdata storeが残る），Local Stateを壊した後の起動（削除が完了を返さない）である．
+既存のProfile deletionの検査（`docs/vm-checks.md`）と別に，使い捨てのVM内で`bash macos/scripts/vm-media-store.sh /path/to/Ararat.app`を実行する．再生には検査が作った無音の音声を使う．data storeを作成していない場合と再生中の場合を検査する．また，削除の確定直後，削除待ちの書き込み後，`marked`の書き込み後，WebKitの削除後に所有の記録を消す前の4か所で終了させ，次の起動で削除が完了する事を確認する．同じパスを再利用した時とユーザーデータのディレクトリを複製した時は元のdata storeが残り，Local Stateを壊した時は削除が失敗する事も確認する．
 
 #### 閲覧データの消去
 
@@ -499,9 +500,11 @@ hookは，Chromiumがメディアのライセンスを消す所（`chrome_browsi
 | 含み，期間と重ならない（消去の期間より前にしか使っていない） | 残す |
 | 削除が「削除待ちのまま」で終わった | メディアのライセンスの消去の失敗として返す．Araratの画面は，既存の失敗の表示を出す |
 
-期間を指定した消去は，Chromiumの側では期間の中のデータだけを消す．Araratのdata storeは，期間と重なれば全体を消すので，消す範囲が広い方にずれる．狭い方にはずれない．利用者から見える違いは，次の再生でSpotifyに新しい端末として登録され直す可能性がある事である．この粗さを受け入れるかは，ownerが決める．
+期間を指定した消去は，Chromiumの側では期間の中のデータだけを消す．Araratのdata storeは，期間と重なれば全体を消す（2026-12-29に決定）．次の再生でSpotifyに新しい端末として登録され直す場合がある．
 
-サイト単位の消去にメディアのライセンスを加えると，Spotify以外のサイトでも，Chromium自身のライセンス（Widevine）が，そのサイトの消去で消えるようになる．Chromiumの「サイトのデータ」の定義に合わせる変更であり，データの消し方を変えるので，実装の単位は別のレビューを受ける．
+機能が有効な時か所有の記録がある時に，サイト単位の消去にメディアのライセンスを加える．Spotify以外のサイトでも，そのサイトのChromium自身のライセンス（Widevine）が消去の対象になる．機能が無効で記録も無い時は，従来の消去の対象を変えない．
+
+サイト単位の消去でも，消去に失敗した種類があれば，閲覧データの消去と同じ失敗の表示を出す．Cookie，サイトの保存データ，キャッシュの失敗も，Chromiumが失敗を返せば再試行できる．アプリやプロファイルの終了に伴う中断や，利用者が既にそのサイトの画面を離れた場合は表示しない．
 
 ### 3.8 状態の同期と時刻
 
@@ -700,7 +703,7 @@ Compassは，再生ページを作成できなくてもSafariを名乗り，Wide
 FairPlayの端末の識別は，プロファイルごとのWebKitのdata storeに残る見込みである．消し方は3.7節に書いた．加えて次のようにする．
 
 - この再生を一度も使わないプロファイルには，data storeを作成しない．
-- 検査の起動では，非永続のdata storeだけを使う．
+- 使い捨てのVMでの`media-store`の検査を除き，検査には非永続のdata storeだけを使う．
 - 利用者がプロファイルかユーザーデータのディレクトリを手で消した場合，WebKitのdata storeはライブラリに残る．Araratが自動で消す事はなく，設定の「再生用のデータを全部消す」操作（3.7節）で消せる．アプリを消した場合は残るので，設定の説明に，残る場所を書く．
 
 端末の識別がdata storeの削除で消えるかは未確認である（2.2節）．
@@ -1414,7 +1417,7 @@ out/Ararat/protected_media_browser_tests
 | 対象の判定，プレイリストの検査と再構成，上限，demuxerの初期化，世代とsessionの状態 | エンジンのunit test（`//ararat/core:protected_media_unittests`） | 不要 |
 | User-Agent，Safariの層，一覧の外で変わらない事，転送の扱い | エンジンのbrowser test（`//ararat/core:protected_media_browser_tests`．手元のサーバー．段階1は偽の再生ページ，段階2は本物の再生ページ）．`--ararat-check`にしない理由は，偽の再生ページと，検査用のWidevineの登録を，製品のバイナリに入れないためである | 不要 |
 | 暗号化していないHLSの再生，シーク，消音，media card，WebKitの終了からの回復，タブと窓とプロファイルとbrowserの終了，WebKitから手元のサーバーへの接続が0件である事 | 同じbrowser testを，ホストのMacで流す．判定は，再生ページの時刻と，手元のサーバーの記録で行う．Chromiumの要素の時刻だけでは判定しない（3.8節） | 不要 |
-| 閲覧データの消去，プロファイルの削除 | 既存のProfile deletionの検査（`docs/vm-checks.md`）に，3.7節の場合を加える．閲覧データの消去は，新しい検査で確認する | 不要 |
+| 閲覧データの消去，プロファイルの削除 | 使い捨てのVMで，既存のProfile deletionの検査（`docs/vm-checks.md`）と3.7節の`media-store`の検査を行う | 不要 |
 | 通知の文と設定の画面 | 既存の検査（`macos/Sources/Ararat/ToastsCheck.swift`，`SiteControlsCheck.swift`，`SettingsScreenCheck.swift`）に加える | 不要 |
 | FairPlayの鍵の取得，Spotifyの実際の再生，アカウントへの影響，端末の識別の消去 | できない．アカウントとライセンスサーバーが必要である．VMではFairPlayが動かない見込みである | 必要（段階3，段階4，段階6） |
 | スリープ，メディアキー，Now Playing，App Nap，外部ディスプレイ | できない | 必要（段階2，段階6） |
@@ -1424,7 +1427,7 @@ out/Ararat/protected_media_browser_tests
 
 | 時 | 確認する物 |
 | --- | --- |
-| Chromiumの更新のたび | 4つのpatch（目標は15ファイル）が適用できるか．unit testと2つの検査．先行のレビューの計数では，同じ経路のCompassのpatch 21ファイルのうち，156から157で6ファイル，157から158で9ファイルに上流の変更があった．変更があったファイルの数であり，適用できなかった数ではない |
+| Chromiumの更新のたび | 5つのpatch（16ファイル）が適用できるか．unit testと2つの検査．先行のレビューの計数では，同じ経路のCompassのpatch 21ファイルのうち，156から157で6ファイル，157から158で9ファイルに上流の変更があった．変更があったファイルの数であり，適用できなかった数ではない |
 | Chromiumの更新のたび（検査） | 初期化データの種類を並べる`switch`が増えていないか．Araratは警告をエラーにしない（`engine/args.gn:14`）ので，buildでは分からない．`skd`を，`encrypted`の種類の文字列，CDMへの変換，sessionの作成の3か所で往復させるunit testを持つ |
 | Chromiumの更新のたび（手） | `DemuxerManager`のHLSの分岐，`MediaFactory`のfactoryの作成，`RunScriptsAtDocumentStart`の位置，3.4節の呼び出しの順 |
 | macOSの更新のたび | 暗号化していないHLSの検査．`loadSimulatedRequest`の安全なcontext，画面に出さない窓での再生，独自のschemeでの区間の受け渡し，content rule listでの遮断 |
