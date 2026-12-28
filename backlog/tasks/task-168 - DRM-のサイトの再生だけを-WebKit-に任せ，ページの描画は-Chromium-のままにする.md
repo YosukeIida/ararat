@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-28T08:47:38Z'
+updated_date: '2026-12-28T10:20:37Z'
 labels: []
 dependencies: []
 priority: medium
@@ -96,4 +96,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-28: owner の決定で，Ararat Trial.app への作り直しは取り消し（着手直後に停止．変更なし）．今の確認用アプリを，相談用の session（t27t）がデータの場所を分け，mock Keychain で開き，owner はログインと再生だけを行う．記録は t27t が読む．17:38 起動，前半の途中．親が行き違いでアプリのフォルダを短い間動かし，17:39:17 までに戻した．後半の build は，前半の結果が届いてから
 
 2026-12-28: 前半の 1 回目（t27t が開き，owner がログインと再生）は「観測できなかった」．source blob だけで，hls-data，playlist，key，stopped は無し．blob は 4 回とも document の 3〜6 秒後．原因と，次の 1 回で決着する記録を protected-media-blob（Claude xhigh）が調べている．見立てが付くまで owner に押し直しを頼まない
+
+2026-12-28: 1 回目の見立て（protected-media-blob，26963e431）: com.apple.fps の問い合わせのうち cenc だけ，sinf だけ，映像を含む物を Ararat だけが断っていた（WebKit と Compass は受け付ける）→ 直した．Spotify がその形で尋ねたかは推測．次の 1 回で (a)〜(e) に決まるよう記録を足した．browser 84，unit 88 件合格．残した差: AudioVideoTracks，Safari を名乗る範囲（Compass は spotify.com 全部，Ararat は open.spotify.com だけ），同じサイトの iframe．新しい確認用アプリを作成中
 <!-- SECTION:NOTES:END -->
