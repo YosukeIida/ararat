@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-28T19:49:53Z'
+updated_date: '2026-12-28T19:52:20Z'
 labels: []
 dependencies: []
 priority: medium
@@ -120,4 +120,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-29: **owner が案を承認（「進めてok」）**: 段階 4（保存と消し方），5（設定，通知，Site controls）へ進む．最初は無効で出す．Safari を名乗るのは再生のページだけ．プライベートウィンドウとプロキシのプロファイルでは再生しない．期間つきの消去でも再生用のデータは全部消す．Stable に出すのは段階 6 を Preview で合格した後．段階 6 の再生は，その時に改めて聞く．段階 4 を protected-media-store（Codex xhigh）に出した．branch は pstack/protected-media/work
 
 2026-12-29: 段階 4 の決定: プロファイル削除の marked の意味は変えず，完了の判定に WebKit の削除の結果を加える．サイト単位の消去にも失敗の表示を付ける．永続の data store の検査は，VM の中だけで動く専用の検査を足す
+
+2026-12-29: owner の新しい希望（t27t 経由）: Netflix，Disney+，Prime Video なども全ての画質で再生したい．t27t で方式を検討中．**owner が結論を決めるまで，映像の実装は始めない**
 <!-- SECTION:NOTES:END -->
