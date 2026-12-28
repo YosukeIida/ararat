@@ -9151,6 +9151,10 @@ fn moved_phrase() { moved_workspace("phrase"); }
 
 #[test]
 #[ignore]
+fn moved_newer_pin_phrase() { moved_workspace("newer_pin_phrase"); }
+
+#[test]
+#[ignore]
 fn moved_resume_phrase() { moved_workspace("resume_phrase"); }
 
 #[test]
@@ -9164,6 +9168,10 @@ fn moved_cancel_changed_phrase() { moved_workspace("changed_phrase"); }
 #[test]
 #[ignore]
 fn moved_cancel_retired_phrase() { moved_workspace("retired_phrase"); }
+
+#[test]
+#[ignore]
+fn moved_resume_retired_phrase() { moved_workspace("resume_retired_phrase"); }
 
 #[test]
 #[ignore]
@@ -9270,10 +9278,26 @@ fn moved_workspace(case: &str) {
     }
     let mut kc;
     if case.ends_with("phrase") || case == "full" {
-        let lost = if case == "full" { vec![prior.clone()] } else { vec![] };
+        let lost = if matches!(case, "full" | "resume_retired_phrase") { vec![prior.clone()] } else { vec![] };
         stage_recovery(&copy, &mac, &now, backup("new"), lost).unwrap();
         drop(copy);
-        if matches!(case, "changed_phrase" | "retired_phrase") {
+        if case == "newer_pin_phrase" {
+            let pending = mac.recovery_read().unwrap().unwrap();
+            b.create_tab("w".into(), "https://later.test".into()).unwrap();
+            settle_copy(&b, &old, &mut kb);
+            let pin = old.pins.lock().unwrap().clone();
+            *mac.pins.lock().unwrap() = pin.clone();
+            for _ in 0..2 {
+                let reopened = open(&path, mac.clone());
+                assert!(matches!(reopened.replica_installed(kb.clone()),
+                    Err(CoreError::Store { message }) if message == ararat_core::sync::replica::RecoveryPlan::KEY_MISMATCH));
+                assert_eq!(mac.recovery_read().unwrap().as_ref(), Some(&pending));
+                assert_eq!(*mac.pins.lock().unwrap(), pin);
+                assert!(tabs(&reopened).contains(&edit));
+            }
+            return;
+        }
+        if matches!(case, "changed_phrase" | "retired_phrase" | "resume_retired_phrase") {
             advance(1_900_000);
             if case == "changed_phrase" {
                 remove_and_switch(&a, &owner, &now, &[]);
@@ -9281,7 +9305,11 @@ fn moved_workspace(case: &str) {
                 NEW_GENERATION.store(true, SeqCst);
             }
             let reopened = open(&path, mac.clone());
-            assert!(reopened.cancel_replica_recovery(None, mac.clone()).is_err());
+            if case == "resume_retired_phrase" {
+                assert!(reopened.advance_replica_recovery(None, mac.clone()).is_err());
+            } else {
+                assert!(reopened.cancel_replica_recovery(None, mac.clone()).is_err());
+            }
             assert!(mac.recovery_read().unwrap().is_some());
             drop(reopened);
             let previous = if case == "changed_phrase" {
@@ -9301,6 +9329,13 @@ fn moved_workspace(case: &str) {
                 }));
                 None
             };
+            if case == "resume_retired_phrase" {
+                let reopened = open(&path, mac.clone());
+                let pending = mac.recovery_read().unwrap();
+                assert!(matches!(reopened.advance_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Review));
+                assert_eq!(mac.recovery_read().unwrap(), pending);
+                assert!(tabs(&reopened).contains(&edit));
+            }
             let reopened = open(&path, mac.clone());
             assert!(matches!(reopened.cancel_replica_recovery(previous, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
             assert!(mac.recovery_read().unwrap().is_none());
