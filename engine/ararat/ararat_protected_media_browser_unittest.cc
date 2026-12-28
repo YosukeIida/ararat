@@ -1128,6 +1128,40 @@ TEST_F(ProtectedMediaRecordedTest, FollowsATrackFromItsPlaylistToItsSound) {
                 "ended closed\n");
 }
 
+TEST_F(ProtectedMediaRecordedTest, APageSpeaksOnlyInKnownWords) {
+  const auto words = [](std::initializer_list<std::string_view> texts) {
+    return base::ToVector(texts, &ProtectedMediaWordOf);
+  };
+  host_->RecordPage(words({"key-system", "granted", "com.apple.fps", "skd",
+                           "audio/mp4", "mp4a.40.99", "avc1.4d401f",
+                           "https://open.spotify.com/track", ""}));
+  host_->RecordPage({255});
+  host_->RecordPage({});
+  host_->RecordPage(std::vector<uint8_t>(1000, 0));
+  EXPECT_EQ(Recorded(),
+            "started engine=engine\n"
+            "key-system granted com.apple.fps skd audio/mp4 mp4a avc1 other "
+            "other\n"
+            "other" + std::string(base::StrCat(std::vector<std::string>(
+                          23, " other"))) + "\n");
+}
+
+TEST_F(ProtectedMediaRecordedTest, APageCannotFillTheRecord) {
+  const std::vector<uint8_t> click = {ProtectedMediaWordOf("click")};
+  host_->RecordPage(click);
+  host_->RecordPage(click);
+  Settle();
+  EXPECT_EQ(Recorded(), "started engine=engine\nclick\n");
+  for (int i = 0; i < 1000; ++i) {
+    Pass(base::Seconds(1));
+    host_->RecordPage(click);
+  }
+  const std::string text = Recorded();
+  EXPECT_EQ(std::ranges::count(text, '\n'), 301);
+  EXPECT_TRUE(text.ends_with("click\npage-full\n"));
+  EXPECT_EQ(Stops(), 0);
+}
+
 TEST_F(ProtectedMediaRecordedTest, TheFirstFailureEndsEveryDocument) {
   std::unique_ptr<content::WebContents> other_tab = CreateTestWebContents();
   content::NavigationSimulator::NavigateAndCommitFromBrowser(

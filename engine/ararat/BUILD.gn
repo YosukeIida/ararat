@@ -144,6 +144,7 @@ source_set("protected_media_renderer") {
     "ararat_protected_media_renderer.cc",
     "ararat_protected_media_renderer.h",
     "ararat_safari_page.inc",
+    "ararat_safari_record.inc",
   ]
   public_deps = [
     ":protected_media_mojom",

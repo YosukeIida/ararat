@@ -35,11 +35,13 @@ namespace ararat {
 
 class ProtectedMediaCdm;
 class ProtectedMediaPlayer;
+class ProtectedMediaRecord;
 
 class ProtectedMediaDocument
     : public content::DocumentUserData<ProtectedMediaDocument>,
       public content::WebContentsObserver,
       public mojom::ProtectedMediaHost,
+      public mojom::ProtectedMediaFrameRecorder,
       public ProtectedMediaPage::Client {
  public:
   using ReplyCallback = base::OnceCallback<void(bool done)>;
@@ -47,6 +49,8 @@ class ProtectedMediaDocument
   ~ProtectedMediaDocument() override;
 
   void Bind(mojo::PendingReceiver<mojom::ProtectedMediaHost> receiver);
+  void BindFrame(
+      mojo::PendingReceiver<mojom::ProtectedMediaFrameRecorder> receiver);
 
   void Post(base::DictValue message, size_t payload = 0);
   bool HasRoomFor(size_t payload) const;
@@ -70,6 +74,8 @@ class ProtectedMediaDocument
       mojo::PendingRemote<mojom::ProtectedMediaPlayerClient> client,
       const GURL& playlist) override;
   void RecordSource(mojom::ProtectedMediaSource source) override;
+  void RecordPage(const std::vector<uint8_t>& words) override;
+  void RecordFrameSource(mojom::ProtectedMediaSource source) override;
   void CreateCdm(CreateCdmCallback callback) override;
 
   void OnPageReady() override;
@@ -107,8 +113,11 @@ class ProtectedMediaDocument
   void FailRequests(const base::UnguessableToken* owner);
   void OnKeys(uint32_t key_request, const base::DictValue& message);
   void DisableBackForwardCache();
+  ProtectedMediaRecord* Record();
+  void AddPageLine(const std::string& line);
 
   mojo::ReceiverSet<mojom::ProtectedMediaHost> receivers_;
+  mojo::ReceiverSet<mojom::ProtectedMediaFrameRecorder> frame_receivers_;
   std::unique_ptr<ProtectedMediaPage> page_;
   bool page_ready_ = false;
   bool page_started_ = false;
@@ -128,6 +137,10 @@ class ProtectedMediaDocument
   int next_request_ = 0;
   std::map<int, PendingRequest> requests_;
   size_t request_payload_ = 0;
+
+  bool devtools_ = false;
+  int page_lines_ = 0;
+  std::map<std::string, base::TimeTicks> last_page_lines_;
 
   base::CallbackListSubscription availability_;
 };

@@ -8,7 +8,10 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 #include "ararat/core/ararat_protected_media.mojom.h"
 #include "ararat/core/ararat_protected_media_audio_renderer.h"
@@ -30,6 +33,7 @@
 #include "mojo/public/cpp/bindings/remote.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
 #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+#include "third_party/blink/public/platform/scheduler/web_agent_group_scheduler.h"
 #include "third_party/blink/public/platform/web_security_origin.h"
 #include "third_party/blink/public/platform/web_string.h"
 #include "third_party/blink/public/web/web_document.h"
@@ -54,6 +58,9 @@ namespace {
 
 constexpr char kSafariPageScript[] =
 #include "ararat/core/ararat_safari_page.inc"
+    ;
+constexpr char kSafariRecordScript[] =
+#include "ararat/core/ararat_safari_record.inc"
     ;
 
 class ProtectedMediaFrame
@@ -314,6 +321,13 @@ void AddRendererFactory(content::RenderFrame* frame,
                         const GURL& url,
                         media::RendererFactorySelector* selector) {
   const bool records = base::FeatureList::IsEnabled(kProtectedMediaRecord);
+  if (records && !frame->IsMainFrame()) {
+    mojo::Remote<mojom::ProtectedMediaFrameRecorder> recorder;
+    frame->GetBrowserInterfaceBroker().GetInterface(
+        recorder.BindNewPipeAndPassReceiver());
+    recorder->RecordFrameSource(SourceOf(url));
+    return;
+  }
   if (!IsHlsDataUrl(url) && !records) {
     return;
   }
@@ -359,6 +373,103 @@ bool AcceptsSkd(v8::Local<v8::Context> session) {
          ProtectedMediaFrame::For(frame)->Host();
 }
 
+void Report(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  v8::Isolate* isolate = info.GetIsolate();
+  blink::WebLocalFrame* web_frame =
+      blink::WebLocalFrame::FrameForContext(isolate->GetCurrentContext());
+  content::RenderFrame* frame =
+      web_frame ? content::RenderFrame::FromWebFrame(web_frame) : nullptr;
+  mojom::ProtectedMediaHost* host =
+      frame ? ProtectedMediaFrame::For(frame)->Host() : nullptr;
+  if (!host) {
+    return;
+  }
+  std::vector<uint8_t> words;
+  for (int i = 0; i < info.Length(); ++i) {
+    v8::String::Utf8Value text(isolate, info[i]->IsString()
+                                            ? info[i]
+                                            : v8::Local<v8::Value>());
+    words.push_back(ProtectedMediaWordOf(
+        *text ? std::string_view(*text, text.length()) : ""));
+  }
+  host->RecordPage(words);
+}
+
+void CallAndTell(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  v8::Isolate* isolate = info.GetIsolate();
+  v8::Local<v8::Context> context = isolate->GetCurrentContext();
+  v8::Local<v8::Array> functions = info.DataV2().As<v8::Value>().As<v8::Array>();
+  v8::Local<v8::Value> original, seen;
+  if (!functions->Get(context, 0).ToLocal(&original) ||
+      !functions->Get(context, 1).ToLocal(&seen)) {
+    return;
+  }
+  v8::LocalVector<v8::Value> args(isolate);
+  for (int i = 0; i < info.Length(); ++i) {
+    args.push_back(info[i]);
+  }
+  v8::TryCatch caught(isolate);
+  v8::Local<v8::Value> result;
+  const bool returned =
+      original.As<v8::Function>()
+          ->Call(context, info.This(), args.size(), args.data())
+          .ToLocal(&result);
+  if (returned || caught.CanContinue()) {
+    v8::TryCatch ignored(isolate);
+    v8::Local<v8::Value> told[] = {
+        info.This(), v8::Array::New(isolate, args.data(), args.size()),
+        returned ? result : caught.Exception(),
+        v8::Boolean::New(isolate, returned)};
+    std::ignore = seen.As<v8::Function>()->Call(
+        context, v8::Undefined(isolate), std::size(told), told);
+  }
+  if (returned) {
+    info.GetReturnValue().Set(result);
+  } else {
+    caught.ReThrow();
+  }
+}
+
+void Wrap(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  v8::Isolate* isolate = info.GetIsolate();
+  v8::Local<v8::Context> context = isolate->GetCurrentContext();
+  v8::Local<v8::Function> original = info[0].As<v8::Function>();
+  v8::Local<v8::Value> functions[] = {original, info[1]};
+  v8::Local<v8::Value> length;
+  v8::Local<v8::Function> wrapped;
+  if (original->Get(context, v8::String::NewFromUtf8Literal(isolate, "length"))
+          .ToLocal(&length) &&
+      v8::Function::New(
+          context, &CallAndTell,
+          v8::Array::New(isolate, functions, std::size(functions)),
+          length->Int32Value(context).FromMaybe(0),
+          v8::ConstructorBehavior::kThrow)
+          .ToLocal(&wrapped)) {
+    wrapped->SetName(original->GetName().As<v8::String>());
+    info.GetReturnValue().Set(wrapped);
+  }
+}
+
+void ObservePage(blink::WebLocalFrame* frame) {
+  v8::Isolate* isolate = frame->GetAgentGroupScheduler()->Isolate();
+  v8::HandleScope handles(isolate);
+  v8::Local<v8::Context> context = frame->MainWorldScriptContext();
+  v8::Context::Scope scope(context);
+  v8::Local<v8::Value> observe =
+      frame->ExecuteScriptAndReturnValue(blink::WebScriptSource(
+          blink::WebString::FromUtf8(kSafariRecordScript)));
+  v8::Local<v8::Function> wrap, report;
+  if (observe.IsEmpty() || !observe->IsFunction() ||
+      !v8::Function::New(context, &Wrap).ToLocal(&wrap) ||
+      !v8::Function::New(context, &Report).ToLocal(&report)) {
+    return;
+  }
+  v8::Local<v8::Value> tools[] = {wrap, report};
+  std::ignore = frame->CallFunctionEvenIfScriptDisabled(
+      observe.As<v8::Function>(), v8::Undefined(isolate), std::size(tools),
+      tools);
+}
+
 }  // namespace
 
 void InstallProtectedMediaRendererHooks() {
@@ -394,6 +505,9 @@ void MaybeInjectSafariPage(content::RenderFrame* frame) {
       ProtectedMediaFrame::For(frame)->Host()) {
     frame->GetWebFrame()->ExecuteScript(blink::WebScriptSource(
         blink::WebString::FromUtf8(kSafariPageScript)));
+    if (base::FeatureList::IsEnabled(kProtectedMediaRecord)) {
+      ObservePage(frame->GetWebFrame());
+    }
   }
 }
 

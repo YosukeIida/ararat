@@ -77,6 +77,7 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/no_renderer_crashes_assertion.h"
+#include "content/public/test/test_devtools_protocol_client.h"
 #include "content/public/test/test_utils.h"
 #include "extensions/common/extension.h"
 #include "extensions/test/test_extension_dir.h"
@@ -1496,6 +1497,152 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, SaysHowThePagePlays) {
   EXPECT_FALSE(Recorded().contains("other.example"));
   EXPECT_FALSE(Recorded().contains("stopped"));
   EXPECT_TRUE(WaitForTime(Time()));
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, SaysWhatThePageAsksFor) {
+  EXPECT_TRUE(WaitForRecord(" document\n"));
+  EXPECT_TRUE(WaitForRecord(" layer ready\n"));
+  EXPECT_EQ(Run(R"(
+    const audio = [{contentType: 'audio/mp4; codecs="mp4a.40.2"'}];
+    const video = [{contentType: 'video/mp4; codecs="avc1.4d401f"'}];
+    const quiet = (promise) => promise.catch(() => {});
+    const ask = (system, config) => quiet(
+        navigator.requestMediaKeySystemAccess(system, [config]));
+    await ask('com.widevine.alpha',
+              {initDataTypes: ['cenc'], audioCapabilities: audio});
+    await ask('ARARAT-MARKER', {audioCapabilities: audio});
+    const access = await ask('com.apple.fps', {
+      initDataTypes: ['sinf'], audioCapabilities: audio,
+      videoCapabilities: video});
+    await navigator.mediaCapabilities.decodingInfo({
+      type: 'file', audio: {contentType: audio[0].contentType},
+      keySystemConfiguration: {keySystem: 'com.apple.fps',
+                               initDataType: 'skd', audio: {}}});
+    const keys = await access.createMediaKeys();
+    await quiet(keys.setServerCertificate(new Uint8Array([1])));
+    await quiet(keys.createSession().generateRequest('sinf',
+                                                     new Uint8Array([1])));
+    WebKitMediaKeys.isTypeSupported('com.apple.fps.1_0', 'audio/mp4');
+    new WebKitMediaKeys('com.apple.fps.1_0');
+    try { new WebKitMediaKeys('com.widevine.alpha'); } catch (e) {}
+    const element = document.createElement('video');
+    element.canPlayType('application/vnd.apple.mpegurl');
+    MediaSource.isTypeSupported('audio/mp4; codecs="flac"');
+    MediaSource.isTypeSupported('audio/mp4; codecs="ARARAT-MARKER"');
+    const source = new ManagedMediaSource();
+    const open = new Promise((resolve) => source.onsourceopen = resolve);
+    element.srcObject = source;
+    await open;
+    source.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+    try { source.addSourceBuffer('ARARAT-MARKER'); } catch (e) {}
+    const missing = new Audio('https://media.example/no-cors-page');
+    await quiet(missing.play());
+    return keys.constructor.name;
+  )"), "MediaKeys");
+  for (std::string_view line :
+       {"key-system NotSupportedError com.widevine.alpha cenc audio/mp4 "
+        "mp4a.40.2",
+        "key-system NotSupportedError other none audio/mp4 mp4a.40.2",
+        "key-system granted com.apple.fps sinf audio/mp4 mp4a.40.2 video/mp4 "
+        "avc1",
+        "decoding-info yes com.apple.fps skd audio/mp4 mp4a.40.2",
+        "create-keys made com.apple.fps", "certificate no",
+        "generate-request NotSupportedError sinf",
+        "webkit-keys-type yes com.apple.fps.1_0 audio/mp4",
+        "webkit-keys made com.apple.fps.1_0",
+        "webkit-keys NotSupportedError com.widevine.alpha",
+        "can-play maybe application/vnd.apple.mpegurl",
+        "type-supported yes audio/mp4 flac",
+        "type-supported no audio/mp4 other", "source blob while-playing=0",
+        "source-buffer added audio/mp4 mp4a.40.2",
+        "source-buffer NotSupportedError other", "play called",
+        "play NotSupportedError", "element-error 4"}) {
+    EXPECT_TRUE(WaitForRecord(base::StrCat({" ", line, "\n"}))) << line;
+  }
+
+  EXPECT_TRUE(content::ExecJs(tab(), "document.body.click()",
+                              content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+  EXPECT_FALSE(Recorded().contains(" click\n"));
+  content::SimulateMouseClickAt(tab(), 0, blink::WebMouseEvent::Button::kLeft,
+                                gfx::Point(5, 5));
+  EXPECT_TRUE(WaitForRecord(" click\n"));
+  content::SimulateKeyPress(tab(), ui::DomKey::FromCharacter('q'),
+                            ui::DomCode::US_Q, ui::VKEY_Q, false, false, false,
+                            false);
+  EXPECT_TRUE(WaitForRecord(" key\n"));
+  Start(Playlist(6));
+  EXPECT_TRUE(WaitForRecord(" play started\n"));
+  EXPECT_FALSE(Recorded().contains(kMarker)) << Recorded();
+  EXPECT_FALSE(Recorded().contains("stopped")) << Recorded();
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, ThePageSeesTheSameFunctions) {
+  constexpr char kLook[] = R"(
+    const out = [];
+    for (const [holder, name] of [
+           [HTMLMediaElement.prototype, 'src'],
+           [HTMLMediaElement.prototype, 'play'],
+           [HTMLMediaElement.prototype, 'canPlayType'],
+           [MediaSource, 'isTypeSupported'],
+           [MediaSource.prototype, 'addSourceBuffer'],
+           [Navigator.prototype, 'requestMediaKeySystemAccess'],
+           [MediaCapabilities.prototype, 'decodingInfo'],
+           [MediaKeySystemAccess.prototype, 'createMediaKeys'],
+           [MediaKeys.prototype, 'setServerCertificate'],
+           [MediaKeySession.prototype, 'generateRequest']]) {
+      const property = Object.getOwnPropertyDescriptor(holder, name);
+      const look = (f) => f && [String(f), f.name, f.length, 'prototype' in f,
+                                Object.getOwnPropertyNames(f).sort()];
+      let refusal = '';
+      try {
+        refusal = await (property.value || property.set).call({}, '');
+      } catch (e) {
+        refusal = e.name + e.message;
+      }
+      out.push([name, look(property.value), look(property.get),
+                look(property.set), property.enumerable, property.configurable,
+                property.writable, refusal]);
+    }
+    out.push(Object.getOwnPropertyNames(HTMLMediaElement.prototype)
+                 .filter((name) => /^(src|play|canPlayType)$/.test(name)));
+    return JSON.stringify(out);
+  )";
+  const std::string watched = Run(kLook).ExtractString();
+  Open("https://media.example/page");
+  EXPECT_EQ(watched, Run(kLook).ExtractString());
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, SaysThatAFrameHasAPlayer) {
+  EXPECT_EQ(Run(R"(
+    const frame = document.createElement('iframe');
+    const loaded = new Promise((resolve) => frame.onload = resolve);
+    frame.src = 'https://media.example/page';
+    document.body.append(frame);
+    await loaded;
+    return 'loaded';
+  )"), "loaded");
+  content::RenderFrameHost* frame =
+      content::ChildFrameAt(tab()->GetPrimaryMainFrame(), 0);
+  EXPECT_TRUE(content::ExecJs(frame, R"(
+    window.kept = new Audio(URL.createObjectURL(new MediaSource())))"));
+  EXPECT_TRUE(WaitForRecord(" frame-source blob\n"));
+  EXPECT_FALSE(Recorded().contains(" source ")) << Recorded();
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, SaysThatDevToolsAreOpen) {
+  EXPECT_TRUE(WaitForRecord(" layer ready\n"));
+  EXPECT_FALSE(Recorded().contains("devtools"));
+  content::TestDevToolsProtocolClient devtools;
+  devtools.AttachToWebContents(tab());
+  EXPECT_TRUE(content::ExecJs(tab(), "void new Audio().play()"));
+  EXPECT_TRUE(WaitForRecord(" devtools\n"));
+  EXPECT_EQ(Run("return navigator.userAgent"), kSafariUserAgent);
+  Open(kPlayer);
+  EXPECT_TRUE(Wait(5, [&] {
+    return Recorded().substr(Recorded().rfind(" document\n")).contains(
+        " devtools\n");
+  }));
+  devtools.DetachProtocolClient();
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest,

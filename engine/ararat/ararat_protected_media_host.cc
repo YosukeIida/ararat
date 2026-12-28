@@ -24,7 +24,9 @@
 #include "base/numerics/byte_conversions.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "content/public/browser/back_forward_cache.h"
+#include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
@@ -49,6 +51,17 @@ constexpr size_t kMaxPageMessage = 256 * 1024;
 constexpr size_t kMaxPageRestarts = 3;
 constexpr base::TimeDelta kPageRestartWindow = base::Minutes(1);
 constexpr base::TimeDelta kRequestTimeout = base::Seconds(15);
+constexpr int kMaxPageLines = 300;
+constexpr size_t kMaxPageWords = 24;
+constexpr base::TimeDelta kPageLineInterval = base::Seconds(1);
+
+constexpr auto kSourceNames =
+    base::MakeFixedFlatMap<mojom::ProtectedMediaSource, std::string_view>(
+        {{mojom::ProtectedMediaSource::kHlsData, "source hls-data"},
+         {mojom::ProtectedMediaSource::kOtherData, "source other-data"},
+         {mojom::ProtectedMediaSource::kBlob, "source blob"},
+         {mojom::ProtectedMediaSource::kHttp, "source http"},
+         {mojom::ProtectedMediaSource::kOther, "source other"}});
 
 ProtectedMediaPageFactory& PageFactory() {
   static base::NoDestructor<ProtectedMediaPageFactory> factory;
@@ -99,6 +112,11 @@ ProtectedMediaDocument::~ProtectedMediaDocument() {
 void ProtectedMediaDocument::Bind(
     mojo::PendingReceiver<mojom::ProtectedMediaHost> receiver) {
   receivers_.Add(this, std::move(receiver));
+}
+
+void ProtectedMediaDocument::BindFrame(
+    mojo::PendingReceiver<mojom::ProtectedMediaFrameRecorder> receiver) {
+  frame_receivers_.Add(this, std::move(receiver));
 }
 
 void ProtectedMediaDocument::Post(base::DictValue message, size_t payload) {
@@ -212,22 +230,58 @@ void ProtectedMediaDocument::IsProtectedDocument(
   const bool usable = IsUsable();
   if (auto* record = ProtectedMediaRecord::Get(); record && usable) {
     record->Add("document");
+    Record();
   }
   std::move(callback).Run(usable);
 }
 
+ProtectedMediaRecord* ProtectedMediaDocument::Record() {
+  auto* record = ProtectedMediaRecord::Get();
+  if (record && !devtools_ &&
+      content::DevToolsAgentHost::IsDebuggerAttached(web_contents())) {
+    devtools_ = true;
+    record->Add("devtools");
+  }
+  return record;
+}
+
+void ProtectedMediaDocument::AddPageLine(const std::string& line) {
+  auto* record = Record();
+  if (!record || page_lines_ == kMaxPageLines) {
+    return;
+  }
+  const base::TimeTicks now = base::TimeTicks::Now();
+  auto [last, added] = last_page_lines_.try_emplace(line, now);
+  if (!added && now - last->second < kPageLineInterval) {
+    return;
+  }
+  last->second = now;
+  record->Add(++page_lines_ == kMaxPageLines ? "page-full" : line);
+}
+
+void ProtectedMediaDocument::RecordPage(const std::vector<uint8_t>& words) {
+  const auto known = GetProtectedMediaWords();
+  std::vector<std::string_view> line;
+  for (uint8_t word : words) {
+    if (word < known.size() && line.size() < kMaxPageWords) {
+      line.push_back(known[word]);
+    }
+  }
+  if (!line.empty()) {
+    AddPageLine(base::JoinString(line, " "));
+  }
+}
+
 void ProtectedMediaDocument::RecordSource(mojom::ProtectedMediaSource source) {
-  constexpr auto kNames =
-      base::MakeFixedFlatMap<mojom::ProtectedMediaSource, std::string_view>(
-          {{mojom::ProtectedMediaSource::kHlsData, "source hls-data"},
-           {mojom::ProtectedMediaSource::kOtherData, "source other-data"},
-           {mojom::ProtectedMediaSource::kBlob, "source blob"},
-           {mojom::ProtectedMediaSource::kHttp, "source http"},
-           {mojom::ProtectedMediaSource::kOther, "source other"}});
-  if (auto* record = ProtectedMediaRecord::Get()) {
-    record->Add(kNames.at(source),
+  if (auto* record = Record()) {
+    record->Add(kSourceNames.at(source),
                 {{"while-playing", player_ && player_->playing()}});
   }
+}
+
+void ProtectedMediaDocument::RecordFrameSource(
+    mojom::ProtectedMediaSource source) {
+  AddPageLine(base::StrCat({"frame-", kSourceNames.at(source)}));
 }
 
 void ProtectedMediaDocument::CreatePlayer(
@@ -491,6 +545,15 @@ void PopulateProtectedMediaBinders(
         if (auto* document =
                 ProtectedMediaDocument::GetForCurrentDocument(rfh)) {
           document->Bind(std::move(receiver));
+        }
+      });
+  map->Add<mojom::ProtectedMediaFrameRecorder>(
+      [](content::RenderFrameHost* rfh,
+         mojo::PendingReceiver<mojom::ProtectedMediaFrameRecorder> receiver) {
+        auto* document =
+            ProtectedMediaDocument::GetForCurrentDocument(rfh->GetMainFrame());
+        if (document && ProtectedMediaRecord::Get()) {
+          document->BindFrame(std::move(receiver));
         }
       });
 }

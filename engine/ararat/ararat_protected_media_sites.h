@@ -1,13 +1,17 @@
 // Copyright 2026 The Compass Authors. BSD-3-Clause; see third_party/compass/LICENSE.
 // Derived from Compass 647cb87e, media/webkit/common/webkit_player_features.{h,cc}.
-// Changes: one host, matched by origin; one feature; no Edge, no per-site settings.
+// Changes: one host, matched by origin; one feature; the words a record may hold; no
+// Edge, no per-site settings.
 
 #ifndef ARARAT_ARARAT_PROTECTED_MEDIA_SITES_H_
 #define ARARAT_ARARAT_PROTECTED_MEDIA_SITES_H_
 
+#include <cstdint>
 #include <string>
+#include <string_view>
 
 #include "base/containers/flat_set.h"
+#include "base/containers/span.h"
 #include "base/feature_list.h"
 
 class GURL;
@@ -29,6 +33,9 @@ struct ProtectedMediaSources {
   bool public_addresses_only = true;
 };
 ProtectedMediaSources& GetProtectedMediaSources();
+
+base::span<const std::string_view> GetProtectedMediaWords();
+uint8_t ProtectedMediaWordOf(std::string_view text);
 
 bool IsProtectedMediaOrigin(const url::Origin& origin);
 bool IsProtectedMediaUrl(const GURL& url);
