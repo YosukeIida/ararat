@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-28T07:42:05Z'
+updated_date: '2026-12-28T07:47:45Z'
 labels: []
 dependencies: []
 priority: medium
@@ -84,4 +84,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-28: 確認で，段階 3 の前に直す物が 7 件（普段の Keychain への照会，記録に残るホスト名と数値，最初の失敗の後も鍵の処理が続く，手順の曖昧さなど）．決定: 段階 3 は，試すためだけの macOS ユーザーで行う．protected-media-2c（Claude xhigh）が手順書を作り直し，コードも直している
 
 2026-12-28: 段階 3 を専用の macOS ユーザーで行う 20 手順にし，最初の失敗で起動全体を止める形にした（66f6d3435．unit 84，browser 78 が 3 回続けて合格．直しを 16 か所外すとそれぞれ落ちる．VM 27 で ⌘Q とプロファイルの削除を確認）．決定: 再送を 0 件にする中継は加えない．Codex（protected-media-2c-review，xhigh）が最後の確認中．owner に聞くこと: アカウント，規約，WARP（勧めはつないだまま）．署名・公証した確認用の build が要る
+
+2026-12-28: 最後の確認で 10 点．この Mac に Ararat の管理設定と Time Machine の保存先が無いことを親が確かめ，2 点は解消．コード 2 点と手順の文に絞って protected-media-2d（Claude xhigh）が直している．終わったら親が手順を読み，owner に聞く（別のレビューは重ねない）
 <!-- SECTION:NOTES:END -->
