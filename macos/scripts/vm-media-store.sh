@@ -40,7 +40,7 @@ fixture() {
 
 fixture
 run_case unused
-for scenario in clear failure live reuse lost disabled intent pending marked removed; do
+for scenario in clear failure live reuse legacy lost disabled intent pending marked removed; do
     fixture
     run_case seed
     cp "$root/profile/Local State" "$root/Local State"
@@ -51,6 +51,17 @@ for scenario in clear failure live reuse lost disabled intent pending marked rem
         reuse)
             mv "$root/profile/Profile 1" "$root/retired"
             mkdir "$root/profile/Profile 1" ;;
+        legacy)
+            /usr/bin/ruby -rjson - "$root/profile/Local State" <<'RUBY'
+path = ARGV.fetch(0)
+state = JSON.parse(File.read(path))
+ararat = state.fetch("ararat")
+old = ararat.fetch("protected_media").values.find { |row| row["profile"] == "Profile 1" }
+deletion = { "marked" => true, "identity" => old.fetch("identity") }
+ararat["profile_deletions"] = { "Profile 1" => deletion, "Default" => deletion }
+File.write(path, JSON.generate(state))
+RUBY
+            ;;
         lost|disabled)
             printf '{' > "$root/profile/Local State" ;;
     esac

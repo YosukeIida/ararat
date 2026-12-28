@@ -312,6 +312,14 @@ void Remove(NSArray<NSUUID*>* identifiers, Result done) {
 
 enum class Removal { kStartup, kCommit, kFinish, kClear };
 
+std::string DeletingIdentity(const std::string& name, bool require_marked = false) {
+  const auto* record = State()->GetDict(prefs::kAraratProfileDeletions).FindDict(name);
+  if (!record || record->FindBool("cancelled").value_or(false) ||
+      (require_marked && !record->FindBool("marked").value_or(false)))
+    return {};
+  return Field(*record, "identity");
+}
+
 void Erase(Removal action,
            std::string name,
            std::string identity,
@@ -323,6 +331,7 @@ void Erase(Removal action,
       done(ok);
       Next();
     };
+    if (Stores().empty()) return complete(true);
     const auto root = AraratDirectoryIdentity(Root());
     if (root.empty() || Bundle().empty()) return complete(false);
     auto records = Stores().Clone();
@@ -332,12 +341,14 @@ void Erase(Removal action,
       auto& record = value.GetDict();
       if (!Owned(record, root)) continue;
       const bool pending = *record.FindBool("pending");
-      const bool matches =
-          Field(record, "profile") == name && Field(record, "identity") == identity;
-      if (!matches && !(action == Removal::kStartup && pending)) {
-        if (identity.empty() && Field(record, "profile") == name && action != Removal::kStartup)
-          return complete(false);
-        continue;
+      const auto profile = Field(record, "profile");
+      if (action == Removal::kStartup) {
+        if (!pending && Field(record, "identity") != DeletingIdentity(profile, profile != name))
+          continue;
+      } else {
+        if (profile != name) continue;
+        if (identity.empty()) return complete(false);
+        if (Field(record, "identity") != identity) continue;
       }
       if (action == Removal::kClear && !pending &&
           (*base::ValueToTime(record.Find("created")) >= end ||
@@ -373,12 +384,6 @@ void Erase(Removal action,
     else
       verified(true);
   });
-}
-
-std::string DeletingIdentity(const std::string& name) {
-  const auto* record = State()->GetDict(prefs::kAraratProfileDeletions).FindDict(name);
-  if (!record || record->FindBool("cancelled").value_or(false)) return {};
-  return Field(*record, "identity");
 }
 
 void Clear(Profile* profile,
@@ -419,7 +424,7 @@ void PrepareMediaStores(NSString* pending) {
   if (lost) State()->SetDict(kMediaStores, std::move(records).Set("lost", true));
   if (Stores().empty()) return;
   const auto name = base::SysNSStringToUTF8(pending ?: @"");
-  Erase(Removal::kStartup, name, DeletingIdentity(name), {}, {}, ^(bool){});
+  Erase(Removal::kStartup, name, {}, {}, {}, ^(bool){});
 }
 
 void AfterMediaRecovery(dispatch_block_t ready) {

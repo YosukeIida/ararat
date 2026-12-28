@@ -35,6 +35,7 @@ enum MediaStoreCheck {
             }
         }
         guard await check("open"), let store = deletion.session.store else { return false }
+        if scenario == "legacy" { return true }
         let snapshot = try deletion.session.queue.sync {
             if store.snapshot(windowId: "w").spaces.isEmpty {
                 _ = try store.createSpace(windowId: "w", name: "Work", spaceId: "work")
@@ -43,6 +44,7 @@ enum MediaStoreCheck {
             return store.snapshot(windowId: "w")
         }
         if scenario == "seed" { return true }
+        if scenario == "unused", await clear(target) != 0 { return false }
         if scenario == "copy" || scenario == "reuse" {
             guard await clear(target) == 0 else { return false }
             return await check("isolated")

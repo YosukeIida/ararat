@@ -204,7 +204,7 @@ void CheckMediaStoreArguments(int argc, const char** argv, const std::string& te
   }
   if (argc != static_cast<int>(expected.size()) + 1 || args != expected ||
       !std::set<std::string>{"seed", "copy", "clear", "intent", "pending", "marked", "removed",
-                             "lost", "disabled", "failure", "verify", "unused", "reuse", "live"}
+                             "lost", "disabled", "failure", "verify", "unused", "reuse", "legacy", "live"}
            .contains(scenario) ||
       !root.BaseName().value().starts_with("ararat-media-store.") ||
       root.DirName() != base::MakeAbsoluteFilePath(base::FilePath(temp_dir)) ||
@@ -291,7 +291,8 @@ bool CheckMediaStore(NSString* step) {
   if (![step isEqual:@"open"]) return false;
   Profile* first = Load(manager, "Default");
   if (!first || identity.empty()) return false;
-  if (scenario == "verify") return original && kept && CheckMediaStore(@"removed");
+  if (scenario == "verify" || scenario == "legacy")
+    return original && kept && CheckMediaStore(@"removed");
   Profile* second = Load(manager, "Profile 1");
   if (!second) return false;
   if (scenario == "unused") {
