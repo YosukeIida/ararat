@@ -62,6 +62,7 @@ std::optional<Restore> Capture(content::WebContents* contents) {
     result.entries.push_back(sessions::ContentSerializedNavigationBuilder::FromNavigationEntry(i, entry));
   }
   if (result.selected < 0) return std::nullopt;
+  if (auto* handle = controller.GetDefaultSessionStorageNamespace()) result.storage_id = handle->id();
   return result;
 }
 }  // namespace
@@ -88,15 +89,28 @@ std::string TabHistory::Generation(const std::string& profile) {
 
 std::unique_ptr<Writer> TabHistory::Bind(content::WebContents* contents, const std::string& item, uint64_t stamp) {
   auto* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
-  if (!profile || profile->IsOffTheRecord() || item.empty() || item.size() > 100) return nullptr;
+  if (!profile || !profile->IsRegularProfile() || item.empty() || item.size() > 100) return nullptr;
   auto directory = profile->GetPath().BaseName().value();
   if (Blocked(directory)) return nullptr;
   auto key = std::make_pair(directory, item);
   if (auto found = writers_.find(key); found != writers_.end()) found->second->Fence();
   auto writer = std::make_unique<Writer>(contents, directory, item, stamp);
   writers_[key] = writer.get();
+  Areas(directory).Track(item, stamp, contents);
   Generation(directory);
   return writer;
+}
+
+void TabHistory::Unload(const std::string& profile) {
+  if (auto it = areas_.find(profile); it != areas_.end()) {
+    it->second.Shutdown();
+    areas_.erase(it);
+  }
+}
+
+void TabHistory::Shutdown() {
+  for (auto& [profile, areas] : areas_) areas.Shutdown();
+  areas_.clear();
 }
 
 void TabHistory::Remove(Writer* writer) {
@@ -114,6 +128,7 @@ void TabHistory::Purge(std::string profile, std::string item, uint64_t changed_a
   if (AraratProfileBlocked(base::FilePath(profile))) { std::move(reply).Run(false); return; }
   auto it = writers_.find({profile, item});
   if (it != writers_.end() && it->second->admitted_at() < changed_at) it->second->Fence();
+  Areas(profile).Purge(item, changed_at);
   sequence_.Purge(profile, item, changed_at, base::BindOnce(
       [](TabHistory* self, std::string profile, std::string item, base::OnceCallback<void(bool)> reply, bool ok) {
         if (!ok) self->DeletionFailed("purge", profile, item);
@@ -142,6 +157,7 @@ void TabHistory::ApplyInvalidationPolicy(const std::string& profile, Invalidatio
   if (source == InvalidationSource::Expiration) return;
   auto& state = profiles_[profile];
   ++state.clear_epoch;
+  areas_.erase(profile);
   state.generation = NewGeneration();
   state.blocked = false;
   for (const auto& [key, writer] : writers_) if (key.first == profile) writer->Fence();
@@ -197,6 +213,7 @@ class HistoryWatcher : public history::HistoryServiceObserver, public ProfileMan
   static HistoryWatcher& Get() { static base::NoDestructor<HistoryWatcher> watcher; return *watcher; }
   void OnProfileAdded(Profile* profile) override { Watch(profile); }
   void OnProfileManagerDestroying() override {
+    TabHistory::Get().Shutdown();
     g_ararat_history_deleting = nullptr;
     history_.RemoveAllObservations();
     directories_.clear();
@@ -213,6 +230,7 @@ class HistoryWatcher : public history::HistoryServiceObserver, public ProfileMan
     directories_.erase(service);
   }
   void OnProfileWillBeDestroyed(Profile* profile) override {
+    TabHistory::Get().Unload(profile->GetPath().BaseName().value());
     auto found = locks_.find(profile);
     if (found != locks_.end() && !recovery_finished_) found->second->Abandon();
     locks_.erase(profile);
@@ -237,6 +255,17 @@ class HistoryWatcher : public history::HistoryServiceObserver, public ProfileMan
     }
     auto directory = profile->GetPath().BaseName().value();
     TabHistory::Get().Generation(directory);
+    if (profile->IsRegularProfile() && !TabHistory::Get().Blocked(directory)) {
+      auto& tabs = TabHistory::Get();
+      auto rows = profile->ShouldRestoreOldSessionCookies() ? RestorableRows(directory) : SessionRows();
+      tabs.sequence().SessionIds(directory, std::move(rows), base::BindOnce(
+          [](base::WeakPtr<Profile> profile, std::string directory, uint64_t epoch, StorageIds ids) {
+            if (!profile || AraratProfileBlocked(base::FilePath(directory))) return;
+            auto& tabs = TabHistory::Get();
+            if (!tabs.Allows(directory, epoch)) ids.clear();
+            tabs.Areas(directory).Restore(profile.get(), ids);
+          }, profile->GetWeakPtr(), directory, tabs.Epoch(directory)));
+    }
     auto* service = HistoryServiceFactory::GetForProfile(profile, ServiceAccessType::EXPLICIT_ACCESS);
     if (!service || history_.IsObservingSource(service)) return;
     directories_[service] = std::move(directory);
@@ -309,7 +338,12 @@ Writer::Writer(content::WebContents* contents, std::string profile, std::string 
     : profile_(std::move(profile)), item_(std::move(item)), admitted_at_(stamp) { Observe(contents); }
 Writer::~Writer() { TabHistory::Get().Remove(this); }
 void Writer::Fence() { fenced_ = true; timer_.Stop(); }
-void Writer::ReplaceContents(content::WebContents* contents) { Observe(contents); }
+void Writer::ReplaceContents(content::WebContents* contents) {
+  Observe(contents);
+  if (fenced_) return;
+  TabHistory::Get().Areas(profile_).Track(item_, admitted_at_, contents);
+  SaveSoon();
+}
 void Writer::SaveSoon() {
   if (fenced_) { TabHistory::Get().Blocked(profile_); return; }
   unsaved_ = true;

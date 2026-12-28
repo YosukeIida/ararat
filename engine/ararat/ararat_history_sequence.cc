@@ -13,6 +13,10 @@ FileSequence::FileSequence(base::FilePath user_data)
           {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
            base::TaskShutdownBehavior::BLOCK_SHUTDOWN}), std::move(user_data)) {}
 
+void FileSequence::SessionIds(std::string profile, SessionRows rows, base::OnceCallback<void(StorageIds)> reply) {
+  files_.AsyncCall(&Files::SessionIds).WithArgs(std::move(profile), std::move(rows)).Then(std::move(reply));
+}
+
 void FileSequence::Barrier(base::OnceClosure reply) {
   files_.PostTaskWithThisObject(base::BindOnce(
       [](base::OnceClosure done, const Files&) { std::move(done).Run(); },

@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "ararat/core/ararat_history_sequence.h"
+#include "ararat/core/ararat_session_storage.h"
 #include "base/functional/callback.h"
 #include "base/timer/timer.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -33,6 +34,9 @@ class TabHistory {
   std::string Generation(const std::string& profile);
   Writer* FindWriter(const std::string& profile, const std::string& item) const;
   FileSequence& sequence() { return sequence_; }
+  SessionAreas& Areas(const std::string& profile) { return areas_[profile]; }
+  void Unload(const std::string& profile);
+  void Shutdown();
 
  private:
   struct ProfileState { std::string generation; bool loading = false; bool blocked = false; bool clearing = false; uint64_t clear_epoch = 0; };
@@ -42,7 +46,9 @@ class TabHistory {
   std::map<std::string, ProfileState> profiles_;
   std::map<std::pair<std::string, std::string>, Writer*> writers_;
   FileSequence sequence_;
+  std::map<std::string, SessionAreas> areas_;
 };
+SessionRows RestorableRows(const std::string& profile);
 void StartHistoryWatcher();
 
 class Writer : public content::WebContentsObserver {

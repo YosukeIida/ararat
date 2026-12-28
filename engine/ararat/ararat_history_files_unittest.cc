@@ -67,6 +67,25 @@ TEST_F(HistoryFilesTest, PersistsHistoryAndRejectsDifferentRowURL) {
   EXPECT_FALSE(base::PathExists(Path("Default", "item")));
 }
 
+TEST_F(HistoryFilesTest, SessionStorageIsLocalToProfileAndItem) {
+  Files files(temp_.GetPath());
+  auto saved = History();
+  saved.storage_id = "1c135d6b_f6cb_427c_8daa_0c0b4d510fb9";
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 9, saved));
+  ASSERT_TRUE(files.WriteCurrent("Default", "old", 1, History()));
+  auto bad = saved;
+  bad.storage_id = "not-an-id";
+  ASSERT_TRUE(files.WriteCurrent("Default", "bad", 1, bad));
+  SessionRows rows{{"tab", saved.url}, {"old", saved.url}, {"bad", saved.url}, {"copy", saved.url}};
+  Files reopened(temp_.GetPath());
+  EXPECT_TRUE(reopened.SessionIds("Profile 1", rows).empty());
+  EXPECT_TRUE(reopened.SessionIds("Default", {{"tab", "https://other.test/"}}).empty());
+  StorageIds expected{{"tab", {saved.storage_id, 9}}};
+  EXPECT_EQ(expected, reopened.SessionIds("Default", rows));
+  EXPECT_TRUE(reopened.Read("Default", "old", saved.url));
+  EXPECT_TRUE(reopened.Read("Default", "bad", saved.url));
+}
+
 TEST_F(HistoryFilesTest, CorruptHistoryIsRejectedAndRemoved) {
   Files files(temp_.GetPath());
   ASSERT_TRUE(files.Ensure("Default"));

@@ -642,6 +642,16 @@ void CheckGuards(int argc, const char** argv) {
 bool AraratUsesSharedCompositor() { return g_shared_compositor; }
 unsigned long AraratStockBrowserCount() { return g_stock_browsers; }
 bool AraratCheckDevToolsDestroyed() { return g_check_devtools_destroyed; }
+ararat::tab_history::SessionRows ararat::tab_history::RestorableRows(const std::string& profile) {
+  SessionRows rows;
+  if (auto read = g_ararat_callbacks.session_storage_rows) {
+    NSDictionary<NSString*, NSString*>* values = (__bridge_transfer NSDictionary*)read(profile.c_str());
+    for (NSString* item in values)
+      rows.emplace(base::SysNSStringToUTF8(item), base::SysNSStringToUTF8(values[item]));
+  }
+  return rows;
+}
+
 bool AraratHasHostCallback() { return g_ararat_callbacks.create_host != nullptr; }
 void* AraratRequestHost(AraratHostKind kind, bool off_the_record, void* profile,
                         const std::string& profile_name, const gfx::Rect& bounds) {

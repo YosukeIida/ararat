@@ -49,6 +49,11 @@ source_set("history_files") {
   public_deps = [ "//components/sessions" ]
 }
 
+source_set("session_storage") {
+  public = [ "ararat_session_storage.h" ]
+  public_deps = [ ":history_files", ":hooks", "//chrome/browser/profiles:profile", "//content/public/browser" ]
+}
+
 test("history_files_unittests") {
   sources = [ "ararat_history_files_unittest.cc" ]
   deps = [
@@ -250,6 +255,7 @@ source_set("entry") {
     ":arc_history",
     ":core",
     ":history_files",
+    ":session_storage",
     ":password_prompt",
     ":passwords",
     "//base",
