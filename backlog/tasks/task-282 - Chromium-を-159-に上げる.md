@@ -1,10 +1,10 @@
 ---
 id: TASK-282
 title: Chromium を 159 に上げる
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T12:41:40Z'
-updated_date: '2026-12-28T01:22:56Z'
+updated_date: '2026-12-28T01:52:56Z'
 labels:
   - unit:chromium-159
 dependencies: []
@@ -22,7 +22,7 @@ ordinal: 288000
 <!-- AC:BEGIN -->
 - [x] #1 Ararat のエンジンが 159 の最新の安定版で build できる
 - [x] #2 Swift，中継，Rust の全試験と全 VM（27，26.4）に合格
-- [ ] #3 0.0.11 か 0.0.12 からの更新で，プロファイル，Cookie，履歴，タブが残る
+- [x] #3 0.0.11 か 0.0.12 からの更新で，プロファイル，Cookie，履歴，タブが残る
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -39,4 +39,6 @@ ordinal: 288000
 ��Done にする前に，受け入れ条件ごとの証拠を確かめる
 
 2026-12-28: #3（更新してもデータが残る）は確かめた記録が見つからない．公開後だが，VM で 0.0.12 から 0.0.13 への更新を確かめる
+
+2026-12-28: #3 を VM 27 で確認した（reports/upgrade-data-final.txt，script は data/upgrade-0014）．0.0.12→0.0.13，0.0.13→0.0.14 の候補，0.0.12→候補を，正常終了と強制終了の 6 通り．DB の全レコード，プロファイル，Cookie，パスワード，履歴，拡張機能，localStorage，IndexedDB が一致し，Cookie とパスワードは新しい版で使えた．見ていない物: Sparkle の更新そのもの，同期を設定した状態，書き込み直後の強制終了
 <!-- SECTION:NOTES:END -->
