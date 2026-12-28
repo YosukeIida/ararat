@@ -4,6 +4,7 @@ title: 復旧の承認待ちの間にグループが退役すると，続けも�
 status: To Do
 assignee: []
 created_date: '2026-12-28T15:11:25Z'
+updated_date: '2026-12-28T15:11:30Z'
 labels: []
 dependencies: []
 priority: medium
@@ -22,3 +23,9 @@ TASK-301 の確認（reports/recovery-exit-check-final.txt）から．前から�
 - [ ] #2 (2) の時に，抜けられるか，次にする事が画面で分かる
 - [ ] #3 確定した復旧の鍵を失わない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-29 保留: TASK-301 の仕上げ（recovery-exit-finish）と同じ recovery_commit.rs と SyncDeviceReview.swift を触る．301 が束に入ったら出す
+<!-- SECTION:NOTES:END -->
