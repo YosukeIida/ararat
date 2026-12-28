@@ -25,15 +25,30 @@ commit 6f794c620 は，ワークスペースの管理外の窓を Chromium が�
 
 閲覧履歴だけの消去は Cookie を消さない．Cookie を含めた場合は engine/ararat/ararat_privacy.mm:155-185 が DATA_TYPE_SITE_DATA を渡す．プロファイル削除は engine/ararat/ararat_profile_deletion.mm:122,305-335,678 の既存処理を使う．消去した値を復元用に複製しない．
 
-## 初回と再更新
+## 前回の終了時と今回の読み込み時の判定
 
-通常プロファイルごとに同期しない pref ararat.session_data_ready を使い，起動時の値をそのプロファイルの存続中は固定する．新規の設定ストアでは直ちに true にする．既存で未設定なら false を書き，通常と拡張機能の両方の Cookie ストアの読み込み完了後に true を書く．正常終了後の初回は従来どおり消す．旧版のクラッシュ直後と適用済みのクラッシュ直後は Chromium の復元を維持する．明示的な false は移行の中断なので，クラッシュ後も消去を再試行する．SQLite の削除失敗はログだけで，読み込みコールバックには成否が渡らない（net/extras/sqlite/sqlite_persistent_cookie_store.cc:810-827,1478-1481）．ディスク障害時の消去成功までは判定できない．
+macOSでは終了時にセッションCookieがDBに残る場合がある．Araratの起動設定は全プロファイルで共通なので，Open a new windowで終了したプロファイルを次に読み込むまでに，別のプロファイルや同期先でRestore windows and tabsに変更できる．読み込み時の設定だけを参照すると，残ったCookieでログインが復活する．
 
-旧版へ戻すと，旧版はこの pref を更新しない．true が残り，旧版の正常終了後にセッション Cookie が DB に残った場合，再更新で読み戻す経路がある．防止するには，旧版も毎回書き換えるプロファイルの終了記録と適用済み記録を対応付け，不一致なら初回扱いにする必要がある．今回の真偽値だけでは版の往復は識別できない．
+終了時の判断をプロファイルごとの `profile.exit_type` に含める．旧版も終了のたびにこの値を上書きするため，旧版に戻して再更新した場合にも，それ以前の復元許可が残らない．
+
+`ExitTypeService::SetCurrentSessionExitType` は，通常プロファイルで終了時にRestoreを選択しているか，Chromiumが再起動を要求した場合（`kWasRestarted`）に限り，次の表の上2行の値を書く．`ProfileImpl::OnPrefsLoaded` は，Chromiumが値を `Crashed` に更新する前に判定し，プロファイルの存続中はその結果を使う．
+
+| 前回の終了記録 | 今回の読み込み |
+| --- | --- |
+| `AraratNormal` | RestoreまたはChromiumの再起動（`WasRestarted()`）なら復元する |
+| `AraratSessionEnded` | SIGTERMやログアウトによる強制終了でも同じ条件で復元する．Chromiumには `kForcedShutdown` を返す |
+| `Normal`，`SessionEnded`，未設定，未知の値 | 旧版の正常終了を含め，復元しない |
+| `Crashed` | Chromiumの異常終了時の復旧を維持する |
+
+既存プロファイルで `ararat.session_data_ready` が明示的にfalseなら，前回の消去処理が中断した可能性があるため，表のどの行でも消去を再試行する．復元しない場合は，終了記録を更新する前にfalseを書き，通常と拡張機能の両方のCookieストアを読み込んでからtrueに戻す．新規プロファイルには消去対象がないため，最初からtrueにする．
+
+SQLiteの削除失敗はログにしか残らず，読み込みコールバックには成否が渡らない（net/extras/sqlite/sqlite_persistent_cookie_store.cc:810-827,1478-1481）．ディスク障害時の消去成功までは判定できない．
 
 ## 検証
 
-Chromium 159 で git apply --check を確認した．親の apply 後に patch-state.sha256 を更新し，series-check --release，browser_tests の AraratSessionCookiesTest.* と AraratNewWindowTest.*，settings-general を実行する．PRE_ を含む8ケース17段階は未実行である．
+Chromium 159のHEAD（d5259508ce）から対象ファイルを取り出し，`git apply --check` が通ることを確認した．読み込み判定式を抽出し，終了記録7種類と，今回の設定，再起動，消去中断，新規プロファイルの組み合わせ112通りで期待値と一致した．
+
+browser_testsは既存8件のうちUpgradeで旧版の `Normal` と以前のtrueが共存する状態を作るよう変更した．設定変更，遅延読み込み，再起動，強制終了を加え，計12件（PRE_を含む25段階）は未実行である．親のapply後にpatch-state.sha256を更新し，series-check --release，browser_testsの `AraratSessionCookiesTest.*:AraratNewWindowTest.*`，settings-generalを実行する．
 
 ## VM での確認
 
@@ -42,3 +57,5 @@ Chromium 159 で git apply --check を確認した．親の apply 後に patch-s
 3. Restore windows and tabs で通常プロファイル二つに再ログインし，⌘Q と再起動後に両方のログイン継続と窓数を確認する．
 4. 終了時消去のサイト，Cookie を含めて閲覧データを消去したプロファイル，プライベートで再起動後にログアウトを確認する．
 5. Open a new window に変更し，再ログインと⌘Q の後に同じ確認ページでログアウトを確認する．
+6. Open a new windowで別のプロファイルにログインし，その窓をすべて閉じて⌘Qで終了する．次の起動後にRestoreに変更し，そのプロファイルを開いてログアウトを確認する．
+7. 旧版に戻してログインし，正常終了後に再更新する．Restoreで起動し，旧版のログインが残っていないことを確認する．
