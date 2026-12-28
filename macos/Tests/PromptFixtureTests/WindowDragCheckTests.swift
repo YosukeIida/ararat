@@ -1,55 +1,64 @@
-import CoreGraphics
+import AppKit
+import AraratUI
 import Testing
 @testable import Ararat
 
 @Test @MainActor
-func privateLightsWaitForAllThreeAndKeepTheHalfPointTolerance() {
-    typealias Lights = WindowDragCheckState.PrivateLights
-    let aligned = Lights.Button(visible: true, offset: 0.5)
-    let ready = ["close": aligned, "miniaturize": aligned, "zoom": Lights.Button(visible: true, offset: -0.5)]
-    var immediate = Lights()
-    let firstResult = immediate.sample(ready, at: 10)
-    #expect(firstResult == .ready)
-    var lights = Lights()
-    for (index, button) in [Lights.Button(visible: false, offset: nil),
-                            Lights.Button(visible: false, offset: 0),
-                            Lights.Button(visible: true, offset: -0.501)].enumerated() {
-        var buttons = ready
-        buttons["zoom"] = button
-        let result = lights.sample(buttons, at: 10 + Double(index) / 2)
-        #expect(result == .waiting)
+func popupLightsRejectAnyMisalignedDraw() {
+    let probe = PopupDrawProbe()
+    let bar = CGRect(x: 0, y: 360, width: 640, height: 48)
+    let aligned = [CGFloat(12.5), 35.5, 58.5].map { CGRect(x: $0, y: 377, width: 14, height: 14) } + [bar]
+    probe.samples["initial"] = [aligned]
+    #expect(!probe.lightsAlignedThroughout)
+    probe.samples["opening"] = [aligned.map { $0 == bar ? bar : $0.offsetBy(dx: 0, dy: 11) }, aligned]
+    #expect(!probe.lightsAlignedThroughout)
+    probe.samples["opening"] = [aligned]
+    for index in 0..<3 {
+        var frames = aligned
+        frames[index] = frames[index].offsetBy(dx: 0.5, dy: -0.5)
+        probe.samples["reload"] = [frames]
+        #expect(probe.lightsAlignedThroughout)
+        frames[index] = frames[index].offsetBy(dx: 0, dy: -0.001)
+        probe.samples["reload"] = [aligned, frames, aligned]
+        #expect(!probe.lightsAlignedThroughout)
+        frames[index] = .zero
+        probe.samples["reload"] = [frames]
+        #expect(!probe.lightsAlignedThroughout)
     }
-    let recovered = lights.sample(ready, at: 11.999)
-    #expect(recovered == .ready)
-    #expect(lights.details["samples"] as? Int == 4)
-    #expect(lights.details["timed_out"] as? Bool == false)
-    let first = lights.details["first"] as? [String: [String: Any]]
-    let last = lights.details["last"] as? [String: [String: Any]]
-    #expect(first?["zoom"]?["present"] as? Bool == false)
-    #expect(last?["zoom"]?["offset_y"] as? CGFloat == -0.5)
 }
 
-@Test(arguments: [2.0, 2.25]) @MainActor
-func privateLightsCannotRecoverAtOrAfterTheDeadline(elapsed: Double) {
-    typealias Lights = WindowDragCheckState.PrivateLights
-    let aligned = Lights.Button(visible: true, offset: 0)
-    var lights = Lights()
-    let first = lights.sample(["close": aligned, "miniaturize": aligned], at: 20)
-    #expect(first == .waiting)
-    let last = lights.sample(["close": aligned, "miniaturize": aligned, "zoom": aligned], at: 20 + elapsed)
-    #expect(last == .timedOut)
-    #expect(lights.details["timed_out"] as? Bool == true)
-    #expect(lights.details["elapsed_seconds"] as? Double == elapsed)
-}
-
-@Test @MainActor
-func privateLightsDoNotRestartTheWaitForAMisalignedButton() {
-    typealias Lights = WindowDragCheckState.PrivateLights
-    let aligned = Lights.Button(visible: true, offset: 0)
-    let buttons = ["close": aligned, "miniaturize": Lights.Button(visible: true, offset: 1), "zoom": aligned]
-    var lights = Lights()
-    let results = [100.0, 101.9, 102.0].map { lights.sample(buttons, at: $0) }
-    #expect(results == [.waiting, .waiting, .timedOut])
+@Test(arguments: [false, true]) @MainActor
+func popupLightsAreCenteredAtFirstDisplayAndAfterRetiling(privatePopup: Bool) throws {
+    _ = NSApplication.shared
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 360),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    window.titlebarAppearsTransparent = true
+    window.titleVisibility = .hidden
+    let popup = PopupHost()
+    popup.rootView.addSubview(popup.card)
+    window.contentView = popup.rootView
+    let bar: PopupBarView = privatePopup ? PrivatePopupBarView() : LittleWindowBarView()
+    popup.installBar(bar, in: window, title: "Presenter", frame: LittleWindowController.popupFrame(client: window.frame), source: .page)
+    let probe = PopupDrawProbe()
+    probe.start(bar, window: window)
+    defer { probe.removeFromSuperview() }
+    for (stage, title) in [("opening", "Presenter"), ("reload", "Reloaded")] {
+        window.title = title
+        popup.rootView.layoutSubtreeIfNeeded()
+        let close = try #require(window.standardWindowButton(.closeButton))
+        #expect(!close.isDescendant(of: popup.rootView))
+        let before = bar.convert(close.bounds, from: close).midY - bar.bounds.midY
+        probe.stage = stage
+        probe.needsDisplay = true
+        window.display()
+        #expect(!window.isVisible)
+        let first = try #require(probe.samples[stage]?.first)
+        try #require(first.count >= 4)
+        print(stage, "close offset before display", before, "at draw", first[0].midY - first[3].midY)
+        #expect(probe.lightsAlignedThroughout)
+    }
 }
 
 @Test @MainActor

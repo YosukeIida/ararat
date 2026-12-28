@@ -1009,6 +1009,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       let frame = LittleWindowController.popupFrame(client: host.window().frame)
       origin.attachLittleWindow(value, profile: profile, frame: frame, url: nil, source: .page)
     }
+    windowDragCheck?.observePopup(value, in: host.window(), phase: browserCheckPhase)
   }
 
   func createHost(kind: AraratHostKind, offTheRecord: Bool, profilePointer: UInt?, profile: String, bounds: NSRect) -> UnsafeMutableRawPointer? {
