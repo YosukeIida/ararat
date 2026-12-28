@@ -4,7 +4,7 @@ title: 同期の画面に出る内部の言葉を，出ることを確かめた�
 status: In Progress
 assignee: []
 created_date: '2026-12-18T07:01:59Z'
-updated_date: '2026-12-28T03:40:45Z'
+updated_date: '2026-12-28T04:15:05Z'
 labels: []
 dependencies:
   - TASK-214
@@ -23,8 +23,8 @@ ordinal: 102000
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 一覧の各文に，画面に出る／出ないの確認結果と根拠（試験か再現）が付く
-- [ ] #2 出ると確かめた文は，内部の言葉（pins，fence，incarnation，writer，roster，epoch など）を含まない文で表示される
-- [ ] #3 出ないと確かめた文は一覧から外れている
+- [x] #2 出ると確かめた文は，内部の言葉（pins，fence，incarnation，writer，roster，epoch など）を含まない文で表示される
+- [x] #3 出ないと確かめた文は一覧から外れている
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -40,4 +40,6 @@ ordinal: 102000
 2026-12-28: Codex（medium）に出した．0.0.15 向け
 
 2026-12-28: 実装が届いた（c0a7a8c55）．内部の言葉を含む文は，次にすることで分けた案内に替える．親が，140 件の列挙を規則 1 つに直した．残り: Swift の試験（公開前の検査の後）
+
+2026-12-28: 0.0.15 の束（batch-015）に入れた．Swift 1,669 件合格．内部の言葉を含む文は，種類ごとの案内か，一般の案内に替わる．今後足す文も試験で守る．残り: 0.0.15 の全試験と全 VM
 <!-- SECTION:NOTES:END -->
