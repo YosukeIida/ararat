@@ -115,7 +115,16 @@ std::optional<std::string> Files::Ensure(const std::string& profile) {
   if (root.empty()) return std::nullopt;
   std::string generation;
   auto marker = root.AppendASCII(kMarker);
-  if (!base::ReadFileToStringWithMaxSize(marker, &generation, 64) || !ValidGeneration(generation)) {
+  base::File file(marker, base::File::FLAG_OPEN | base::File::FLAG_READ);
+  if (file.IsValid()) {
+    std::array<uint8_t, 33> bytes;
+    auto count = file.ReadAtCurrentPos(bytes);
+    if (!count) return std::nullopt;
+    generation.assign(reinterpret_cast<const char*>(bytes.data()), *count);
+  } else if (file.error_details() != base::File::FILE_ERROR_NOT_FOUND) {
+    return std::nullopt;
+  }
+  if (!ValidGeneration(generation)) {
     generation = NewGeneration();
     if (!base::CreateDirectory(root) || !base::ImportantFileWriter::WriteFileAtomically(marker, generation))
       return std::nullopt;
@@ -235,7 +244,8 @@ std::optional<Restore> Files::Load(const std::string& profile, const std::string
   return result;
 }
 
-StorageIds Files::SessionIds(const std::string& profile, const SessionRows& rows) {
+std::optional<StorageIds> Files::SessionIds(const std::string& profile, const SessionRows& rows) {
+  if (!Ensure(profile)) return std::nullopt;
   StorageIds ids;
   for (const auto& [item, url] : rows) {
     auto history = Load(profile, item, url, false);

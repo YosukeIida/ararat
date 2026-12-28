@@ -259,11 +259,11 @@ class HistoryWatcher : public history::HistoryServiceObserver, public ProfileMan
       auto& tabs = TabHistory::Get();
       auto rows = profile->ShouldRestoreOldSessionCookies() ? RestorableRows(directory) : SessionRows();
       tabs.sequence().SessionIds(directory, std::move(rows), base::BindOnce(
-          [](base::WeakPtr<Profile> profile, std::string directory, uint64_t epoch, StorageIds ids) {
-            if (!profile || AraratProfileBlocked(base::FilePath(directory))) return;
+          [](base::WeakPtr<Profile> profile, std::string directory, uint64_t epoch, std::optional<StorageIds> ids) {
+            if (!ids || !profile || AraratProfileBlocked(base::FilePath(directory))) return;
             auto& tabs = TabHistory::Get();
-            if (!tabs.Allows(directory, epoch)) ids.clear();
-            tabs.Areas(directory).Restore(profile.get(), ids);
+            if (!tabs.Allows(directory, epoch)) ids->clear();
+            tabs.Areas(directory).Restore(profile.get(), *ids);
           }, profile->GetWeakPtr(), directory, tabs.Epoch(directory)));
     }
     auto* service = HistoryServiceFactory::GetForProfile(profile, ServiceAccessType::EXPLICIT_ACCESS);

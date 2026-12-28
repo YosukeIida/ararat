@@ -49,7 +49,7 @@ class Files {
   std::optional<Restore> Read(const std::string& profile, const std::string& item,
                               const std::string& row_url);
   FileState Inspect(const std::string& profile, const std::string& item);
-  StorageIds SessionIds(const std::string& profile, const SessionRows& rows);
+  std::optional<StorageIds> SessionIds(const std::string& profile, const SessionRows& rows);
 
  private:
   std::optional<Restore> Load(const std::string& profile, const std::string& item,
