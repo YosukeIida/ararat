@@ -1088,6 +1088,32 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, SeeksMinutesAhead) {
   EXPECT_TRUE(WaitForTime(232));
 }
 
+IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest,
+                       AWaitThatEndsLeavesNoListener) {
+  Start(Playlist(2));
+  ASSERT_TRUE(WaitForTime(1));
+  InPage(R"((() => {
+    window.added = window.removed = 0;
+    const {addEventListener: add, removeEventListener: remove} =
+        EventTarget.prototype;
+    EventTarget.prototype.addEventListener = function(type, ...rest) {
+      window.added += type === 'emptied';
+      return add.call(this, type, ...rest);
+    };
+    EventTarget.prototype.removeEventListener = function(type, ...rest) {
+      window.removed += type === 'emptied';
+      return remove.call(this, type, ...rest);
+    };
+    return 0;
+  })())");
+  Start(Playlist(2, "https://media.example/slow.mp4"));
+  ASSERT_TRUE(Wait(5, [] { return InPage("endWait ? 1 : 0") == 1; }));
+  EXPECT_EQ(InPage("removed"), 0);
+  ASSERT_TRUE(Wait(15, [] { return InPage("endWait ? 1 : 0") == 0; }));
+  EXPECT_EQ(InPage("added"), 1);
+  EXPECT_EQ(InPage("removed"), 1);
+}
+
 IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, WaitsForSlowSegments) {
   Start(Playlist(5, "https://media.example/slow.mp4"));
   ASSERT_TRUE(WaitForTime(10, 40));

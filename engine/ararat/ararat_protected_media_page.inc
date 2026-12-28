@@ -52,16 +52,17 @@ const waitUntilPlayable = () => {
     return undefined;
   }
   return new Promise((resolve) => {
+    const types = ['canplay', 'error', 'emptied'];
+    const element = video;
     const end = () => {
       if (endWait === end) {
         endWait = undefined;
       }
+      types.forEach((type) => element.removeEventListener(type, end));
       resolve();
     };
     endWait = end;
-    for (const type of ['canplay', 'error', 'emptied']) {
-      video.addEventListener(type, end, {once: true});
-    }
+    types.forEach((type) => element.addEventListener(type, end));
   });
 };
 
