@@ -4,7 +4,7 @@ title: dmg と pkg のダウンロードが「Download failed or blocked」に�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T08:31:11Z'
-updated_date: '2026-12-28T08:36:59Z'
+updated_date: '2026-12-28T09:14:21Z'
 labels: []
 dependencies: []
 priority: high
@@ -30,4 +30,6 @@ ordinal: 308000
 2026-12-28: Codex（download-keep，medium）に出した．0.0.15 に入れる
 
 2026-12-28: 直しが届いた（d6bb2a7dc）．利用者の操作で始まった物は確認なしで保存し，操作なしの物は「Risky type · Keep or Delete?」と出す．親が差分を読み，0.0.15 の束に入れた．残り: エンジンの build，DownloadTargetDeterminerTest，Swift，VM（dmg，pkg のクリックと，操作なし．Safe Browsing への要求 0 件）
+
+2026-12-28: 0.0.15 の候補（1feadf943，エンジン 4C4C442F…）で Swift 1,672 件合格．VM での確認を download-verify（Claude medium）に出した．DownloadTargetDeterminerTest は試験用プログラムを作り直し中
 <!-- SECTION:NOTES:END -->
