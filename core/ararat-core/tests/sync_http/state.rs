@@ -4313,7 +4313,12 @@ mod restore_notices {
                 128,
                 &restored,
             );
-            assert!(out.is_ok() && Replica::open(&p.a, &p.pa).unwrap().notices().is_empty());
+            out.unwrap();
+            let mac = Replica::open(&p.a, &p.pa).unwrap();
+            assert_eq!(mac.notices().len(), usize::from(rename));
+            if rename {
+                assert!(matches!(&mac.notices()[0], Notice::RestoreDiscarded { title, .. } if title == "Renamed"));
+            }
         }
     }
 
