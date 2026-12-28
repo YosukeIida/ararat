@@ -35,9 +35,12 @@ TEST(EnabledFeaturesTest, WithNothingPassedOnlyWhatAraratNeedsIsOn) {
 
 TEST(EnabledFeaturesTest, OnlyTheSettingTurnsOnSpotifyPlayback) {
   std::vector<const char*> arguments = {
-      "Ararat", "--enable-features=AraratProtectedMedia<Trial,AraratProtectedMediaRecord"};
+      "Ararat", "--enable-features=AraratProtectedMedia<Trial,AraratProtectedMediaRecord",
+      "-enable-features=AraratProtectedMedia:Flag/1",
+      " --enable-features=*AraratProtectedMedia "};
   EXPECT_EQ(MergeEnabledFeatures("One", arguments, false),
             "--enable-features=One,AraratProtectedMediaRecord");
+  EXPECT_EQ(arguments.size(), 1u);
   EXPECT_EQ(MergeEnabledFeatures("One", arguments, true),
             "--enable-features=One,AraratProtectedMedia");
 }
