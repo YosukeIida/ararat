@@ -74,4 +74,34 @@ Chromium 159.0.8154.113 の `download_file_types.asciipb`（版 70）で，macOS
 
 `download-user-gesture.patch` は，ダウンロード制限のポリシーがない場合，初訪問でも操作があれば `ALLOW_ON_USER_GESTURE` を許可する．操作がなければ訪問済みでも確認を出す．アドレス入力は通常のタブと Little Window で `PAGE_TRANSITION_FROM_ADDRESS_BAR` を付ける．保存先を指定するメニュー，企業の制限，`DANGEROUS`，隔離属性，Safe Browsing の通信条件は変更しない．
 
-`DownloadTargetDeterminerTest.VisitedReferrer` は初訪問のクリックと訪問済みの自動取得を検査する `UserGestureOnFirstVisit` に変更した．判定式だけの6ケースでは修正前に初訪問のクリックが失敗し，修正後は全件が通った．エンジンと Swift の試験，修正後の通信と隔離属性の実測は未実施である．
+`DownloadTargetDeterminerTest.VisitedReferrer` は初訪問のクリックと訪問済みの自動取得を検査する `UserGestureOnFirstVisit` に変更した．判定式だけの6ケースでは修正前に初訪問のクリックが失敗し，修正後は全件が通った．エンジンと Swift の試験はこの時点で未実施である．修正後の実測は次の節に示す．
+
+## 修正後の候補のアプリでの実測（TASK-302）
+
+保存，停止，Keep と Delete，Safe Browsing への要求 0 件は期待どおりだった．**期待と違ったのは表示である．既定の幅では，確認の文が途中で省略される．**
+
+対象は commit d6bb2a7dc を含む 0.0.15 の候補（Chromium 159.0.8154.113，エンジンの UUID `4C4C442F-5555-3144-A15C-6A277576ECC1`，Developer ID 署名，版の表記は 0.0.0-dev）である．方法は上と同じで，新しいプロファイルと VM 内の `127.0.0.1` のサーバーを使った．自動で始まるページは，1 つずつ別のポート（別のオリジン）に置いた．クリックとキー入力は，画面の座標へのマウスとキーボードのイベントで行った．
+
+| 操作 | 結果 |
+|---|---|
+| 初めて訪れたページのリンクをクリック（dmg，pkg，zip，pdf，txt．dmg と pkg は `download` 属性の無いリンクも） | 7 件とも確認なしで保存 |
+| アドレスを入力（dmg，pkg） | 2 件とも確認なしで保存 |
+| script が読み込み直後に開始（dmg），3 秒後（pkg），8 秒後（dmg） | 3 件とも確認待ちで停止 |
+| リンクで移った先のページが直後に開始（dmg） | 確認待ちで停止 |
+| ボタンのクリックから 8 秒後に開始（dmg） | 確認待ちで停止 |
+| Keep（dmg，pkg） | 元の名前で保存 |
+| Delete（dmg 2 件） | 一覧とディスクから消えた |
+
+保存された 11 件は，中身が元と一致し，`com.apple.quarantine` が付いていた．確認待ちの間は `Unconfirmed <番号>.crdownload` として残り，これにも隔離属性が付く．どちらも選ばずに終了した 1 件は，終了後にディスクから消えていた．
+
+### 確認の文の表示
+
+- 一覧のポップオーバー（幅 240 pt の固定）では「Risky ty…or Delete?」，既定の幅の Library の Downloads では「Risky type ·…p or Delete?」と省略される．文の全体は Accessibility の値にだけある．Keep と Delete はアイコンで，名前はツールチップに出る．
+- サイドバーの Library ボタンは赤い丸だけを表示する．「Risky type · Keep or Delete?」は Accessibility の値で，ツールチップは「Library」のままである．
+- 原因は，`DownloadRowView` の状態の文が 1 行の中央省略で，アイコン 3 つを除いた幅に収まらないことである．既存の試験は文字列だけを比べるので，これを検出しない．
+
+### 通信
+
+NetLog は起動から終了までの約 7 分を含み，正常に閉じた．`safebrowsing`，`sb-ssl`，`clientreport` の文字列は 0 件だった．Ararat のプロセスが名前を解決した外の送信先は `update.googleapis.com` と `www.google.com` だけで，どちらも上の「ほかの外向きの要求」にある．パケットの記録に取りこぼしは無い（20,682 件）．Safe Browsing の名前解決は，macOS の Safari の Safe Browsing のサービスが出した物だけだった．
+
+外への TCP 接続が拒否される点は前回と同じで，要求の開始の有無だけを見ている．記録の方法が照会を捉えられることは，前回の v0.0.12 の 3 件で確認しており，今回は測り直していない．Little Window のアドレス欄は確認していない．
