@@ -68,6 +68,7 @@ extension Runtime {
                 // The fresh record: Restore, Chromium's Downloads folder, no prompt.
                 check.report("rows", ordered
                              && probe.startup == .restoreWindows
+                             && engineSettings()["restoreSessionData"] as? Bool == true
                              && probe.downloads.directory.isEmpty
                              && !probe.downloads.askWhereToSave
                              && probe.downloadFolderName == "Downloads"
@@ -105,7 +106,7 @@ extension Runtime {
                 if timedOut(100) { check.report("startup_write", false); finish(); return }
                 note("startup after write: \(probe.startupLabel)"); return
             }
-            check.report("startup_write", true)
+            check.report("startup_write", engineSettings()["restoreSessionData"] as? Bool == false)
             // M4: the controller and model survive the close, so put the built-in value back before
             // the reopen; startup_reopen can then only pass on a read that answered.
             probe.resetGeneralForRead()

@@ -12204,6 +12204,12 @@ var callbacks = AraratCallbacks(
       }
     }
   },
+  restore_session_data: {
+    MainActor.assumeIsolated {
+      guard let session = Launcher.profileDeletion?.session else { return false }
+      return session.queue.sync { (session.store?.settings().startup ?? .restoreWindows) == .restoreWindows }
+    }
+  },
   started: { _ in
     launchTrace?.mark("engine-started")
     MainActor.assumeIsolated {
