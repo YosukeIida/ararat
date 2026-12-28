@@ -733,7 +733,7 @@ TEST_F(ProtectedMediaBrowserTest, AnUnavailablePlayerDoesNotSuggestReloading) {
   EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "unavailable");
 }
 
-TEST_F(ProtectedMediaBrowserTest, ClearingAnOpenPlayerLeavesAReasonUntilTheNextLoad) {
+TEST_F(ProtectedMediaBrowserTest, ClearingLeavesAReasonUntilPlaybackAdvances) {
   auto player = Load();
   std::vector<std::string> changes;
   auto subscription = SpotifyPlaybackChanges().Add(base::BindLambdaForTesting(
@@ -748,8 +748,51 @@ TEST_F(ProtectedMediaBrowserTest, ClearingAnOpenPlayerLeavesAReasonUntilTheNextL
   EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "cleared");
   auto next = Load();
   EXPECT_TRUE(next->remote.is_connected());
+  next->remote->SetRate(1);
+  Settle();
+  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "cleared");
+  pages_.Send(base::DictValue().Set("op", "state").Set("time", 0.25)
+                  .Set("rate", 1.0).Set("enough", true));
+  Settle();
   EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "player");
   EXPECT_EQ(changes, (std::vector<std::string>{"cleared", "player"}));
+}
+
+TEST_F(ProtectedMediaBrowserTest, EachReasonAppearsOncePerDocumentUntilPlaybackAdvances) {
+  std::vector<std::string> changes;
+  auto subscription = SpotifyPlaybackChanges().Add(base::BindLambdaForTesting(
+      [&](content::WebContents*, std::string_view notice) {
+        changes.emplace_back(notice);
+      }));
+  auto fail = [&] {
+    auto player = Load();
+    pages_.Send(base::DictValue().Set("op", "error"));
+    Settle();
+    EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "stopped");
+  };
+  fail();
+  fail();
+  Load("data:text/plain,invalid");
+  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "format");
+  fail();
+  EXPECT_THAT(changes, testing::ElementsAre("stopped", "format", ""));
+  changes.clear();
+
+  auto player = Load();
+  pages_.Send(base::DictValue().Set("op", "state").Set("time", 0.5)
+                  .Set("rate", 0.0).Set("enough", true));
+  Settle();
+  EXPECT_EQ(SpotifyPlaybackStatus(web_contents()), "stopped");
+  EXPECT_TRUE(changes.empty());
+  pages_.Send(base::DictValue().Set("op", "state").Set("time", 0.75)
+                  .Set("rate", 1.0).Set("enough", true));
+  Settle();
+  fail();
+  EXPECT_THAT(changes, testing::ElementsAre("player", "stopped"));
+  changes.clear();
+  OpenDocument();
+  fail();
+  EXPECT_THAT(changes, testing::ElementsAre("stopped"));
 }
 
 TEST_F(ProtectedMediaBrowserTest, ANewLoadHasDeadlinesOfItsOwn) {

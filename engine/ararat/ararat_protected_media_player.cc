@@ -100,7 +100,7 @@ void ProtectedMediaPlayer::End(std::string_view why) {
     return;
   }
   const bool waited_for_key = waits_for_key();
-  if (document_->playback_status() == "player") {
+  if (!document_->load_failed()) {
     if (why == "key-late" || why == "segment")
       document_->SetPlaybackStatus("network");
     if (why == "webkit-error") document_->SetPlaybackStatus("stopped");
@@ -290,6 +290,8 @@ void ProtectedMediaPlayer::RecordProgress(double time) {
   const double passed = time - std::exchange(last_time_, time);
   if (passed > 0 && passed <= kMaxStep) {
     played_ += passed;
+    if (page_rate_ > 0 && document_->playback_status() != "player")
+      document_->SetPlaybackStatus("player");
   }
   const int played = base::saturated_cast<int>(played_);
   const int progress = page_rate_ == 0 ? 0 : 1 + played / 10;

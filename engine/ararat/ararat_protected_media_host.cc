@@ -106,9 +106,13 @@ SpotifyPlaybackChanges() {
 }
 
 void ProtectedMediaDocument::SetPlaybackStatus(std::string_view status) {
-  if (!IsUsable() || playback_status_ == status) return;
+  if (!IsUsable()) return;
+  load_failed_ = status != "player";
+  if (playback_status_ == status) return;
   playback_status_ = status;
-  SpotifyPlaybackChanges().Notify(web_contents(), status);
+  if (!load_failed_) notified_.clear();
+  const bool repeat = load_failed_ && !notified_.insert(playback_status_).second;
+  SpotifyPlaybackChanges().Notify(web_contents(), repeat ? "" : status);
 }
 
 ProtectedMediaDocument::ProtectedMediaDocument(content::RenderFrameHost* rfh)
@@ -347,7 +351,7 @@ void ProtectedMediaDocument::CreatePlayer(
     SetPlaybackStatus(page_refused_ ? "retry" : "unavailable");
     return;
   }
-  SetPlaybackStatus("player");
+  load_failed_ = false;
   player_ = std::make_unique<ProtectedMediaPlayer>(
       *this, web_contents(), std::move(player), std::move(client),
       std::move(rebuilt->segments));
