@@ -47,7 +47,7 @@ enum MediaStoreCheck {
             guard await clear(target) == 0 else { return false }
             return await check("isolated")
         }
-        if scenario == "clear" || scenario == "lost" || scenario == "failure" {
+        if ["clear", "lost", "disabled", "failure"].contains(scenario) {
             let adapter = WorkspaceAdapter(windowID: "w", session: deletion.session)
             let model = SettingsModel(snapshot: snapshot, adapter: adapter, publish: { _ in }, resetWidth: {},
                                       keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
@@ -77,6 +77,7 @@ enum MediaStoreCheck {
             while probe.clearing { try await Task.sleep(for: .milliseconds(50)) }
             guard probe.clearError == "Some data could not be cleared.",
                   await clear(target) & (1 << 10) != 0, await check("unchanged") else { return false }
+            if scenario == "disabled" { return true }
         }
         if scenario == "verify" {
             guard deletion.pending?.directory == target else { return false }

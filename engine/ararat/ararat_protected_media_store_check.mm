@@ -10,6 +10,7 @@
 #include <utility>
 
 #import "ararat/core/ararat_profile_deletion.h"
+#include "ararat/core/ararat_protected_media_sites.h"
 #include "base/base64.h"
 #include "base/command_line.h"
 #include "base/files/file_util.h"
@@ -177,7 +178,7 @@ void CheckMediaStoreArguments(int argc, const char** argv, const std::string& te
   int guest = 0;
   size_t size = sizeof(guest);
   if (sysctlbyname("kern.hv_vmm_present", &guest, &size, nullptr, 0) || guest != 1 ||
-      ![NSUserName() isEqual:@"lume"] || argc != 9)
+      ![NSUserName() isEqual:@"lume"])
     refuse();
   std::set<std::string> args;
   base::FilePath profile;
@@ -190,15 +191,20 @@ void CheckMediaStoreArguments(int argc, const char** argv, const std::string& te
   }
   const auto root = profile.DirName();
   const auto db = root.Append("workspace.sqlite");
-  if (args != std::set<std::string>{"--ararat-check=media-store", "--use-mock-keychain",
-                                    "--disable-features=SystemNotifications,AsyncDns",
-                                    "--enable-features=AraratProtectedMedia",
-                                    "--disable-background-networking",
-                                    "--ararat-media-case=" + scenario,
-                                    "--user-data-dir=" + profile.value(),
-                                    "--ararat-db=" + db.value()} ||
+  std::set<std::string> expected{"--ararat-check=media-store", "--use-mock-keychain",
+                                 "--disable-background-networking",
+                                 "--ararat-media-case=" + scenario,
+                                 "--user-data-dir=" + profile.value(),
+                                 "--ararat-db=" + db.value()};
+  if (scenario == "disabled") {
+    expected.insert("--disable-features=SystemNotifications,AsyncDns,AraratProtectedMedia");
+  } else {
+    expected.insert("--disable-features=SystemNotifications,AsyncDns");
+    expected.insert("--enable-features=AraratProtectedMedia");
+  }
+  if (argc != static_cast<int>(expected.size()) + 1 || args != expected ||
       !std::set<std::string>{"seed", "copy", "clear", "intent", "pending", "marked", "removed",
-                             "lost", "failure", "verify", "unused", "reuse", "live"}
+                             "lost", "disabled", "failure", "verify", "unused", "reuse", "live"}
            .contains(scenario) ||
       !root.BaseName().value().starts_with("ararat-media-store.") ||
       root.DirName() != base::MakeAbsoluteFilePath(base::FilePath(temp_dir)) ||
@@ -223,6 +229,7 @@ bool CheckMediaStore(NSString* step) {
   if (!enabled || !HasMediaStores() || !LoadProtectedMediaWebKit()) return false;
   const auto scenario =
       base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-media-case");
+  if (scenario == "disabled" && base::FeatureList::IsEnabled(kProtectedMedia)) return false;
   auto* manager = g_browser_process->profile_manager();
   const auto& root = manager->user_data_dir();
   const auto identity = AraratDirectoryIdentity(root);
@@ -293,7 +300,8 @@ bool CheckMediaStore(NSString* step) {
     before = [NSSet setWithArray:existing];
     return records().empty();
   }
-  if (scenario == "lost") return original && kept && CheckMediaStore(@"lost");
+  if (scenario == "lost" || scenario == "disabled")
+    return original && kept && CheckMediaStore(@"lost");
   if (scenario == "clear") {
     if (!original || !kept) return false;
     auto changed = records().Clone();

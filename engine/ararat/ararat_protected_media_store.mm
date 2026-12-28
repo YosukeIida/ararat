@@ -408,11 +408,11 @@ void PrepareMediaStores(NSString* pending) {
       !MediaStoreCheckEnabled())
     return;
   const bool recorded = State()->FindPreference(kMediaStores)->HasUserSetting();
-  if (!base::FeatureList::IsEnabled(kProtectedMedia) && !recorded) return;
+  bool lost = State()->GetInitializationStatus() == PrefService::INITIALIZATION_STATUS_ERROR;
+  if (!base::FeatureList::IsEnabled(kProtectedMedia) && !recorded && !lost) return;
   g_ararat_clear_media_licenses = &Clear;
   auto records = Stores().Clone();
-  bool lost = State()->GetInitializationStatus() == PrefService::INITIALIZATION_STATUS_ERROR ||
-              (recorded && records.empty());
+  lost |= recorded && records.empty();
   for (auto [key, value] : records) {
     if (!Valid(key, value)) lost = true;
   }
