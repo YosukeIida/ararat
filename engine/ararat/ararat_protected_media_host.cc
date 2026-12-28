@@ -234,13 +234,18 @@ void ProtectedMediaDocument::CreatePlayer(
     mojo::PendingReceiver<mojom::ProtectedMediaPlayer> player,
     mojo::PendingRemote<mojom::ProtectedMediaPlayerClient> client,
     const GURL& playlist) {
-  if (!IsUsable() || !IsHlsDataUrl(playlist) ||
-      playlist.spec().size() > kMaxPlaylistUrl) {
+  if (!IsUsable()) {
+    return;
+  }
+  auto* record = ProtectedMediaRecord::Get();
+  if (!IsHlsDataUrl(playlist) || playlist.spec().size() > kMaxPlaylistUrl) {
+    if (record) {
+      record->Fail("playlist");
+    }
     return;
   }
   std::optional<ProtectedMediaPlaylist> rebuilt =
       RebuildProtectedMediaPlaylist(playlist, generation_ + 1);
-  auto* record = ProtectedMediaRecord::Get();
   if (record) {
     record->AddPlaylist(playlist);
     record->Add("playlist", {{"accepted", rebuilt.has_value()}});
@@ -442,9 +447,12 @@ void ProtectedMediaDocument::OnSegmentCancelled(int task) {
 
 void ProtectedMediaDocument::PrimaryMainFrameRenderProcessGone(
     base::TerminationStatus status) {
-  DestroyPage(status == base::TERMINATION_STATUS_NORMAL_TERMINATION
-                  ? "left"
-                  : "renderer-ended");
+  const bool failed =
+      IsUsable() && status != base::TERMINATION_STATUS_NORMAL_TERMINATION;
+  DestroyPage(failed ? "renderer-ended" : "left");
+  if (auto* record = ProtectedMediaRecord::Get(); record && failed) {
+    record->Fail("renderer-ended");
+  }
 }
 
 void ProtectedMediaDocument::ResourceLoadComplete(

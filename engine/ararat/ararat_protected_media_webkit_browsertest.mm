@@ -77,6 +77,7 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/no_renderer_crashes_assertion.h"
+#include "content/public/test/test_utils.h"
 #include "extensions/common/extension.h"
 #include "extensions/test/test_extension_dir.h"
 #include "net/http/http_byte_range.h"
@@ -1535,6 +1536,26 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest,
   Open(kPlayer);
   EXPECT_FALSE(ProtectedMediaDocument::GetForCurrentDocument(
       tab()->GetPrimaryMainFrame()));
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest,
+                       ACrashBeforeAnythingPlaysClosesEveryPlayer) {
+  content::WebContents* other = tab();
+  ASSERT_TRUE(AddTabAtIndex(1, GURL(kPlayer), ui::PAGE_TRANSITION_TYPED));
+  content::RenderFrameHostWrapper left(tab()->GetPrimaryMainFrame());
+  Open("https://media.example/page");
+  ASSERT_TRUE(left->IsInLifecycleState(
+      content::RenderFrameHost::LifecycleState::kInBackForwardCache));
+  content::ScopedAllowRendererCrashes allow;
+  content::CrashTab(tab());
+  Pass(1);
+  EXPECT_FALSE(Recorded().contains("stopped")) << Recorded();
+  EXPECT_FALSE(other->IsCrashed());
+
+  Open(kPlayer);
+  content::CrashTab(tab());
+  EXPECT_TRUE(WaitForRecord(" stopped renderer-ended\n"));
+  EXPECT_TRUE(Wait(10, [&] { return other->IsCrashed(); }));
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, LogsNoContents) {

@@ -1323,6 +1323,26 @@ TEST_F(ProtectedMediaRecordedTest, OnlyARendererThatCrashesIsAFailure) {
   EXPECT_TRUE(Recorded().ends_with("stopped renderer-ended\n")) << Recorded();
 }
 
+TEST_F(ProtectedMediaRecordedTest, ACrashBeforeAnythingPlaysIsAFailure) {
+  std::unique_ptr<content::WebContents> other_tab = CreateTestWebContents();
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      other_tab.get(), GURL("https://open.spotify.com/"));
+  content::RenderFrameHost* other = other_tab->GetPrimaryMainFrame();
+  ProtectedMediaDocument::CreateForCurrentDocument(other);
+  static_cast<content::MockRenderProcessHost*>(process())
+      ->SimulateRenderProcessExit(base::TERMINATION_STATUS_PROCESS_CRASHED, 1);
+  EXPECT_TRUE(Recorded().ends_with("stopped renderer-ended\n")) << Recorded();
+  EXPECT_TRUE(other->GetProcess()->ShutdownRequested());
+  EXPECT_FALSE(IsProtectedMediaAvailable());
+
+  Restart();
+  static_cast<content::MockRenderProcessHost*>(process())
+      ->SimulateRenderProcessExit(base::TERMINATION_STATUS_NORMAL_TERMINATION,
+                                  0);
+  EXPECT_EQ(Stops(), 0);
+  EXPECT_TRUE(IsProtectedMediaAvailable());
+}
+
 TEST_F(ProtectedMediaRecordedTest, ARefusalBeforeTheHostsAreKnownIsPlanned) {
   GetProtectedMediaSources().hosts = {};
   EXPECT_FALSE(Load()->remote.is_connected());
@@ -1331,6 +1351,26 @@ TEST_F(ProtectedMediaRecordedTest, ARefusalBeforeTheHostsAreKnownIsPlanned) {
   EXPECT_EQ(Stops(), 0);
   EXPECT_FALSE(process()->ShutdownRequested());
   EXPECT_TRUE(CreateCdm());
+}
+
+TEST_F(ProtectedMediaRecordedTest, APlaylistOverTheLimitIsAFailure) {
+  for (const std::string& url : {Playlist(kMegabyte + 1), std::string()}) {
+    for (bool hosts_are_known : {false, true}) {
+      Restart();
+      if (!hosts_are_known) {
+        GetProtectedMediaSources().hosts = {};
+      }
+      auto waiting = hosts_are_known ? Load() : nullptr;
+      EXPECT_EQ(Stops(), 0);
+      EXPECT_FALSE(Load(url)->remote.is_connected());
+      EXPECT_TRUE(Recorded().contains("stopped playlist\n")) << Recorded();
+      EXPECT_EQ(Stops(), 1);
+      EXPECT_FALSE(pages_.alive());
+      EXPECT_TRUE(process()->ShutdownRequested());
+      GetProtectedMediaSources().hosts = {"media.example"};
+      EXPECT_FALSE(Load()->remote.is_connected());
+    }
+  }
 }
 
 TEST_F(ProtectedMediaRecordedTest, AnotherTrackIsNotAFailure) {
