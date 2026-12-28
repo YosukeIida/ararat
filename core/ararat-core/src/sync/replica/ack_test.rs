@@ -1706,12 +1706,12 @@ fn only_the_previous_group_can_match_an_archived_tab_from_the_backup() -> Result
     let (state, _, id) = crate::sync::initial::retired_tab();
     let (_, directory, pin) = initial();
     let map = Map { items: BTreeMap::new(), bitmap: vec![] };
-    Replica::install(&db, &Pins::default(), pin, directory, map.clone(), (*state).clone())?;
+    Replica::install(&db, &Pins::default(), pin, directory, map.clone(), state.clone())?;
     assert!(crate::storage::load(&db)?.is_archived(&id));
     let client = Client::new(&Http, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
     let (_, directory, pin) = initial();
     let mut creator = Creator {
-        pairing: None, pin, directory, map, state: (*state).clone(), group: [42; 16], client: &client,
+        pairing: None, pin, directory, map, state, group: [42; 16], client: &client,
     };
     let review = creator.preview(backup.path(), &Default::default())?;
     assert_eq!(review.mapping.id(&id), id);
@@ -1783,7 +1783,7 @@ fn rejoin_after_backup(change: impl FnOnce(&mut Replica) -> Result<()>) -> Resul
     {
         let db = Connection::open(&path)?;
         let (_, directory, pin) = initial();
-        Replica::install(&db, &*pins, pin, directory, map.clone(), (*state).clone())?;
+        Replica::install(&db, &*pins, pin, directory, map.clone(), state.clone())?;
         let mut mac = Replica::open(&db, &*pins)?;
         mac.image.removed = true;
         mac.image.notices.push(Notice::RestoreDiscarded {
@@ -1802,7 +1802,7 @@ fn rejoin_after_backup(change: impl FnOnce(&mut Replica) -> Result<()>) -> Resul
         &encode(&m.sign(&A)?), vec![(public_key(&A), [1; 16]), (other, [2; 16])], &directory, digest(&other),
     )?;
     let creator = Creator {
-        pairing: None, pin, directory, map, state: (*state).clone(), group: [42; 16], client: &client,
+        pairing: None, pin, directory, map, state, group: [42; 16], client: &client,
     };
     let choices = Default::default();
     let approval = creator.preview(&backup, &choices)?.approved_content;
@@ -1837,7 +1837,7 @@ fn installing_a_backup_with_a_previous_state_over_a_fresh_store_requires_new_app
     let map = Map { items: BTreeMap::new(), bitmap: vec![] };
     {
         let db = Connection::open(&backup)?;
-        Replica::install(&db, &Pins::default(), pin, directory, map.clone(), (*state).clone())?;
+        Replica::install(&db, &Pins::default(), pin, directory, map.clone(), state.clone())?;
     }
     let backup_workspace = crate::storage::load(&Connection::open(&backup)?)?;
     let target_dir = tempfile::tempdir()?;
@@ -1847,7 +1847,7 @@ fn installing_a_backup_with_a_previous_state_over_a_fresh_store_requires_new_app
     let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
     let (_, directory, pin) = initial();
     let creator = Creator {
-        pairing: None, pin, directory, map, state: (*state).clone(), group: [42; 16], client: &client,
+        pairing: None, pin, directory, map, state, group: [42; 16], client: &client,
     };
     let choices = Default::default();
     let approval = creator.preview(&backup, &choices)?.approved_content;

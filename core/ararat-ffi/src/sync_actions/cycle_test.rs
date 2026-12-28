@@ -1,3 +1,6 @@
+use ararat_core::sync;
+#[path = "../../../ararat-core/tests/fixtures/rotation.rs"]
+mod rotation_fixture;
 #[path = "../../../ararat-core/tests/fixtures/test_folder.rs"]
 mod test_folder;
 #[path = "../../../ararat-core/tests/sync_support/http_origin.rs"]
@@ -9,7 +12,7 @@ use ararat_core::model::{Op, ProfileId, ProfileName, Record};
 use ararat_core::sync::{
     crypto::public_key,
     membership::DeviceKeys,
-    merge::LogState,
+
     wire::*,
 };
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
@@ -3535,17 +3538,13 @@ fn second_admission_after_the_roster_is_fetched() {
 fn rotate_preview_group(group: &SyncGroupAction, joined: &SyncGroupAction, remove: bool) {
     use ararat_core::sync::{
         crypto::digest,
-        membership::{DeviceRotation, Proposal, RecoverySelection},
+        membership::RecoverySelection,
     };
     let author = &group.device.keys;
     let device = author.candidate().unwrap().id;
     let removed = joined.device.keys.candidate().unwrap().id;
-    let proposal = Proposal::rotate(DeviceRotation {
-        epoch: &joined.epoch, author,
-        selection: RecoverySelection { lost: if remove { std::slice::from_ref(&removed) } else { &[] }, keep: &[] },
-        lease: [5; 16], snapshot_id: [6; 16], cut: &LogState::default(),
-    }).unwrap();
-    let content = &proposal.rotation.unwrap().secrets.content;
+    let (proposal, secrets) = rotation_fixture::rotate(&joined.epoch, author, RecoverySelection { lost: if remove { std::slice::from_ref(&removed) } else { &[] }, keep: &[] }).unwrap();
+    let content = &secrets.content;
     let read = public_key(&epoch_key(content, group.epoch.group(), 2, "relay"));
     let body = array([
         bytes(&proposal.roster), bytes(digest(&proposal.roster)), bytes(read),
@@ -3698,7 +3697,7 @@ fn roster_store(
 fn rotation_and_removal_while_away() {
     use ararat_core::sync::crypto::digest;
     use ararat_core::sync::{
-        membership::{AdmissionTarget, DeviceRotation, Proposal, RecoverySelection},
+        membership::{AdmissionTarget, Proposal, RecoverySelection},
         snapshot::state::{Manifest, Tree, state_root},
     };
     let origin = "https://relay.test";
@@ -3719,13 +3718,10 @@ fn rotation_and_removal_while_away() {
     let later = head(3, &genesis.keys, Some(ararat_core::sync::crypto::item::hash_value("manifest", &pinned)));
     let peer_id = digest(&public_key(&peer.signing));
     let lost = [peer_id];
-    let rotated = Proposal::rotate(DeviceRotation {
-        epoch: &epoch, author: &genesis.keys, selection: RecoverySelection { lost: &lost, keep: &[] },
-        lease: [5; 16], snapshot_id: [6; 16], cut: &LogState::default(),
-    }).unwrap();
+    let (rotated, secrets) = rotation_fixture::rotate(&epoch, &genesis.keys, RecoverySelection { lost: &lost, keep: &[] }).unwrap();
     let old = history.clone();
     history.push(rotated.roster);
-    let content = &rotated.rotation.as_ref().unwrap().secrets.content;
+    let content = &secrets.content;
     let next = verify(&history, content);
     let proof = {
         let id = digest(&history[0]);

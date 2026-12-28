@@ -1,30 +1,10 @@
 mod sync_support;
 
-use ararat_core::{
-    storage::Store,
-    sync::clock::{Reading, Sample},
-};
+use ararat_core::storage::Store;
 use rusqlite::Connection;
 use std::sync::atomic::Ordering;
 
 use sync_support::*;
-
-#[test]
-fn continuous_relay_time_corrects_captured_minutes_and_expires_on_reboot() {
-    let reading = |boot, millis| Reading {
-        boot: String::from(boot),
-        monotonic_millis: millis,
-    };
-    let sample = Sample {
-        reading: reading("new", 100_000),
-        relay_millis: 660_000,
-    };
-    assert_eq!(sample.captured_minute(Some(&reading("new", 99_999))), 10);
-    assert_eq!(sample.captured_minute(Some(&reading("old", 1_000_000))), 11);
-    assert_eq!(sample.now(&reading("new", 160_000)), Some(720_000));
-    assert_eq!(sample.now(&reading("new", 400_001)), None);
-    assert_eq!(sample.now(&reading("old", 160_000)), None);
-}
 
 #[test]
 fn pinned_browser_preserves_an_existing_local_workspace_without_accessing_pins() {
@@ -48,8 +28,6 @@ fn pinned_browser_preserves_an_existing_local_workspace_without_accessing_pins()
     let before = records();
     let (opened, mut local) = Store::open_pinned(&path, Some(false), pins.clone()).unwrap();
     assert_eq!(records(), before);
-    assert!(!opened.sync_enabled());
-    assert_eq!(opened.sync_restored_device().unwrap(), None);
     assert!(!opened.replica_active());
     opened
         .write_confirmed(local.create_space("w", "Home", "home").unwrap())
@@ -57,8 +35,7 @@ fn pinned_browser_preserves_an_existing_local_workspace_without_accessing_pins()
     drop(opened);
     let (reopened, persisted) = Store::open_pinned(&path, Some(true), pins.clone()).unwrap();
     assert_eq!(persisted, local);
-    assert!(!reopened.sync_enabled());
-    assert_eq!(reopened.sync_restored_device().unwrap(), None);
+    assert!(!reopened.replica_active());
     drop(reopened);
     assert_eq!(pins.reads.load(Ordering::SeqCst), 0);
     assert_eq!(pins.writes.load(Ordering::SeqCst), 0);

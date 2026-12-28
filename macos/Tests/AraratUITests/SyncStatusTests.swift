@@ -378,8 +378,6 @@ func syncStatusDuringReceive() async throws {
     try await waitUntil { notices.contains("Receiving edits…") && during.status.restoreNotice == store.loss }
     #expect(before.status.connectionStatus == "Receiving edits…")
     #expect(during.status.connectionStatus == "Receiving edits…")
-    #expect(!during.status.checkingHistory && during.status.historyDetail == nil)
-    #expect(during.status.connectionStatus == "Receiving edits…")
     #expect(notices.contains("Receiving edits…"))
     #expect(during.status.restoreNotice == store.loss)
 
@@ -392,10 +390,9 @@ func syncStatusDuringReceive() async throws {
     #expect(during.status.connectionStatus == "Waiting to send")
     #expect(during.status.pending?.queued == pending)
     var checking = during.status
-    checking.check = SyncCheckProgress(step: "logs", checked: 1, target: 4, waiting: nil)
     checking.pending?.items = 30
-    #expect(checking.waitingEdits(1) == "1 edit waiting (30 tabs and folders left to send). It’ll be sent when the check finishes.")
-    #expect(checking.waitingEdits(2) == "2 edits waiting (30 tabs and folders left to send). They’ll be sent when the check finishes.")
+    #expect(checking.waitingEdits(1) == "1 edit waiting (30 tabs and folders left to send)")
+    #expect(checking.waitingEdits(2) == "2 edits waiting (30 tabs and folders left to send)")
     let ending = SyncSettingsModel(sync: sync)
     ending.attach()
     resume.signal()
@@ -770,17 +767,11 @@ func replicaWaitKeepsLocalEditsVisibleAndDefersRetry() async throws {
     #expect(store.requests == 2)
 }
 
-@Test func syncStatusHistoryMessages() {
+@Test func syncStatusOnlyShowsTheHistoryHeadingDuringReplacement() {
     var status = WorkspaceSyncStatus()
-    status.check = SyncCheckProgress(step: "logs", checked: 0, target: 0, waiting: nil)
-    status.checkPurpose = .recovery
-    #expect(status.historyHeading == "Checking history for recovery…")
-    #expect(status.historyDetail == "If you quit, you’ll need to enter your recovery phrase again. The check continues from here.")
-    status.checkPurpose = .replacement
-    status.check?.target = 800
-    status.check?.checked = 512
-    #expect(status.historyHeading == "Checking sync history…")
-    #expect(status.historyDetail == "512 of 800 changes checked.")
+    #expect(status.replacementCheckHeading == nil)
+    status.checkingReplacement = true
+    #expect(status.replacementCheckHeading == "Checking sync history…")
 }
 
 @Test @MainActor

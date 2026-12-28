@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::Arc,
 };
 
@@ -10,8 +10,7 @@ use super::{
     Result,
     crypto::{self, Epoch, HandoffScope, digest, public_key, sign, verify},
     invalid,
-    merge::LogState,
-    roster::{Member, RecoveryApproval, Roster},
+    roster::{Member, Roster},
     snapshot::{self, Snapshot},
     wire::*,
 };
@@ -649,14 +648,6 @@ impl RecoveryAuthorization {
 pub struct Proposal {
     pub roster: Vec<u8>,
     pub boxes: BTreeMap<Device, Vec<u8>>,
-    pub rotation: Option<Rotation>,
-}
-
-pub struct Rotation {
-    pub lease: Group,
-    pub snapshot: Snapshot,
-    pub capsule: Vec<u8>,
-    pub secrets: EpochSecrets,
 }
 
 impl Proposal {
@@ -670,22 +661,10 @@ impl Proposal {
         let roster = epoch.roster().self_replacement(&old.signing, &new.signing, super::roster::Replacement {
             seal: candidate.seal, final_head, handoff_hash: digest(&boxed),
         })?;
-        Ok(Self { roster, boxes: BTreeMap::from([(candidate.id, boxed)]), rotation: None })
+        Ok(Self { roster, boxes: BTreeMap::from([(candidate.id, boxed)]) })
     }
 
-    pub fn rotate(request: DeviceRotation<'_>) -> Result<Self> {
-        let DeviceRotation { epoch, author, selection, lease, snapshot_id, cut } = request;
-        let initiator = author.candidate()?.id;
-        let (members, _) = Self::survivors(epoch, initiator, selection)?;
-        let secrets = EpochSecrets::generate()?;
-        let snapshot = snapshot::seal_rotation(epoch, cut, &secrets.content, snapshot_id, &author.signing, None)?;
-        let (mut proposal, capsule) = Self::rotation_roster(epoch, &author.signing, &members,
-            &secrets, digest(&snapshot.manifest), &cut.heads())?;
-        proposal.rotation = Some(Rotation { lease, snapshot, capsule, secrets });
-        Ok(proposal)
-    }
-
-    pub(super) fn survivors(
+    pub fn survivors(
         epoch: &Epoch, initiator: Device, selection: RecoverySelection<'_>,
     ) -> Result<(BTreeMap<Device, Member>, Vec<Device>)> {
         epoch.latest_key(&initiator)?;
@@ -701,7 +680,7 @@ impl Proposal {
         Ok((members, removals))
     }
 
-    pub(super) fn rotation_roster(
+    pub fn rotation_roster(
         epoch: &Epoch, seed: &Digest, members: &BTreeMap<Device, Member>,
         secrets: &EpochSecrets, base: Digest, cutoff: &[Head],
     ) -> Result<(Self, Vec<u8>)> {
@@ -712,7 +691,7 @@ impl Proposal {
         Self::rotation_entry(epoch, members, secrets, base, cutoff, ("rotate", "device", initiator), seed, Value::Null)
     }
 
-    pub(super) fn recovery_members(
+    pub fn recovery_members(
         epoch: &Epoch, candidate: Candidate, selection: RecoverySelection<'_>,
     ) -> Result<(BTreeMap<Device, Member>, Vec<Device>)> {
         let mut members = epoch.roster().tip().members.clone();
@@ -733,7 +712,7 @@ impl Proposal {
         Ok((members, removals))
     }
 
-    pub(super) fn recovery_entry(
+    pub fn recovery_entry(
         epoch: &Epoch, members: &BTreeMap<Device, Member>, secrets: &EpochSecrets,
         base: Digest, keys: &DeviceKeys, auth: &RecoveryAuthorization,
     ) -> Result<(Self, Vec<u8>)> {
@@ -763,7 +742,7 @@ impl Proposal {
             }.value(),
             role, signer, seed,
         );
-        Ok((Self { roster, boxes, rotation: None }, capsule))
+        Ok((Self { roster, boxes }, capsule))
     }
 
     pub(super) fn handoffs(&self) -> Value {
@@ -771,22 +750,12 @@ impl Proposal {
     }
 
     pub fn value(&self) -> Value {
-        let (lease, manifest, capsule) =
-            self.rotation
-                .as_ref()
-                .map_or((Value::Null, Value::Null, Value::Null), |rotation| {
-                    (
-                        bytes(rotation.lease),
-                        bytes(&rotation.snapshot.manifest),
-                        bytes(&rotation.capsule),
-                    )
-                });
         array([
             bytes(&self.roster),
             self.handoffs(),
-            lease,
-            manifest,
-            capsule,
+            Value::Null,
+            Value::Null,
+            Value::Null,
         ])
     }
 
@@ -863,140 +832,6 @@ impl Proposal {
         Ok(Self {
             roster,
             boxes,
-            rotation: None,
-        })
-    }
-
-    pub fn recover_rotate(request: RecoveryRotation<'_>) -> Result<Self> {
-        let RecoveryRotation {
-            epoch,
-            secrets,
-            candidate,
-            selection,
-            lease,
-            snapshot_id,
-            cut,
-            frozen,
-            floor,
-        } = request;
-        let target = AdmissionTarget::current(epoch);
-        let old = epoch.roster().revision(epoch.revision())?;
-        let admitted = candidate.admit(&target, None)?;
-        if epoch
-            .roster()
-            .admission_revision(&admitted.candidate.id)
-            .is_some()
-            || old.verifiers[..4] != secrets.verifiers(target.group, target.epoch)
-        {
-            return Err(invalid(
-                "Recovery candidate or phrase is outside the verified roster",
-            ));
-        }
-        let named: BTreeSet<_> = selection.lost.iter().copied().collect();
-        if named.is_empty() || named.iter().any(|id| !old.members.contains_key(id)) {
-            return Err(invalid("Recovery must name an active lost device"));
-        }
-        let removals: BTreeSet<_> = epoch
-            .roster()
-            .removal_candidates(selection.lost, admitted.candidate.id)?
-            .into_iter()
-            .collect();
-        if selection
-            .keep
-            .iter()
-            .any(|id| !removals.contains(id) || named.contains(id))
-        {
-            return Err(invalid(
-                "Kept device is outside the confirmed recovery choices",
-            ));
-        }
-        if floor.is_some_and(|value| value.device != admitted.candidate.id || value.counter != 0) {
-            return Err(invalid("Invalid recovery clock floor"));
-        }
-        let new_secrets = EpochSecrets::generate()?;
-        let next_epoch = target
-            .epoch
-            .checked_add(1)
-            .ok_or_else(|| invalid("Epoch exhausted"))?;
-        let next_revision = target.revision + 1;
-        let snapshot = snapshot::seal_rotation(
-            epoch,
-            cut,
-            &new_secrets.content,
-            snapshot_id,
-            &candidate.signing,
-            floor,
-        )?;
-        let base = digest(&snapshot.manifest);
-        let capsule = new_secrets.capsule(target.group, next_epoch, target.genesis)?;
-        let mut members = old.members.clone();
-        members.retain(|id, _| !removals.contains(id) || selection.keep.contains(id));
-        let newcomer = admitted.candidate;
-        members.insert(
-            newcomer.id,
-            Member {
-                sign: newcomer.sign,
-                seal: newcomer.seal,
-            },
-        );
-        let boxes = members
-            .iter()
-            .map(|(id, member)| {
-                Ok((
-                    *id,
-                    handoff(
-                        target,
-                        next_epoch,
-                        next_revision,
-                        *id,
-                        member.seal,
-                        &new_secrets,
-                    )?,
-                ))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
-        let [locator, read, recovery_read, admit] = new_secrets.verifiers(target.group, next_epoch);
-        let seed = EpochSecrets::recovery_key(&secrets.recovery, "admit");
-        let cutoff = cut.heads();
-        let approval = epoch.roster().sign_recovery(
-            &RecoveryApproval {
-                frozen: frozen.to_vec(),
-                cutoff: cutoff.clone(),
-                manifest: base,
-                floor,
-            },
-            &seed,
-        )?;
-        let roster = signed_roster(
-            RevisionDraft {
-                group: target.group,
-                generation: epoch.generation(),
-                epoch: next_epoch,
-                revision: next_revision,
-                prior: Some(target.hash),
-                action: "recover-rotate",
-                members: &members,
-                verifiers: [locator, read, recovery_read, admit, digest(&capsule)],
-                boxes: &boxes,
-                base,
-                cutoff: &cutoff,
-                admission: admitted.value(),
-                recovery: approval,
-            }
-            .value(),
-            "recovery",
-            public_key(&seed),
-            &seed,
-        );
-        Ok(Self {
-            roster,
-            boxes,
-            rotation: Some(Rotation {
-                lease,
-                snapshot,
-                capsule,
-                secrets: new_secrets,
-            }),
         })
     }
 }
@@ -1004,27 +839,6 @@ impl Proposal {
 pub struct RecoverySelection<'a> {
     pub lost: &'a [Device],
     pub keep: &'a [Device],
-}
-
-pub struct RecoveryRotation<'a> {
-    pub epoch: &'a Epoch,
-    pub secrets: &'a EpochSecrets,
-    pub candidate: &'a DeviceKeys,
-    pub selection: RecoverySelection<'a>,
-    pub lease: Group,
-    pub snapshot_id: Group,
-    pub cut: &'a LogState,
-    pub frozen: &'a [Head],
-    pub floor: Option<Clock>,
-}
-
-pub struct DeviceRotation<'a> {
-    pub epoch: &'a Epoch,
-    pub author: &'a DeviceKeys,
-    pub selection: RecoverySelection<'a>,
-    pub lease: Group,
-    pub snapshot_id: Group,
-    pub cut: &'a LogState,
 }
 
 fn handoff(
