@@ -191,9 +191,6 @@ class SiteDefaultsWatcher : public ProfileManagerObserver {
   base::ScopedObservation<ProfileManager, ProfileManagerObserver> profiles_{this};
 };
 
-// One BrowsingDataRemover task's reply. `failed` is a bitmask of the data types that failed, not
-// a count (browsing_data_remover.h's Observer::OnBrowsingDataRemoverDone); the remover reports
-// failures only at shutdown. The app shows nothing, so the value is only carried.
 class SiteDataClearObserver : public content::BrowsingDataRemover::Observer {
  public:
   SiteDataClearObserver(content::BrowsingDataRemover* remover, void (^completion)(uint64_t))
@@ -335,7 +332,10 @@ void AraratClearSiteData(NSString* profile, NSString* origin, void (^completion)
   // Cache; W3 asks for the domain.
   auto filter = content::BrowsingDataFilterBuilder::Create(content::BrowsingDataFilterBuilder::Mode::kDelete);
   filter->AddRegisterableDomain(domain);
-  auto* observer = new SiteDataClearObserver(remover, report);
+  auto weak = target->GetWeakPtr();
+  auto* observer = new SiteDataClearObserver(remover, ^(uint64_t failed) {
+    if (report) report(weak && !weak->ShutdownStarted() && !g_browser_process->IsShuttingDown() ? failed : 0);
+  });
   remover->RemoveWithFilterAndReply(
       base::Time(), base::Time::Max(),
       content::BrowsingDataRemover::DATA_TYPE_COOKIES |

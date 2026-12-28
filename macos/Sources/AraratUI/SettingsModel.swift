@@ -949,8 +949,9 @@ public final class SettingsModel: ObservableObject {
     func clearSiteData(origin: String, profile: String, completion: (() -> Void)? = nil) {
         guard let host = siteHost else { return }
         confirmSiteDataRemoval?(origin) { [weak self] in
-            host.clearSiteData(profile: profile, origin: origin) { _ in
+            host.clearSiteData(profile: profile, origin: origin) { failed in
                 self?.refreshSiteExceptions()
+                if self?.page == .site(origin, profile) { self?.reportClearResult(failed) }
                 completion?()
             }
         }
@@ -1397,10 +1398,14 @@ public final class SettingsModel: ObservableObject {
         host.clearBrowsingData(profile: profile, range: range, types: types) { [weak self] failed in
             guard let self else { return }
             self.clearing = false
-            if failed != 0 {
-                self.error = "Some data could not be cleared."
-            }
+            self.reportClearResult(failed)
         }
+    }
+
+    private func reportClearResult(_ failed: UInt64) {
+        let message = "Some data could not be cleared."
+        if failed != 0 { error = message }
+        else if error == message { error = nil }
     }
 
     /// The sheet's description of what stays, in the board's words.
