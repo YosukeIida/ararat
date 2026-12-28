@@ -1,10 +1,10 @@
 ---
 id: TASK-284
 title: フレーズでの復旧の途中で前の鍵が戻ると，続けも取り消しもできない
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-27T13:06:29Z'
-updated_date: '2026-12-28T08:04:28Z'
+updated_date: '2026-12-28T10:57:47Z'
 labels: []
 dependencies: []
 priority: low

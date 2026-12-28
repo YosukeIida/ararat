@@ -1,10 +1,10 @@
 ---
 id: TASK-096
 title: 同期の画面に出る内部の言葉を，出ることを確かめた文から言い換える
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-18T07:01:59Z'
-updated_date: '2026-12-28T08:04:29Z'
+updated_date: '2026-12-28T10:57:47Z'
 labels: []
 dependencies:
   - TASK-214

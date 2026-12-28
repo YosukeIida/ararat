@@ -1,10 +1,10 @@
 ---
 id: TASK-298
 title: 共有に戻す操作の小さい残り（TASK-287 の確認から）
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-28T01:50:55Z'
-updated_date: '2026-12-28T08:04:29Z'
+updated_date: '2026-12-28T10:57:48Z'
 labels: []
 dependencies:
   - TASK-287

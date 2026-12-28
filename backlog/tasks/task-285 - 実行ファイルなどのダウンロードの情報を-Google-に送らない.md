@@ -1,10 +1,10 @@
 ---
 id: TASK-285
 title: 実行ファイルなどのダウンロードの情報を Google に送らない
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-27T13:30:09Z'
-updated_date: '2026-12-28T08:31:17Z'
+updated_date: '2026-12-28T10:57:50Z'
 labels: []
 dependencies: []
 priority: high
@@ -40,4 +40,6 @@ TASK-171 の調査で見つかった．キーが無いのに Safe Browsing の�
 2026-12-28: #2 と #3 を，公開した 0.0.14 と，変更の前の 0.0.12 で VM の通信の記録を比べて確かめている（download-requests，Claude medium）
 
 2026-12-28: VM の通信の記録で，0.0.14 は Safe Browsing への要求 0 件（0.0.12 は同じ操作で sb-ssl.google.com に 3 件＝記録は見落としていない）．隔離の印は付く．#2 は満たさない: dmg と pkg が確認で止まる後退 → TASK-302
+
+2026-12-28: 残りの #2 は TASK-302 の直しで満たす見込み．0.0.15 の全検査に合格したら閉じる
 <!-- SECTION:NOTES:END -->

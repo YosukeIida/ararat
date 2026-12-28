@@ -1,10 +1,10 @@
 ---
 id: TASK-275
 title: 消されたプロファイルを保つ時，フォルダが多いと確認と取り込みが遅い
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-27T06:35:56Z'
-updated_date: '2026-12-28T08:04:28Z'
+updated_date: '2026-12-28T10:57:47Z'
 labels: []
 dependencies: []
 priority: low

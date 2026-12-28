@@ -1,10 +1,10 @@
 ---
 id: TASK-300
 title: 参加し直しの確認で「この Mac の幅」を選んでも，共有側の分割の幅が変わらない
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-28T03:14:40Z'
-updated_date: '2026-12-28T08:04:29Z'
+updated_date: '2026-12-28T10:57:49Z'
 labels: []
 dependencies: []
 priority: low

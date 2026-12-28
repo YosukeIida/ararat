@@ -1,10 +1,10 @@
 ---
 id: TASK-299
 title: ほかの Mac で消されたタブを，知らずに編集すると，通知なしで消える
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-28T02:51:04Z'
-updated_date: '2026-12-28T08:04:29Z'
+updated_date: '2026-12-28T10:57:49Z'
 labels: []
 dependencies:
   - TASK-287

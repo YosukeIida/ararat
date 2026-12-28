@@ -1,10 +1,10 @@
 ---
 id: TASK-081
 title: 更新前のデータを戻しても，同期を設定し直せるようにする
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-17T16:09:21Z'
-updated_date: '2026-12-27T12:26:09Z'
+updated_date: '2026-12-28T10:57:47Z'
 labels: []
 dependencies: []
 priority: medium
@@ -19,8 +19,8 @@ ordinal: 87000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 更新前または同期を始める前のデータを戻した Mac で，オーナーが同期を設定し直せる
-- [ ] #2 使われない古い資格情報とバックアップが残らない
+- [x] #1 更新前または同期を始める前のデータを戻した Mac で，オーナーが同期を設定し直せる
+- [x] #2 使われない古い資格情報とバックアップが残らない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -61,4 +61,6 @@ design の VM 手順 3（削除が先に届く順）で合格: B1 をオフラ�
 2026-12-27: Codex（sync-setup-restored）に出した．0.0.13 向け
 
 2026-12-27: 直しが届いた（pstack/sync-setup-restored/work，a65ed287）．081 は今の版で修復の道があり，製品の変更なし．141 は 2 件とも再現して直した．鍵の消し方に触るのでレビュー中（sync-setup-review）．0.0.13 向け
+
+2026-12-28: 0.0.13 で公開済み（a65ed287）．#1: 版 8 と版 12 の，同期の前の DB を戻した後に，Repair Sync から作成の申請までを通す試験が合格（sync-setup-review．0c45e8bf）．#2: 古い資格情報とバックアップは移行の後の起動で消し，失敗したら次の起動で試し直す（LegacyCleanupTests）．未確認: 実際の Keychain で，項目がいつ戻るか
 <!-- SECTION:NOTES:END -->

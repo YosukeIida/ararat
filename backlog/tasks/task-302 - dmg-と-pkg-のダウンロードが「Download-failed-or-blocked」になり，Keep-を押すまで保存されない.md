@@ -1,10 +1,10 @@
 ---
 id: TASK-302
 title: dmg と pkg のダウンロードが「Download failed or blocked」になり，Keep を押すまで保存されない
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-28T08:31:11Z'
-updated_date: '2026-12-28T10:56:55Z'
+updated_date: '2026-12-28T10:57:49Z'
 labels: []
 dependencies: []
 priority: high

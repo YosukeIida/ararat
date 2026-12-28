@@ -1,10 +1,10 @@
 ---
 id: TASK-290
 title: 参加し直す時，幅の比が同じ分割でも配置を質問される
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-27T18:06:09Z'
-updated_date: '2026-12-28T08:04:28Z'
+updated_date: '2026-12-28T10:57:48Z'
 labels: []
 dependencies: []
 priority: low
