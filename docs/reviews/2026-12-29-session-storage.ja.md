@@ -1,22 +1,34 @@
-# TASK-310 の分割案
+# TASK-310a　タブの復元とsessionStorage
 
-0e0db9974 と TASK-307 の patch を適用した Chromium 159 を調査した．以下は実装前の見積もりで，行数はテストを除く追加行の概算である．両単位の検証が完了するまで製品に入れない．0.0.16 は対象外とする．
+通常プロファイルで「Restore windows and tabs」を選ぶと，開いているタブと休止中のタブは以前のsessionStorageを使う．通常終了時と次回の起動時の両方で復元を選んだ場合に限る．クラッシュとChromiumの再起動はTASK-307の判定に従う．プライベートとゲストは対象外である．
 
-## 1．通常プロファイルの復元と削除（約270行）
+Chromeとの違いが2点ある．Archiveから⇧⌘Tで開き直したタブと，サイドバーで複製したタブは空で始まる．複製時点の写しを作る310bは別の作業とした．
 
-- 約50行．engine/ararat/ararat_tab_history.mm:48–65,319–345 で既定パーティションの ID を取得し，engine/ararat/ararat_history_files.cc:160–212 で履歴に含める．既存ファイルは ID なしとして読む．現在は末尾に余分なデータがあるとファイルを削除する．旧版への切り戻しも考慮して，既存の SerializedNavigationEntry の extended_info_map を優先して検討する．Ararat の DB に足すと移行と FFI を介した ID の受け渡しが必要になる．プロファイル別の履歴ファイルなら ID はエンジン内に閉じ，DB と同期を変更せずに済む．
-- 約90行．core/ararat-core/src/edit.rs:1778,1849–1883 の履歴削除と core/ararat-ffi/src/lib.rs:1117–1139 の未完了の削除を考慮し，通常の Open と Unloaded だけをプロファイル別に列挙する．Archive 配下の子も除く．macos/Sources/Ararat/main.swift:1730–1748 のストア初期化と engine/ararat/ararat_tab_history.mm:225–240 のプロファイル読み込みの両方を待つ．遅れて読み込むプロファイルにも同じ処理を行う．履歴だけでは，閉じてから削除完了までにクラッシュしたタブを判別できない．
-- 約130行．有効な履歴の ID をすべて収集し，重複や不正な ID を除き，ハンドルを再取得してから掃除する．途中で終了した場合は次回に列挙からやり直す．engine/ararat/ararat_main.mm:772–779 と engine/patches/ararat/browser-window-factory.patch:26–27 により，Chrome の標準起動と復元完了時の掃除には依存できない．content/browser/dom_storage/dom_storage_context_wrapper.cc:205–217,344–354 のサービス再接続時の掃除にも注意する．components/services/storage/dom_storage/session_storage_impl.cc:448–469 では掃除は一度しか実行されない．TASK-307 の chrome/browser/profiles/profile_impl.cc:1342–1373 の判定を使い，復元しない場合も掃除を起動して DB を開く．同 session_storage_impl.cc:706–758 では DB を開く時に初めて起動時消去が実行される．
-- Chrome は chrome/browser/sessions/session_service_base.cc:290–317 と components/sessions/core/session_service_commands.cc:926–932,1233–1236 で ID と保持を管理する．chrome/browser/sessions/session_restore.cc:1182–1188 で再取得し，chrome/browser/ui/browser_tabrestore.cc:71–82 で SessionStorageNamespaceHandleMap に登録する．Ararat は macos/Sources/AraratKit/EngineAdapter.swift:820,2261–2265 から engine/ararat/ararat_window_host.mm:4922–4928,5006–5015 に進み，現在は nullptr を渡す．取得失敗時は空で開く．同じ ID は同時に一つの WebContents にだけ渡す．同ファイル:5257 の置換時にも所有者を更新する．
-- 休止中はハンドルを維持し，閉じた時と Archive に移した時は保持を解除する．content/browser/dom_storage/session_storage_namespace_handle_impl.cc:91–120 と components/services/storage/dom_storage/session_storage_impl.cc:269–277 が削除を実行する．macos/Sources/Ararat/main.swift:2721–2747,2968 の ⇧⌘T は Chrome と異なり空で開く．
-- engine/ararat/ararat_privacy.mm:171–185 のサイトデータを含む閲覧データ消去と engine/ararat/ararat_site_settings.mm:335–344 のドメイン別消去は，content/browser/storage_partition_impl.cc:343–365,469–480,3171–3186 で対象を絞る．components/services/storage/dom_storage/session_storage_impl.cc:291–358 は全名前空間のメタデータを列挙し，未ロードでも該当キーを DB から削除する．実機では各操作の後で休止解除と再起動の両方を試し，対象外のサイトは残ることも確認する．履歴のみの消去とは区別する．
+## 保存と復元
 
-## 2．複製時点の独立した写し（約170行）
+Chromeは chrome/browser/sessions/session_service_base.cc:290–317 で既定パーティションの名前空間を保持し，components/sessions/core/session_service_commands.cc:926–932,1233–1236 でIDを読み書きする．chrome/browser/sessions/session_restore.cc:1182–1188 がハンドルを再取得し，chrome/browser/ui/browser_tabrestore.cc:71–82 が SessionStorageNamespaceHandleMap を作ってWebContentsに渡す．
 
-- 約55行．core/ararat-core/src/edit.rs:472–522 はフォルダと分割を含めて新しい ID を割り当て，複製先を Unloaded にする．core/ararat-ffi/src/lib.rs:1347–1355 が返すスナップショットには元と先の対応がない．複製した各タブの item ID の対応を macos/Sources/AraratUI/WorkspaceAdapter.swift:518–519 からエンジンへ渡す．同期には載せない．
-- 約65行．Chrome は chrome/browser/ui/browser_commands.cc:398，content/browser/web_contents/web_contents_impl.cc:4510–4524，content/browser/renderer_host/navigation_controller_impl.cc:3097–3115 を経て各名前空間を Clone する．content/public/browser/session_storage_namespace_handle.h:22–40 には Clone がない．内部の Clone が使う kImmediate は components/services/storage/dom_storage/session_storage_impl.cc:174–181 で未ロードの複製元を空として扱う．再起動後に一度も表示していないタブも複製できるよう，メタデータの読み込み後に写しを作る経路を用意する．
-- 約50行．複製先の初回表示まで遅らせると，途中の変更や元の削除が反映される．複製時に写しと履歴を関連付け，保存中の初回表示，削除，プロファイルの読み込みとの順序を管理する．
+Araratは engine/patches/ararat/browser-window-factory.patch:26–27 で標準の復元を無効にしている．従来は独自の履歴から復元する際に名前空間の引数に nullptr を渡していた．
 
-## 検証計画
+- engine/ararat/ararat_tab_history.mm:48–66 と engine/ararat/ararat_history_files.cc:174–181,228–245 は，選択中の履歴エントリの extended_info_map にIDを保存する．プロファイルとitem IDごとの既存ファイルを使うため，DB移行は不要で，IDはRustにも同期先にも渡らない．旧ファイルの履歴はそのまま読める．
+- core/ararat-ffi/src/lib.rs:1117–1130 と macos/Sources/Ararat/main.swift:12213–12221 は，対象のプロファイルで復元できるitem IDとURLを返す．Archive配下と削除未完了のタブは除く．engine/ararat/ararat_tab_history.mm:258–268 はプロファイルを読み込むたびに全対象の履歴を同じキューで読み，収集完了後にだけ掃除を開始する．途中で終了した場合は次回に再収集する．
+- core/ararat-core/src/live.rs:245–264 と macos/Sources/AraratKit/EngineAdapter.swift:820,2245–2265 を経て，engine/ararat/ararat_window_host.mm:4944,5011–5015 が履歴とハンドルを渡す．engine/ararat/ararat_session_storage.h:22–57 はプロファイル，item ID，保存IDの一致と参照数を確認する．別のWebContentsが使っている場合，IDがない場合，重複や破損がある場合は空で開く．同ファイル:59–71 が削除と終了時の保持を扱う．WebContentsの置換は engine/ararat/ararat_window_host.mm:5260 と engine/ararat/ararat_tab_history.mm:341–346 で追跡する．
+- core/ararat-core/src/edit.rs:1778,1849–1883 の削除要求は engine/ararat/ararat_tab_history.mm:131 でハンドルを解放する．Chromiumの ContentPlatformSpecificTabData に参照を残すと，閉じた後も領域が残る．Araratが管理するハンドルはその参照から外した．macos/Sources/Ararat/main.swift:2721–2747,2968 の再オープンでは元のIDを渡さない．
 
-第1単位では再起動，休止と再開，閉じて再オープン，Open a new window，設定変更，プライベートと guest，別プロファイル，同じ item の同時表示，消去2経路，収集中断と再試行，未使用領域の回収を browser test で確認する．第2単位では live と未表示の休止タブをそれぞれ複製し，元の変更・削除後にも複製時点の値が残ることを確認する．現時点ではソースの調査のみで，いずれも未検証である．
+## 消去とサービス再接続
+
+以下のChromiumの行番号は159にTASK-307を適用した時点のもの．
+
+chrome/browser/profiles/profile_impl.cc:871–886,1342–1373 の起動時消去は，CookieとsessionStorageの読み込みが完了するまで未完了とする．components/services/storage/dom_storage/session_storage_impl.cc:706–758 では，DBを開いた時に初めて起動時消去を実行するためである．
+
+content/browser/dom_storage/dom_storage_context_wrapper.cc:344–356 は，ストレージサービスに再接続すると生存中の名前空間を再登録する．復元対象を収集中なら掃除を保留し，収集済みなら再登録後に掃除する．同 session_storage_impl.cc:448–469 は登録されていない領域を回収する．
+
+engine/ararat/ararat_privacy.mm:171–185 のサイトデータを含む閲覧データ消去と，engine/ararat/ararat_site_settings.mm:335–344 のドメイン別消去は content/browser/storage_partition_impl.cc:343–365,469–480,3171–3186 を通る．同 session_storage_impl.cc:291–358 は全名前空間を列挙する．一度ロードした名前空間で，メモリから領域だけを解放した場合は session_storage_namespace_impl.cc:125–162 で削除を省略していた．この場合もDBのメタデータから該当キーを削除するよう変更した．
+
+## 親が実行する検証
+
+- browser_tests の AraratSessionStorageTest.* と AraratNewSessionStorageTest.* はPRE段階を含めて実行する．ClearSiteとClearBrowsingDataは，最初の起動で2サイトに書き込み，次の起動でタブを表示する前に消去する．消去前後の名前空間と，休止解除後および再起動後のページから見える値を確認する．ClearSiteでは別ドメインの値が残る．TASK-307の AraratSessionCookiesTest.* と AraratNewWindowTest.* も再実行する．
+- content_browsertests の *DOMStorageBrowserTest.ReconnectWhileCollectingTabs* は収集前後の再接続を確認する．components_unittests の *SessionStorageImplTest.ClearAfterUnloadingArea* はメモリ解放後の消去を確認する．
+- history_files_unittests とSwiftのテストビルドを実行する．Araratの実際のウィンドウでの復元は，エンジン単体のテストでは確認できない．
+
+Chromeの複製経路は chrome/browser/ui/browser_commands.cc:398，content/browser/web_contents/web_contents_impl.cc:4510–4524，content/browser/renderer_host/navigation_controller_impl.cc:3097–3115 にある．同 session_storage_impl.cc:174–181 の kImmediate は未ロードの複製元を空として扱う．310bでは初回表示前のタブを複製した場合も検証する．
