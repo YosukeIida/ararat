@@ -78,6 +78,7 @@ extern "C" void (*g_ararat_add_browser_main_extra_parts)(
 
 enum class AraratSafeStorageStartup { kSkip, kRequire, kSimulateDenial };
 extern AraratSafeStorageStartup (*g_ararat_safe_storage_startup)();
+extern bool (*g_ararat_restore_session_data)();
 
 #endif
 
