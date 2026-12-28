@@ -4,7 +4,7 @@ title: この Mac だけに残る物が画面で分かり，共有に戻せる�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T14:30:38Z'
-updated_date: '2026-12-28T00:28:25Z'
+updated_date: '2026-12-28T01:01:33Z'
 labels: []
 dependencies:
   - TASK-289
@@ -40,4 +40,6 @@ TASK-048 のレビューで見つかった．この Mac だけのフォルダに
 2026-12-28: 設計（docs/reviews/2026-12-28-local-only-screen.ja.md）は SCHEMA を 13 に上げて理由を保存する案で止まった．親の決定: 保存の形は変えない．一覧で見えて利用者が戻せれば，分割から出した後に同期が戻らない件も解ける．理由の区別と自動の再開は作らない．実装は local-only-list（Codex medium）．送る物が変わるので，届いたらレビューを通す
 
 2026-12-28: 実装が届いた（3cb1df2a2．core 1,378，ffi 217 合格）．Claude（local-only-list-review，medium）がレビュー中．Swift は親が流す
+
+2026-12-28: レビューで止める 1 件（ほかの Mac での削除を受け取る前に共有に戻すと，両方の Mac から黙って消える）．選んでいない物が送られる道は無し．Swift は全件の中身が合格したが，足した試験が窓を残して失敗扱い．local-only-list-2（Codex medium）が直している
 <!-- SECTION:NOTES:END -->
