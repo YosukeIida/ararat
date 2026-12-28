@@ -1,10 +1,10 @@
 ---
 id: TASK-214
 title: '同期: 古い方式が有効な時だけ動く処理が，今のアプリから届くかを確かめ，届かない物を消す'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-26T21:05:21Z'
+updated_date: '2026-12-28T21:25:20Z'
 labels:
   - unit:old-log-4-5
 dependencies:
@@ -12,7 +12,7 @@ dependencies:
 references:
   - >-
     /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/old-sync-removal.md
-priority: low
+priority: medium
 ordinal: 220000
 ---
 
@@ -25,8 +25,8 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 sync_enabled が真になる道を全部挙げ，利用者の Mac で起きるかを file:line で示している
-- [ ] #2 届かない処理と，それだけを守る試験を消し，消した理由を commit log に書いている
-- [ ] #3 古い版の DB から更新した Mac の動作が変わらない
+- [x] #2 届かない処理と，それだけを守る試験を消し，消した理由を commit log に書いている
+- [x] #3 古い版の DB から更新した Mac の動作が変わらない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -119,4 +119,14 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 2026-12-27: 5-1 と 5-2 を develop に統合した（製品 約 -2,000 行．試験は減っていない）．5-3 と 5-4 は試験中，次は 5-5
 
 2026-12-27: 5-3，5-4，5-6 と 5-7 の一部を develop に統合した．残り: 5-5，5-7 の残り，5-8，6-1
+
+2026-12-28: owner の承認で Medium．残り（5-5，5-7 の残り，5-8，6-1）を Codex（old-log-final，medium）に出した．0.0.15 には入れない
+
+2026-12-28: merge.rs の advance_checkpoint は，今も使われないと rustc が警告する（5-8 で消す）
+
+2026-12-29: 5-5，5-7 の残り，5-8，6-1 の大部分が届いた（old-log-final，d7e020ba4．差し引き -1,956 行．core 1,403 と ffi 217 が合格．試験の削除は 0 件）．残りは recovery_commit.rs の sync_enabled の呼び出し 1 つと，それが使う読み取り（301 の統合の時に消す）．old-log-final-review（Claude medium）
+
+2026-12-29: レビュー（old-log-final-review）: 製品に止める指摘なし．版 2〜12 の移行は同じ．試験の fixture の 1 行（交代ごとに違う base）を親が直した．301 と合わせて，最後の sync_enabled，sync_active，sync_configured も消し，0.0.16 の束に入れた．sync_configuration の表は，0.0.9 と 0.0.10 からの更新に要るので残す．全試験を流している
+
+2026-12-29: ��#3: 0.0.14 と 0.0.15 で作ったデータを候補で開き，DB の全レコードが一致（upgrade-0016）
 <!-- SECTION:NOTES:END -->

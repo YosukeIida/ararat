@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-28T01:46:55Z'
+updated_date: '2026-12-28T21:21:53Z'
 labels: []
 dependencies: []
 priority: medium
@@ -82,4 +82,48 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-28: 段階 3 の前の 5 件と，接続先・再生ページ・終了の検査を直した（d1f9432cb．unit 77，browser 72 が 3 回続けて合格．WebKit の process の接続 0 件．引数なしの起動時間に差なし）．Codex（protected-media-2b-review）が確認中．通ったら owner に聞くこと: アカウント，規約，試す間の WARP
 
 2026-12-28: 確認で，段階 3 の前に直す物が 7 件（普段の Keychain への照会，記録に残るホスト名と数値，最初の失敗の後も鍵の処理が続く，手順の曖昧さなど）．決定: 段階 3 は，試すためだけの macOS ユーザーで行う．protected-media-2c（Claude xhigh）が手順書を作り直し，コードも直している
+
+2026-12-28: 段階 3 を専用の macOS ユーザーで行う 20 手順にし，最初の失敗で起動全体を止める形にした（66f6d3435．unit 84，browser 78 が 3 回続けて合格．直しを 16 か所外すとそれぞれ落ちる．VM 27 で ⌘Q とプロファイルの削除を確認）．決定: 再送を 0 件にする中継は加えない．Codex（protected-media-2c-review，xhigh）が最後の確認中．owner に聞くこと: アカウント，規約，WARP（勧めはつないだまま）．署名・公証した確認用の build が要る
+
+2026-12-28: 最後の確認で 10 点．この Mac に Ararat の管理設定と Time Machine の保存先が無いことを親が確かめ，2 点は解消．コード 2 点と手順の文に絞って protected-media-2d（Claude xhigh）が直している．終わったら親が手順を読み，owner に聞く（別のレビューは重ねない）
+
+2026-12-28: 段階 1〜2 と，段階 3 の手順（docs/protected-media.ja.md の「段階3の手順」，20 手順）がそろった（branch pstack/protected-media-2d/work，e1f1bbeec．unit 86，browser 79 合格）．親が手順を通して読み，渡せると判断．**owner の返事待ち**: (6) 確認用の Spotify のアカウント，(7) 規約を読んだ上で進めるか，(9) WARP（勧めはつないだまま）．よければ，親が署名・公証した確認用の build と steps.md を /Users/Shared/ararat-trial に置く．それまで Spotify に接続しない．develop にはまだ入れていない
+
+2026-12-28: owner が試すことを承認（「ためしてほしい」）．署名・公証した確認用のアプリ（エンジン 159.0.8154.113 (ararat 44254a5521ae)，CDHash 9802ee1b…）と steps.md を /Users/Shared/ararat-trial に置いた．最終の形で未起動だったので，手順 6〜9 を VM で先に試している．ログインと再生は owner
+
+2026-12-28: owner は 20 手順の形を断り，Preview のようなアプリなら行うと答えた（相談用の session で本人の言葉を確認）．確認専用の Ararat Trial.app（bundle ID，データ，Keychain を分ける．開けば機能と記録が有効．判定は agent が記録から行う）に作り直し中（protected-media-3，Claude xhigh）．専用の macOS ユーザーと /Users/Shared/ararat-trial は取りやめ
+
+2026-12-28: owner の決定で，Ararat Trial.app への作り直しは取り消し（着手直後に停止．変更なし）．今の確認用アプリを，相談用の session（t27t）がデータの場所を分け，mock Keychain で開き，owner はログインと再生だけを行う．記録は t27t が読む．17:38 起動，前半の途中．親が行き違いでアプリのフォルダを短い間動かし，17:39:17 までに戻した．後半の build は，前半の結果が届いてから
+
+2026-12-28: 前半の 1 回目（t27t が開き，owner がログインと再生）は「観測できなかった」．source blob だけで，hls-data，playlist，key，stopped は無し．blob は 4 回とも document の 3〜6 秒後．原因と，次の 1 回で決着する記録を protected-media-blob（Claude xhigh）が調べている．見立てが付くまで owner に押し直しを頼まない
+
+2026-12-28: 1 回目の見立て（protected-media-blob，26963e431）: com.apple.fps の問い合わせのうち cenc だけ，sinf だけ，映像を含む物を Ararat だけが断っていた（WebKit と Compass は受け付ける）→ 直した．Spotify がその形で尋ねたかは推測．次の 1 回で (a)〜(e) に決まるよう記録を足した．browser 84，unit 88 件合格．残した差: AudioVideoTracks，Safari を名乗る範囲（Compass は spotify.com 全部，Ararat は open.spotify.com だけ），同じサイトの iframe．新しい確認用アプリを作成中
+
+2026-12-28: 直しと記録を入れた確認用アプリ（159.0.8154.113 (ararat 4861f3c407ce)，CDHash e7dd4c2b…，公証済み）を /Users/Shared/ararat-trial に置き，t27t に 2 回目（前半）を頼んだ
+
+2026-12-28: 2 回目（前半）は (b)．クリックの後に WebKitMediaKeys を作り，source blob を設定して止まる（key-system，source-buffer，play，error は 0 件）．1 回目の後の見立ては支持されなかった．blob の正体（HLS の入った Blob か，MediaSource か）を手元の偽のサイトで切り分け，blob も扱う時の試作と規模を protected-media-blob2（Claude xhigh）が調べている．3 回目は owner に相談してから
+
+2026-12-28: blob の切り分けが終わった（protected-media-blob2，33d922485．docs/protected-media.ja.md 5.4 節）．偽のページ 18 種類で，2 回目の記録と合う有力な形は『HLS のプレイリストを入れた Blob を <source> で渡す』（Ararat は data: だけを読むので止まる．推測）．MSE の可能性も残る．Spotify が変えた (A) の方が，見せ方の差 (B) より可能性が高い（見せ方が大きく違う Compass と Ardia がどちらも data: を記録）．公開の資料だけでは決まらない．直し: HLS の Blob も data: と同じ検査を通して読む（renderer に約 80 行，patch に 3 行）．Blob の中身の種類を記録に足し，記録つきの起動では前のタブを復元しない．browser と unit の 181 件が合格．MSE だった時の見積もりは，製品 約 1,250 行と patch 2 個．3 回目は owner に相談してから
+
+2026-12-28: owner が 3 回目（前半）を承認（この session への直接の返事「行って良い」）．t27t に開いて案内するよう頼んだ．アプリは engine ea026ede3e87，CDHash aab28c94…
+
+2026-12-28: **3 回目の前半は (e)**: Spotify は HLS のプレイリストを Blob で渡す（MSE ではない）．ホストは audio-ak.spotifycdn.com だけ，SAMPLE-AES と skd，区間は最大 163,033 バイト．後半に進まない条件には当たらない．後半の build を protected-media-second（Claude xhigh）が準備中．行うかは build の後に owner に聞く
+
+2026-12-29: 後半の build ができた（protected-media-second，e042a9da7，engine ararat 84b6b25199d5．unit 89，browser 96 合格）．許可するホストは audio-ak.spotifycdn.com だけ．sessionId を Ararat だけが書き換えていた違いを直した（WebKit は空のまま）．署名と公証をしたアプリを作成中．後半を行うかは owner に聞く
+
+2026-12-29: 後半の確認用アプリを /Users/Shared/ararat-trial に置いた（ararat 84b6b25199d5，CDHash b41a0420…，公証済み）．owner の返事待ち
+
+2026-12-29: owner が後半（3 分より長い曲を 1 回，40 秒）を了解．t27t が確認用アプリを開き，owner が再生する
+
+2026-12-29: **段階 3 合格**．Spotify の曲が Ararat のタブの中で 10 秒を過ぎても途切れず再生できた（鍵 usable=1，約 124 秒，拒否なし，owner が音を確認）．記録: reports/protected-media-trial-4-record.txt．次は段階 4（消し方）と 5（設定と通知）．進めるかと，owner が決める 5 つを聞いている
+
+2026-12-29: **owner が案を承認（「進めてok」）**: 段階 4（保存と消し方），5（設定，通知，Site controls）へ進む．最初は無効で出す．Safari を名乗るのは再生のページだけ．プライベートウィンドウとプロキシのプロファイルでは再生しない．期間つきの消去でも再生用のデータは全部消す．Stable に出すのは段階 6 を Preview で合格した後．段階 6 の再生は，その時に改めて聞く．段階 4 を protected-media-store（Codex xhigh）に出した．branch は pstack/protected-media/work
+
+2026-12-29: 段階 4 の決定: プロファイル削除の marked の意味は変えず，完了の判定に WebKit の削除の結果を加える．サイト単位の消去にも失敗の表示を付ける．永続の data store の検査は，VM の中だけで動く専用の検査を足す
+
+2026-12-29: owner の新しい希望（t27t 経由）: Netflix，Disney+，Prime Video なども全ての画質で再生したい．t27t で方式を検討中．**owner が結論を決めるまで，映像の実装は始めない**
+
+2026-12-29: 段階 4 の code を pstack/protected-media/work に合流（3ad681669）し，エンジンの build と試験を流している．その後，別の系統のレビュー
+
+2026-12-29: 段階 4 が届いた（ba96d7ee6．Rust 1,420 件合格）．レビュー中（protected-media-store-review，Claude xhigh）．エンジンの build と試験も進行中
 <!-- SECTION:NOTES:END -->

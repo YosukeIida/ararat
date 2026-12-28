@@ -1,10 +1,10 @@
 ---
 id: TASK-295
 title: メニューの About Ararat で，Chromium の About ではなく Ararat の About を開く
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T22:23:02Z'
-updated_date: '2026-12-28T01:07:51Z'
+updated_date: '2026-12-28T07:51:25Z'
 labels: []
 dependencies: []
 priority: medium
@@ -19,10 +19,10 @@ owner の報告（2026-12-28，MacBook，画面の写しあり）: メニュー�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 メニューの About Ararat が，Ararat の Settings > About を開く．窓が無い時も開く
-- [ ] #2 Settings > About で，Ararat の版とエンジンの版の両方が分かる
-- [ ] #3 chrome://settings/help を直接開いた時も，更新のエラーと Chromium のヘルプへのリンクが出ない
-- [ ] #4 メニューバーの全項目のうち Chromium の画面を開くもの（Delete Browsing Data…，Downloads，Extensions など）を一覧にし，Ararat に同じ役割の画面がある項目はそちらを開く
+- [x] #1 メニューの About Ararat が，Ararat の Settings > About を開く．窓が無い時も開く
+- [x] #2 Settings > About で，Ararat の版とエンジンの版の両方が分かる
+- [x] #3 chrome://settings/help を直接開いた時も，更新のエラーと Chromium のヘルプへのリンクが出ない
+- [x] #4 メニューバーの全項目のうち Chromium の画面を開くもの（Delete Browsing Data…，Downloads，Extensions など）を一覧にし，Ararat に同じ役割の画面がある項目はそちらを開く
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -37,4 +37,6 @@ owner の報告（2026-12-28，MacBook，画面の写しあり）: メニュー�
 2026-12-28: 0.0.14 の束（batch-014）に入れた．Swift 1,665 件合格．残り: エンジンの build，VM
 
 2026-12-28: VM 27 の対象の項目（gate054，37 件）に合格．残り: 0.0.14 の全検査（27，26.4）
+
+2026-12-28: 0.0.14 を Stable に公開した（7a9f4e628）．Rust 1,612，Swift 1,668，中継 1,178，全 VM（27 と 26.4 が各 194．gate061）に合格
 <!-- SECTION:NOTES:END -->
