@@ -608,21 +608,91 @@ func tabAndRightArrowNoLongerAcceptACompletion() throws {
 }
 
 @Test @MainActor
-func returnAndArrowsGoToTheInputMethodWhileTextIsMarked() throws {
+func arrowsConfirmUnconvertedTextAndMoveOnceInTheUpdatedResults() throws {
+    let typed: [NSAttributedString.Key: Any] = [.underlineStyle: NSUnderlineStyle.thick.rawValue]
+    let live: [NSAttributedString.Key: Any] = [.underlineStyle: NSUnderlineStyle.single.rawValue, .markedClauseSegment: 0]
+    let long = String(repeating: "ながいぶん", count: 100)
+    for (text, attributes, code, expected) in [("ものりしっく", typed, UInt16(125), 1), (long, typed, 126, 2),
+                                               ("モノリシック", live, 125, 1), (long, live, 126, 2)] {
+        let store = FakeCommandBarStore()
+        let query = "前" + text
+        let rows = [barRow(query, target: .searchTerms(terms: query)),
+                    barRow("次", target: .command(id: "next")), barRow("末尾", target: .command(id: "last"))]
+        store.results[query] = CommandBarResult(rows: rows, privateWindow: false)
+        let (controller, view, window) = try mountedBar(store)
+        defer { _ = window }
+        let editor = try #require(view.field.currentEditor() as? NSTextView)
+        editor.insertText("前")
+        let mark = NSAttributedString(string: text, attributes: attributes)
+        editor.setMarkedText(mark, selectedRange: NSRange(location: mark.length, length: 0), replacementRange: editor.selectedRange())
+        #expect(controller.query == query)
+        controller.update(query: "前")
+        editor.keyDown(with: try barKeyEvent(code == 125 ? "\u{F701}" : "\u{F700}", keyCode: code, flags: [.function, .numericPad]))
+        #expect(!editor.hasMarkedText() && controller.isOpen)
+        #expect(controller.query == query && store.queries.last == query)
+        #expect(controller.selectedIndex == expected)
+        #expect(controller.previewText == rows[expected].title)
+        editor.keyDown(with: try barKeyEvent(code == 125 ? "\u{F700}" : "\u{F701}", keyCode: code == 125 ? 126 : 125))
+        #expect(editor.string == query && controller.selectedIndex == 0)
+    }
+}
+
+@Test @MainActor
+func arrowsReachSearchSuggestionsShownForUnconvertedText() throws {
+    let store = FakeCommandBarStore()
+    store.results["ものりしっく"] = CommandBarResult(rows: [barRow("ものりしっく", target: .searchTerms(terms: "ものりしっく"))], privateWindow: false)
+    let (controller, view, window) = try mountedBar(store)
+    defer { _ = window }
+    let editor = try #require(view.field.currentEditor() as? NSTextView)
+    let mark = NSAttributedString(string: "ものりしっく", attributes: [.underlineStyle: NSUnderlineStyle.thick.rawValue])
+    editor.setMarkedText(mark, selectedRange: NSRange(location: mark.length, length: 0), replacementRange: editor.selectedRange())
+    controller.updateSearchSuggestions([barRow("モノリシック", target: .search(url: "https://search.test/"))], generation: controller.queryGeneration)
+    try #require(controller.result.rows.count == 2)
+    editor.keyDown(with: try barKeyEvent("\u{F701}", keyCode: 125, flags: [.function, .numericPad]))
+    #expect(!editor.hasMarkedText() && controller.query == "ものりしっく")
+    #expect(controller.result.rows.count == 2 && controller.selectedIndex == 1)
+}
+
+@Test @MainActor
+func conversionAndAmbiguousMarksKeepArrowsWithTheInputMethod() throws {
+    let thin = NSAttributedString(string: "こん", attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue])
+    let thick = NSAttributedString(string: "こん", attributes: [.underlineStyle: NSUnderlineStyle.thick.rawValue, .markedClauseSegment: 0])
+    let clauses = NSMutableAttributedString(attributedString: thin)
+    clauses.addAttribute(.markedClauseSegment, value: 0, range: NSRange(location: 0, length: 1))
+    clauses.addAttribute(.markedClauseSegment, value: 1, range: NSRange(location: 1, length: 1))
+    let end = NSRange(location: 2, length: 0)
+    let cases: [(Any, NSRange, NSEvent.ModifierFlags)] = [
+        ("こん", end, []), (thick, end, []), (thick, NSRange(location: 0, length: 2), []), (clauses, end, []),
+        (thin, NSRange(location: 0, length: 2), []), (thin, NSRange(location: 1, length: 0), []),
+        (thin, end, .shift), (thin, end, .option), (thin, end, .control), (thin, end, .command)
+    ]
+    for (mark, selection, flags) in cases {
+        let store = FakeCommandBarStore()
+        store.results["こん"] = CommandBarResult(rows: [barRow("こん", target: .searchTerms(terms: "こん")),
+                                                      barRow("次", target: .command(id: "next"))], privateWindow: false)
+        let (controller, view, window) = try mountedBar(store)
+        defer { _ = window }
+        let editor = try #require(view.field.currentEditor() as? NSTextView)
+        editor.setMarkedText(mark, selectedRange: selection, replacementRange: editor.selectedRange())
+        try #require(controller.result.rows.count == 2)
+        editor.keyDown(with: try barKeyEvent("\u{F701}", keyCode: 125, flags: flags))
+        #expect(controller.selectedIndex == 0 && controller.isOpen)
+    }
+}
+
+@Test @MainActor
+func returnAndEscapeStayWithTheInputMethodUntilConfirmation() throws {
     let store = FakeCommandBarStore()
     let rows = [barRow("GitHub", target: .tab(id: "t1", spaceId: nil), url: "https://github.test/"),
                 barRow("Other", target: .command(id: "c1"))]
-    store.results["こ"] = CommandBarResult(rows: rows, privateWindow: false)
     let (controller, view, window) = try mountedBar(store)
     defer { _ = window }
-    controller.update(query: "こ")
     let editor = try #require(view.field.currentEditor() as? NSTextView)
     var commits: [Suggestion?] = []
     controller.onCommit = { row, _, _ in commits.append(row) }
 
-    // Marked text (an IME composition): Return and ↑/↓ belong to the input method, never to
-    // the bar — the coordinator does not consume them and nothing commits or moves.
-    editor.setMarkedText("こん", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    let mark = NSAttributedString(string: "こん", attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue])
+    editor.setMarkedText(mark, selectedRange: NSRange(location: 2, length: 0), replacementRange: editor.selectedRange())
     #expect(editor.hasMarkedText())
     #expect(!view.field.accessibilityPerformConfirm())
     let delegate = try #require(view.field.delegate)
@@ -632,12 +702,6 @@ func returnAndArrowsGoToTheInputMethodWhileTextIsMarked() throws {
     #expect(editor.hasMarkedText() && controller.isOpen && commits.isEmpty)
     editor.keyDown(with: try barKeyEvent("\r", keyCode: 36))
     #expect(commits.isEmpty && controller.isOpen)
-    editor.keyDown(with: try barKeyEvent("\u{F701}", keyCode: 125))
-    #expect(controller.selectedIndex == 0)
-    editor.keyDown(with: try barKeyEvent("\u{F700}", keyCode: 126))
-    #expect(controller.selectedIndex == 0)
-
-    // Once the composition ends, the same keys work again.
     editor.unmarkText()
     #expect(!editor.hasMarkedText())
     // The unhandled keys may have edited the field text (there is no real IME here); the

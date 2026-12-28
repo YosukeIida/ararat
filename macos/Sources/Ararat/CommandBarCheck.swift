@@ -164,7 +164,8 @@ extension Runtime {
       let bar = presenter.controller
       guard editor.hasMarkedText(), bar.result.rows.first?.title == "どら" else { return }
       let query = "どらえもん"
-      editor.setMarkedText(query, selectedRange: NSRange(location: query.utf16.count, length: 0), replacementRange: editor.markedRange())
+      let converted = NSAttributedString(string: query, attributes: [.underlineStyle: NSUnderlineStyle.thick.rawValue])
+      editor.setMarkedText(converted, selectedRange: NSRange(location: 0, length: converted.length), replacementRange: editor.markedRange())
       let rows = bar.result.rows
       let generation = bar.queryGeneration
       let selection = bar.selectedIndex
@@ -175,11 +176,19 @@ extension Runtime {
                        #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.cancelOperation(_:))] {
         editor.doCommand(by: selector)
       }
-      commandBarConditions["marked_commands"] = bar.isOpen && editor.hasMarkedText()
+      let stayed = bar.isOpen && editor.hasMarkedText()
         && bar.result.rows == rows && bar.selectedIndex == selection && bar.queryGeneration == generation
       editor.insertText(query, replacementRange: editor.markedRange())
       commandBarConditions["marked_commit"] = !editor.hasMarkedText() && editor.string == query
         && bar.query == query && bar.result.rows == rows && bar.selectedIndex == selection && bar.queryGeneration == generation
+      let raw = NSAttributedString(string: query, attributes: [.underlineStyle: NSUnderlineStyle.thick.rawValue])
+      editor.setMarkedText(raw, selectedRange: NSRange(location: raw.length, length: 0), replacementRange: NSRange(location: 0, length: raw.length))
+      let suggestion = Suggestion(title: "どらえもん 映画", subtitle: "", url: nil, key: nil,
+                                  target: .searchTerms(terms: "どらえもん 映画"), score: 0)
+      bar.updateSearchSuggestions([suggestion], generation: bar.queryGeneration)
+      key(125, chars: "\u{F701}", flags: [.function, .numericPad], panel: presenter.panel)
+      commandBarConditions["marked_commands"] = stayed && bar.isOpen && !editor.hasMarkedText()
+        && bar.query == query && bar.selectedIndex == 1
       guard setQuery("keyboard", presenter) else { return }
       step(5, "query history")
     case 5:

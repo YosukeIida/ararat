@@ -162,13 +162,35 @@ final class CommandFieldCell: NSTextFieldCell {
 final class CommandFieldEditor: NSTextView {
     var onMarkedTextChange: ((String) -> Void)?
     var wasMarkedBeforeKeyDown = false
+    private var unconverted = false
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        unconverted = Self.isUnconverted(string, selection: selectedRange)
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         onMarkedTextChange?(self.string)
     }
 
+    private static func isUnconverted(_ value: Any, selection: NSRange) -> Bool {
+        guard let text = value as? NSAttributedString, text.length > 0,
+              selection == NSRange(location: text.length, length: 0) else { return false }
+        let full = NSRange(location: 0, length: text.length)
+        var range = NSRange()
+        let attributes = text.attributes(at: 0, longestEffectiveRange: &range, in: full)
+        guard range == full, let underline = attributes[.underlineStyle] as? Int else { return false }
+        let clause = attributes[.markedClauseSegment]
+        return underline == NSUnderlineStyle.thick.rawValue && clause == nil
+            || underline == NSUnderlineStyle.single.rawValue && (clause == nil || clause as? Int == 0)
+    }
+
     override func keyDown(with event: NSEvent) {
+        if unconverted, hasMarkedText(), selectedRange() == NSRange(location: NSMaxRange(markedRange()), length: 0),
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+           event.keyCode == 125 || event.keyCode == 126 {
+            insertText((string as NSString).substring(with: markedRange()), replacementRange: markedRange())
+            inputContext?.discardMarkedText()
+            super.doCommand(by: event.keyCode == 125 ? #selector(NSResponder.moveDown(_:)) : #selector(NSResponder.moveUp(_:)))
+            return
+        }
         wasMarkedBeforeKeyDown = hasMarkedText()
         defer { wasMarkedBeforeKeyDown = false }
         super.keyDown(with: event)
