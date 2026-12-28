@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-28T20:58:46Z'
+updated_date: '2026-12-28T21:21:53Z'
 labels: []
 dependencies: []
 priority: medium
@@ -124,4 +124,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-29: owner の新しい希望（t27t 経由）: Netflix，Disney+，Prime Video なども全ての画質で再生したい．t27t で方式を検討中．**owner が結論を決めるまで，映像の実装は始めない**
 
 2026-12-29: 段階 4 の code を pstack/protected-media/work に合流（3ad681669）し，エンジンの build と試験を流している．その後，別の系統のレビュー
+
+2026-12-29: 段階 4 が届いた（ba96d7ee6．Rust 1,420 件合格）．レビュー中（protected-media-store-review，Claude xhigh）．エンジンの build と試験も進行中
 <!-- SECTION:NOTES:END -->
