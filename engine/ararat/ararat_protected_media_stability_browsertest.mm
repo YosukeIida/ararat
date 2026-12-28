@@ -335,7 +335,8 @@ class ProtectedMediaRecoveryTest : public ProtectedMediaStabilityTest {
   enum class Fault { kNone, kDelay, kFailure, kDisconnect, kCrash };
 
   void Recover(Fault fault) {
-    StartTrack(Playlist(60));
+    constexpr int kUnread = (kMediaSegments - 10) * kSegmentSeconds;
+    StartTrack(Playlist(kMediaSegments));
     ASSERT_TRUE(Wait(15, [&] { return Playing(1); }));
     ASSERT_NO_FATAL_FAILURE(CheckDrained());
     const base::ElapsedTimer incident;
@@ -343,11 +344,12 @@ class ProtectedMediaRecoveryTest : public ProtectedMediaStabilityTest {
       ASSERT_NO_FATAL_FAILURE(KillWebKit());
     } else {
       next_ = fault;
-      ASSERT_TRUE(content::ExecJs(tab(), "element.currentTime = 230"));
+      ASSERT_TRUE(content::ExecJs(tab(), content::JsReplace(
+                                             "element.currentTime = $1", kUnread)));
       ASSERT_TRUE(Wait(5, [&] { return next_ == Fault::kNone; }));
     }
     if (fault == Fault::kDelay) {
-      const bool resumed = Wait(15, [&] { return Playing(231); });
+      const bool resumed = Wait(15, [&] { return Playing(kUnread + 1); });
       GTEST_LOG_(INFO) << "Automatic recovery " << resumed << " after "
                        << incident.Elapsed();
       EXPECT_GE(incident.Elapsed(), base::Seconds(3));
