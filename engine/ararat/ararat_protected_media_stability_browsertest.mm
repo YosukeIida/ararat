@@ -1,0 +1,304 @@
+#include "ararat/core/ararat_protected_media_webkit_test.h"
+
+#include <libproc.h>
+#include <sys/resource.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <string>
+#include <string_view>
+
+#include "ararat/core/ararat_protected_media_test_counts.h"
+#include "base/command_line.h"
+#include "base/containers/span.h"
+#include "base/files/file.h"
+#include "base/files/file_util.h"
+#include "base/process/process.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/threading/thread_restrictions.h"
+#include "base/timer/elapsed_timer.h"
+#include "base/timer/timer.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_process_host.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/test/browser_test.h"
+
+namespace ararat::protected_media_test {
+namespace {
+
+int Setting(std::string_view name, int fallback) {
+  const auto* command = base::CommandLine::ForCurrentProcess();
+  if (!command->HasSwitch(name)) {
+    return fallback;
+  }
+  int value = 0;
+  return base::StringToInt(command->GetSwitchValueASCII(name), &value) ? value
+                                                                       : 0;
+}
+
+class ProtectedMediaStabilityTest : public ProtectedMediaBlobTest {
+ public:
+  ProtectedMediaStabilityTest() { record_requests_ = false; }
+
+  void TearDownOnMainThread() override {
+    sampling_.Stop();
+    {
+      base::ScopedAllowBlockingForTesting allow;
+      csv_.Close();
+    }
+    ProtectedMediaBlobTest::TearDownOnMainThread();
+  }
+
+ protected:
+  Counts Current() { return ReadCounts(tab()->GetPrimaryMainFrame()); }
+
+  void StartTrack(const std::string& playlist) {
+    StartBlob(playlist, base::StrCat({kSource, R"(
+      element.blob = url;
+      element.addEventListener('pause', () => element.seen.push('pause'));
+    )"}));
+  }
+
+  bool Playing(double position) {
+    return View() && wire_.moving && PageTime() >= position &&
+           Time() >= position && tab()->IsCurrentlyAudible();
+  }
+
+  void Seek(double target) {
+    ASSERT_TRUE(content::ExecJs(
+        tab(), content::JsReplace("element.currentTime = $1", target)));
+    ASSERT_TRUE(Wait(10, [&] {
+      return View() && wire_.moving && std::abs(PageTime() - target) < 1 &&
+             std::abs(Time() - target) < 1 &&
+             Run("return !element.seeking").ExtractBool();
+    }));
+  }
+
+  void CheckDrained() {
+    const Counts expected{.pages = 1};
+    ASSERT_TRUE(Wait(5, [&] { return Current() == expected; }));
+    EXPECT_TRUE(HasNothingPending());
+    EXPECT_EQ(InPage("Number(!endWait && !keysOfCdms.size && !sessions.size)"),
+              1);
+  }
+
+  void StartSampling(std::string_view name) {
+    const auto web = WebKitProcesses();
+    const auto gpu = WebKitProcesses("com.apple.WebKit.GPU.");
+    ASSERT_EQ(web.size(), 1u);
+    ASSERT_EQ(gpu.size(), 1u);
+    const int browser_pid = base::GetCurrentProcId();
+    pids_ = {browser_pid,
+             tab()->GetPrimaryMainFrame()->GetProcess()->GetProcess().Pid(),
+             web.front(), gpu.front()};
+    base::ScopedAllowBlockingForTesting allow;
+    auto dir = base::CommandLine::ForCurrentProcess()->GetSwitchValuePath(
+        "stability-csv-dir");
+    if (dir.empty()) {
+      ASSERT_TRUE(base::GetTempDir(&dir));
+    }
+    const auto file = dir.AppendASCII(
+        base::StrCat({name, "-", base::NumberToString(browser_pid), ".csv"}));
+    csv_ = base::File(file, base::File::FLAG_CREATE | base::File::FLAG_WRITE);
+    ASSERT_TRUE(csv_.IsValid());
+    GTEST_LOG_(INFO) << "Footprint CSV " << file.BaseName().value();
+    constexpr std::string_view header =
+        "ms,skips,browser_bytes,renderer_bytes,webcontent_bytes,gpu_bytes,"
+        "pages,cdms,sessions,pending,key_requests,key_timers,fetches\n";
+    ASSERT_TRUE(csv_.WriteAtCurrentPosAndCheck(base::as_byte_span(header)));
+    began_ = base::TimeTicks::Now();
+    ASSERT_NO_FATAL_FAILURE(Sample());
+    sampling_.Start(FROM_HERE, base::Seconds(1), this,
+                    &ProtectedMediaStabilityTest::Sample);
+  }
+
+  void Sample() {
+    const auto elapsed = base::TimeTicks::Now() - began_;
+    const Counts c = Current();
+    std::string row =
+        base::StrCat({base::NumberToString(elapsed.InMilliseconds()), ",",
+                      base::NumberToString(skips_)});
+    for (int pid : pids_) {
+      rusage_info_v4 usage{};
+      ASSERT_EQ(proc_pid_rusage(pid, RUSAGE_INFO_V4,
+                                reinterpret_cast<rusage_info_t*>(&usage)),
+                0);
+      ASSERT_GT(usage.ri_phys_footprint, 0u);
+      base::StrAppend(&row,
+                      {",", base::NumberToString(usage.ri_phys_footprint)});
+    }
+    for (size_t count : {c.pages, c.cdms, c.sessions, c.pending, c.key_requests,
+                         c.key_timers, c.fetches}) {
+      base::StrAppend(&row, {",", base::NumberToString(count)});
+    }
+    row += '\n';
+    base::ScopedAllowBlockingForTesting allow;
+    ASSERT_TRUE(csv_.WriteAtCurrentPosAndCheck(base::as_byte_span(row)));
+  }
+
+  int skips_ = 0;
+
+ private:
+  std::array<int, 4> pids_{};
+  base::File csv_;
+  base::TimeTicks began_;
+  base::RepeatingTimer sampling_;
+};
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, MANUAL_ContinuousPlayback) {
+  const int seconds = Setting("stability-seconds", 30);
+  ASSERT_GE(seconds, 6);
+  ASSERT_LE(seconds, 3600);
+  StartTrack(Playlist(kMediaSegments));
+  ASSERT_TRUE(Wait(15, [&] { return Playing(1); }));
+  ASSERT_NO_FATAL_FAILURE(StartSampling("playback"));
+
+  const int interval = std::min(60, seconds / 6);
+  int stops = 0;
+  int pauses = 0;
+  double worst = 0;
+  base::TimeDelta gap;
+  wire_.stops = 0;
+  wire_.longest_silence = base::TimeDelta();
+  const base::ElapsedTimer clock;
+  for (int i = 0; i < seconds; ++i) {
+    @autoreleasepool {
+      SCOPED_TRACE(i);
+      if (i % interval == 0) {
+        const int action = (i / interval) % 6;
+        switch (action) {
+          case 0:
+            tab()->WasHidden();
+            ASSERT_EQ(Run("return document.hidden"), true);
+            break;
+          case 1:
+            ASSERT_NO_FATAL_FAILURE(Seek(PageTime() + 12));
+            break;
+          case 2:
+            ASSERT_NO_FATAL_FAILURE(Seek(PageTime() - 12));
+            break;
+          case 3:
+            ASSERT_NO_FATAL_FAILURE(
+                Seek(PageTime() + ((i / interval) % 12 == 3 ? 240 : -240)));
+            break;
+          case 4: {
+            ASSERT_TRUE(content::ExecJs(tab(), "element.pause()"));
+            ASSERT_TRUE(Wait(5, [&] {
+              return !wire_.moving && InPage("video.paused") == 1;
+            }));
+            const double paused = PageTime();
+            Pass(0.5);
+            EXPECT_EQ(PageTime(), paused);
+            ASSERT_TRUE(content::ExecJs(tab(), "element.play()"));
+            ASSERT_TRUE(Wait(5, [&] { return Playing(paused + 0.1); }));
+            ++pauses;
+            break;
+          }
+          case 5:
+            tab()->WasShown();
+            ASSERT_EQ(Run("return document.hidden"), false);
+            break;
+        }
+        if (action >= 1 && action <= 4) {
+          wire_.stops = 0;
+          wire_.longest_silence = base::TimeDelta();
+        }
+      }
+      const double before = PageTime();
+      Pass(1);
+      const double progress = PageTime() - before;
+      worst = std::max(worst, Difference());
+      const auto silence = std::max(wire_.longest_silence,
+                                    base::TimeTicks::Now() - wire_.last_state);
+      gap = std::max(gap, silence);
+      stops = std::max(wire_.stops,
+                       progress < 0.5 || !tab()->IsCurrentlyAudible() ? 1 : 0);
+      if (stops || gap > base::Seconds(2) || worst > 1) {
+        ADD_FAILURE() << "second " << i << " stops " << stops << " progress "
+                      << progress << " s, max gap " << gap
+                      << ", max difference " << worst << " s";
+        break;
+      }
+    }
+  }
+  GTEST_LOG_(INFO) << "Playback " << clock.Elapsed() << " stops " << stops
+                   << " max gap " << gap << " max difference " << worst << " s";
+  EXPECT_EQ(Run("return element.seen.filter(e => e === 'pause').length"),
+            pauses);
+  EXPECT_FALSE(wire_.reported.contains("paused"));
+  EXPECT_FALSE(wire_.reported.contains("ended"));
+  EXPECT_FALSE(wire_.reported.contains("error"));
+  CheckDrained();
+  Sample();
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, MANUAL_RepeatedSkips) {
+  const int skips = Setting("stability-skips", 5);
+  ASSERT_GT(skips, 0);
+  ASSERT_LE(skips, 1000);
+  for (int i = 0; i <= skips; ++i) {
+    @autoreleasepool {
+      SCOPED_TRACE(i);
+      const int phase = i == skips ? 0 : i % 5;
+      const int segments = i == skips ? 4 : 6 + i % 3;
+      const double duration = segments * kSegmentSeconds;
+      if (i) {
+        ASSERT_TRUE(content::ExecJs(tab(), "window.previous = element"));
+        ASSERT_EQ(InPage("Number(!!(window.previous = video))"), 1);
+      }
+      const base::ElapsedTimer clock;
+      StartTrack(Playlist(
+          segments, phase == 3 ? "https://media.example/slow.mp4" : kMedia,
+          phase == 4 ? kKey : ""));
+      if (phase == 3) {
+        ASSERT_TRUE(Wait(10, [&] {
+          return Current().fetches > 0 &&
+                 InPage("Number(video && video !== previous && !!endWait)") ==
+                     1;
+        }));
+        EXPECT_EQ(Run("return element.readyState"), 0);
+      } else if (phase == 4) {
+        ASSERT_TRUE(Wait(10, [&] {
+          return Current().key_requests > 0 && Seen().contains("webkitneedkey");
+        }));
+      } else {
+        ASSERT_TRUE(Wait(15, [&] { return Playing(0.4); }));
+        ASSERT_NEAR(InPage("video.duration"), duration, 0.1);
+        ASSERT_NEAR(Run("return element.duration").ExtractDouble(), duration,
+                    0.1);
+        if (!i) {
+          ASSERT_NO_FATAL_FAILURE(StartSampling("skips"));
+        }
+        ASSERT_NO_FATAL_FAILURE(CheckDrained());
+      }
+      if (i) {
+        ++skips_;
+        EXPECT_EQ(InPage(R"(Number(previous !== video && previous.paused &&
+                                    !previous.hasAttribute('src')))"),
+                  1);
+        ASSERT_TRUE(
+            content::ExecJs(tab(), "URL.revokeObjectURL(previous.blob)"));
+        GTEST_LOG_(INFO) << "Skip " << i << " phase " << phase
+                         << " ready after " << clock.Elapsed();
+      }
+      if (phase == 1 || phase == 2) {
+        ASSERT_NO_FATAL_FAILURE(
+            Seek(phase == 1 ? duration / 2 : duration - 1.5));
+        EXPECT_TRUE(tab()->IsCurrentlyAudible());
+      }
+    }
+  }
+  const double before = PageTime();
+  Pass(3.5);
+  EXPECT_TRUE(Playing(before + 3));
+  EXPECT_LE(Difference(), 1);
+  EXPECT_NEAR(InPage("video.duration"), 4 * kSegmentSeconds, 0.1);
+  EXPECT_EQ(Seen(), "");
+  CheckDrained();
+  Sample();
+}
+
+}
+}

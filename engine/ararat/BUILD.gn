@@ -204,9 +204,20 @@ test("protected_media_unittests") {
   data_deps = [ "//content/shell:pak" ]
 }
 
+source_set("protected_media_test_counts") {
+  testonly = true
+  sources = [
+    "ararat_protected_media_test_counts.cc",
+    "ararat_protected_media_test_counts.h",
+  ]
+  cflags_cc = [ "-fno-access-control" ]
+  deps = [ ":protected_media_browser" ]
+}
+
 test("protected_media_browser_tests") {
   sources = [
     "ararat_protected_media_browsertest.cc",
+    "ararat_protected_media_stability_browsertest.mm",
     "ararat_protected_media_webkit_browsertest.mm",
     "ararat_protected_media_webkit_test.h",
   ]
@@ -216,6 +227,7 @@ test("protected_media_browser_tests") {
     ":protected_media_browser",
     ":protected_media_sites",
     ":protected_media_tab",
+    ":protected_media_test_counts",
     ":protected_media_test_support",
     "//base",
     "//base/test:test_support",

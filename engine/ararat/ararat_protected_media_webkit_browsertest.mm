@@ -679,21 +679,19 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, PlaysPausesSeeksAndEnds) {
 
 void ProtectedMediaBlobTest::StartBlob(const std::string& playlist,
                                        std::string_view attach) {
-  ASSERT_TRUE(
-      content::ExecJs(tab(), content::JsReplace(base::StrCat({R"(
-            window.element = document.createElement('audio');
-            element.seen = [];
-            for (const type of ['ended', 'error', 'webkitneedkey']) {
-              element.addEventListener(
-                  type, () => element.seen.push(type), true);
-            }
-            const type = 'application/vnd.apple.mpegurl';
-            const url = URL.createObjectURL(new Blob([$1], {type}));
-          )",
-                                                              attach, R"(
-            void element.play().catch(() => {});
-          )"}),
-                                                playlist)));
+  const std::string script = base::StrCat({R"({
+    const element = window.element = document.createElement('audio');
+    element.seen = [];
+    for (const type of ['ended', 'error', 'webkitneedkey']) {
+      element.addEventListener(type, () => element.seen.push(type), true);
+    }
+    const type = 'application/vnd.apple.mpegurl';
+    const url = URL.createObjectURL(new Blob([$1], {type}));
+  )", attach, R"(
+    void element.play().catch(() => {});
+  })"});
+  const bool started = content::ExecJs(tab(), content::JsReplace(script, playlist));
+  ASSERT_TRUE(started);
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaBlobTest, PlaysPausesAndEnds) {
