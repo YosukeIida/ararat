@@ -1950,11 +1950,19 @@ fn repair_keeps_private_rows_through_retry_and_rejoin() -> Result<()> {
     let review = creator.preview(&backup, &Default::default())?;
     assert_eq!(review.choices.keep_local, first.local_only);
     assert_eq!(review.review()?["saved_local"].as_array().unwrap().len(), 3);
+    let info = review.review()?;
+    let rows = info["local_rows"].as_array().unwrap();
+    assert!(rows.iter().any(|r| r["url"] == "https://spec.test/" && r["kept"] == true));
+    assert!(rows.iter().any(|r| r["url"] == "https://one.test/" && r["kept"] == true));
     assert_eq!(review.added.iter().filter(|key| key.kind == "item").count(), 1);
     let mut choices = review.choices;
     assert!(choices.keep_local.remove(&tab));
     let shared = creator.preview(&backup, &choices)?;
     assert!(shared.added.contains(&tab));
+    let there = published_join(State::default(), &Workspace::default(), &shared)?;
+    let sent = crate::sync::initial::remote_records(&there);
+    assert!(sent.values().any(|raw| String::from_utf8_lossy(raw).contains("one.test")));
+    assert!(sent.values().all(|raw| !String::from_utf8_lossy(raw).contains("spec.test")));
     creator.install(&store, &backup, &choices, shared.approved_content)?;
     assert_eq!(local_keys(&db)?, shared.local_only);
     Ok(())

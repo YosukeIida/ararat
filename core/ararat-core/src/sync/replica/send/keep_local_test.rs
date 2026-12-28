@@ -5,6 +5,10 @@ use crate::storage::Store;
 use crate::sync::initial::{Choices, Mapping};
 
 fn with_private_roots(edit: impl FnOnce(&Store, &mut Workspace, &Mapping, &str, &str) -> Result<()>) -> Result<()> {
+    check_private_roots(false, edit)
+}
+
+fn check_private_roots(include: bool, edit: impl FnOnce(&Store, &mut Workspace, &Mapping, &str, &str) -> Result<()>) -> Result<()> {
     let (mut local, tab) = removed_space_workspace();
     local.create_folder("folder", "Private", "home:pinned", 0, &[]).unwrap();
     local.create_tab("w", "https://pane.test/").unwrap();
@@ -40,6 +44,19 @@ fn with_private_roots(edit: impl FnOnce(&Store, &mut Workspace, &Mapping, &str, 
     edit(&store, &mut local, &review.mapping, &tab, &pane)?;
     drop(store);
     let (store, mut local) = Store::open_pinned(&path, None, pins).unwrap();
+    if include {
+        let selected = BTreeSet::from([Key::v1("item", &tab)]);
+        let review = store.include_local(selected.clone(), None)?;
+        let rows = review["rows"].as_array().unwrap();
+        let send: Vec<_> = rows.iter().filter(|row| row["kept"] == false).collect();
+        assert_eq!(send.len(), 1);
+        assert_eq!(send[0]["name"], "Shared again");
+        assert_eq!(send[0]["url"], "https://updated.test/");
+        assert_eq!(send[0]["space"], "home");
+        assert_eq!(store.local_sync_rows()?.as_array().unwrap().len(), rows.len());
+        store.include_local(selected, Some(review["approval"].as_str().unwrap().into()))?;
+        assert_eq!(store.local_sync_rows()?.as_array().unwrap().len(), rows.len() - 1);
+    }
     store.write_confirmed(local.rename_space("home", "Shared edit").unwrap())?;
     store.with_replica(|mac| {
         let now = 1_900_000_000;
@@ -53,7 +70,12 @@ fn with_private_roots(edit: impl FnOnce(&Store, &mut Workspace, &Mapping, &str, 
         assert_eq!(home.title, "Shared edit");
         let item: records::ItemBody = serde_json::from_slice(&shared[&Key::v1("item", &tab)])?;
         assert_eq!(item.membership.parent.as_deref(), Some("home:today"));
-        assert_eq!(item.title, None);
+        assert_eq!(item.title.as_deref(), include.then_some("Shared again"));
+        if include {
+            let here: records::ItemBody = serde_json::from_slice(&records::project(&local)?[&Key::v1("item", &tab)])?;
+            assert_eq!(item.kind, here.kind);
+            assert_eq!(item.membership.order, here.membership.order);
+        }
         for key in shared.keys() {
             match key.kind.as_str() {
                 "item" | "last_selected" => assert_eq!(key.id, tab),
@@ -64,6 +86,17 @@ fn with_private_roots(edit: impl FnOnce(&Store, &mut Workspace, &Mapping, &str, 
             }
         }
         Ok(())
+    })
+}
+
+#[test]
+fn include_a_tab_after_leaving_a_private_split_and_restarting() -> Result<()> {
+    check_private_roots(true, |store, local, _, tab, pane| {
+        store.write_confirmed(local.make_split(tab, pane, SplitSide::Right).unwrap().0)?;
+        store.write_confirmed(local.set_tab_url(tab, "https://updated.test/").unwrap())?;
+        store.write_confirmed(local.separate_pane(tab).unwrap())?;
+        store.write_confirmed(local.move_item(tab, "home:today", 0, false).unwrap())?;
+        store.write_confirmed(local.rename_tab(tab, "Shared again").unwrap())
     })
 }
 

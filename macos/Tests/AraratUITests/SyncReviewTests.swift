@@ -163,6 +163,7 @@ import Testing
     let json = """
     {"mapping_options":{"local":{"profiles":[]},"shared":{"profiles":[]}},"profiles":{},
      "missing":[],"summary":[],"questions":[],"oversized":[],"blockers":[],"choices":\(try choices.json()),
+     "local_rows":[{"key":{"kind":"item","schema":1,"id":"one"},"name":"One","kind":"Tab","url":"https://one.test/","kept":true}],
      "saved_local":[{"key":{"kind":"settings","schema":1,"id":"workspace"},"name":"Settings"},
                     {"key":{"kind":"item","schema":1,"id":"one"},"name":"tab One"}]}
     """
@@ -177,7 +178,7 @@ import Testing
         let children = element.value(forKey: "accessibilityChildren") as? [NSObject] ?? []
         return children.lazy.compactMap { button($0, named: name) }.first
     }
-    for title in ["Include Settings Again", "Keep Settings on This Mac"] {
+    for title in ["Include Settings Again", "Keep Settings on This Mac", "Include All Again"] {
         let host = NSHostingView(rootView: SyncReviewCard(preview: preview, notice: nil, choices: choices,
                                                           update: { choices = $0 }, later: {}, approve: {}))
         window.contentView = host
@@ -188,8 +189,8 @@ import Testing
         }
         let control = try #require(button(host, named: title))
         #expect((control as AnyObject).accessibilityPerformPress?() == true)
-        #expect(choices.keepLocal.contains(settings) == title.hasPrefix("Keep"))
-        #expect(choices.keepLocal.contains(tab))
+        #expect(choices.keepLocal.contains(settings) == (title != "Include Settings Again"))
+        #expect(choices.keepLocal.contains(tab) == (title != "Include All Again"))
         #expect(choices.inputs["keep_local"] == "saved")
     }
 }
@@ -601,4 +602,29 @@ private func keptProfile(_ label: String, spaces: Int = 0, tabs: Int = 0, folder
     #expect(choices.kept == ["third": ""] && choices.profiles == ["second": "live"])
     choices.share(deleted: "third", shared: false)
     #expect(try !choices.json().contains("kept"))
+}
+
+@Test @MainActor func onlyOnThisMacGroupsRowsAndCancelsSharing() throws {
+    let data = """
+    {"approval":"review","rows":[
+        {"key":{"kind":"item","schema":1,"id":"one"},"name":"Plan","kind":"Tab","url":"https://plan.test/","space":"a","group":"Work","kept":false},
+        {"key":{"kind":"item","schema":1,"id":"two"},"name":"Notes","kind":"Folder","space":"a","group":"Work","kept":true},
+        {"key":{"kind":"space","schema":1,"id":"b"},"name":"Home","kind":"Space","space":"b","group":"Home","kept":true}
+    ]}
+    """
+    let review = try JSONDecoder().decode(LocalSyncReview.self, from: Data(data.utf8))
+    let list = LocalSyncList(rows: review.rows)
+    #expect(list.groups.map { $0.map(\.label) } == [["Space · Home"], ["Tab · Plan", "Folder · Notes"]])
+    #expect(review.sending.map(\.url) == ["https://plan.test/"])
+    #expect(review.staying.map(\.name) == ["Notes", "Home"])
+    var sends = 0
+    for response in [NSApplication.ModalResponse.alertSecondButtonReturn, .alertFirstButtonReturn] {
+        review.confirm(review.sending.map(\.key), presentSheet: { alert, complete in
+            #expect(alert.buttons.map(\.title) == ["Include Again", "Cancel"])
+            complete(response)
+        }) { sends += 1 }
+        #expect(sends == (response == .alertFirstButtonReturn ? 1 : 0))
+    }
+    let message = "Items changed. Review them again before sharing."
+    #expect(LocalSyncReview.failure(CoreError.Store(message: message)).informativeText == message)
 }

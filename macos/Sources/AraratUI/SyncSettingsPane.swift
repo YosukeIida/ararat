@@ -165,6 +165,7 @@ final class SyncSettingsModel: ObservableObject {
     var announceOperation: @MainActor (String) -> Void = SyncSettingsModel.announce
     @Published var choices = SyncSettingsChoices()
     @Published var oversized: [OversizedRecord] = []
+    @Published var localRows: [LocalSyncRow] = []
     @Published var provision: (SyncProvision, SyncDeployment)?
     @Published var invite: WorkspaceSyncInvite?
     @Published var pairApproval: String?
@@ -222,6 +223,7 @@ final class SyncSettingsModel: ObservableObject {
                     self.rootMode = nil
                 }
                 self.status = status
+                if status.active && status.damage == nil { self.refreshLocalRows() }
             case .preview(let preview, let answers, let changed):
                 do {
                     self.choices = try SyncSettingsChoices.restored(preview, answers: answers)
@@ -271,13 +273,27 @@ final class SyncSettingsModel: ObservableObject {
         }
     }
 
+    func refreshLocalRows() {
+        sync.perform({ try LocalSyncRow.load($0) }) { [weak self] result in
+            do { self?.localRows = try result.get() }
+            catch { self?.error = (error as? CoreError)?.storeMessage ?? error.localizedDescription }
+        }
+    }
+
+    func includeAgain(_ keys: [SyncRecordKey]) {
+        guard let window = windowAnchor?.window else { return }
+        LocalSyncReview.present(keys, sync: sync, in: window) { [weak self] in self?.refreshLocalRows() }
+    }
+
     func beginCreation(_ mode: RootMode, deployment: SyncDeployment? = nil) {
         provision = nil
         rootMode = mode
         choices = SyncSettingsChoices()
-        run({ try JSONDecoder().decode([OversizedRecord].self, from: Data($0.preflight().utf8)) }) {
-            self.oversized = $0
-            if $0.isEmpty, let deployment { self.createRequest(deployment) }
+        run({ sync in
+            (try JSONDecoder().decode([OversizedRecord].self, from: Data(sync.preflight().utf8)), try LocalSyncRow.load(sync))
+        }) { result in
+            (self.oversized, self.localRows) = result
+            if self.oversized.isEmpty, let deployment { self.createRequest(deployment) }
         }
     }
 
@@ -802,6 +818,12 @@ struct SyncSettingsPane: View {
                 }
             }
             else if model.status.active {
+                if !model.localRows.isEmpty && model.status.damage == nil {
+                    card("Only on This Mac") {
+                        Button("Include All Again…") { model.includeAgain(model.localRows.map(\.key)) }
+                        LocalSyncList(rows: model.localRows, include: model.includeAgain)
+                    }
+                }
                 deviceCard
             }
             else if (model.status.canSetUp || model.status.canRejoin) && !model.status.receiving {
@@ -996,6 +1018,10 @@ struct SyncSettingsPane: View {
 
     @ViewBuilder private var createControls: some View {
         let restart = model.rootMode == .restart
+        if restart && !model.localRows.isEmpty {
+            Text("These items will stay on this Mac when you start the new group.").fontWeight(.medium)
+            LocalSyncList(rows: model.localRows)
+        }
         if restart && model.provision == nil {
             Text("Enter the new deployment generation from your sync server operator.")
             deploymentFields

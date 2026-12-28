@@ -1,0 +1,282 @@
+mod sync_support;
+#[path = "sync_world/replica.rs"]
+mod sync_world;
+use ararat_core::{model::*, sync::wire::Key};
+use serde_json::Value;
+use std::collections::BTreeSet;
+use sync_world::*;
+
+fn hide(mac: &Mac, kind: &str, id: &str) {
+    rusqlite::Connection::open(&mac.path)
+        .unwrap()
+        .execute("INSERT OR IGNORE INTO sync_local_key VALUES (?1,?2)", [kind, id])
+        .unwrap();
+}
+
+fn rows(mac: &Mac) -> Vec<Value> {
+    mac.store().local_sync_rows().unwrap().as_array().unwrap().clone()
+}
+
+fn all(mac: &Mac) -> BTreeSet<Key> {
+    rows(mac)
+        .iter()
+        .map(|r| serde_json::from_value(r["key"].clone()).unwrap())
+        .collect()
+}
+
+fn include(mac: &mut Mac, s: BTreeSet<Key>) -> Value {
+    let review = mac.store().include_local(s.clone(), None).unwrap();
+    mac
+        .store()
+        .include_local(s, Some(review["approval"].as_str().unwrap().into()))
+        .unwrap()
+}
+
+fn private_space(world: &mut World) -> (Id, Id, Id, Id) {
+    let mac = &mut world.macs[0];
+    hide(mac, "space", "private");
+    mac.edit(|w| w.create_space("w", "Private", "private").unwrap());
+    mac.edit(|w| w.create_folder("pf", "PF", "private:pinned", 0, &[]).unwrap());
+    let a = mac.open_tab("https://a.secret/");
+    mac.edit(|w| w.move_item(&a, "pf", 0, false).unwrap());
+    let b = mac.open_tab("https://b.secret/");
+    let c = mac.open_tab("https://c.secret/");
+    mac.edit(|w| w.make_split(&b, &c, SplitSide::Right).unwrap().0);
+    let d = mac.open_tab("https://d.secret/");
+    mac.edit(|w| w.archive_item(&d).unwrap());
+    (a, b, c, d)
+}
+
+fn remove(world: &mut World, i: usize, tab: &str) {
+    world.macs[i].edit(|w| w.archive_item(tab).unwrap());
+    world.macs[i].edit(|w| w.delete_archive_item(tab).unwrap());
+}
+
+#[test]
+fn sharing_again_survives_deletion_but_an_ordinary_rename_does_not() {
+    for control in [false, true] {
+        for unloaded in [false, true] {
+            for order in ["received-first", "deleted-first", "included-first"] {
+                let (mut world, tab) = World::with_shared_tab();
+                let mac = &mut world.macs[0];
+                if !control {
+                    hide(mac, "item", "pf");
+                    mac.edit(|w| w.create_folder("pf", "PF", "home:pinned", 0, &[]).unwrap());
+                    mac.edit(|w| w.move_item(&tab, "pf", 0, false).unwrap());
+                    mac.edit(|w| w.rename_tab(&tab, "Kept here").unwrap());
+                }
+                mac.open_tab("https://other.test/");
+                world.settle().unwrap();
+                if unloaded {
+                    world.reopen(0);
+                }
+                if order != "included-first" {
+                    remove(&mut world, 1, &tab);
+                    world.send(1);
+                }
+                if order == "received-first" {
+                    world.settle().unwrap();
+                }
+                if control {
+                    if order != "received-first" {
+                        world.macs[0].edit(|w| w.rename_tab(&tab, "Kept here").unwrap());
+                    }
+                } else {
+                    let s = all(&world.macs[0]);
+                    include(&mut world.macs[0], s);
+                }
+                if order == "included-first" {
+                    remove(&mut world, 1, &tab);
+                    world.send(1);
+                }
+                world.converge().unwrap();
+                for mac in &world.macs {
+                    assert_eq!(
+                        mac.workspace.items.contains_key(&tab),
+                        !control,
+                        "{order} unloaded={unloaded}"
+                    );
+                    if !control {
+                        assert_eq!(mac.workspace.items[&tab].title.as_deref(), Some("Kept here"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn deleted_profile_keeps_the_space_local() {
+    let mut world = World::new(2);
+    let mac = &mut world.macs[0];
+    hide(mac, "space", "private");
+    mac.edit(|w| w.create_space_in_profile_ops("Private", "private", SECOND).unwrap());
+    mac.reload();
+    mac.edit(|w| w.show_space("w", "private").unwrap());
+    let t = mac.open_tab("https://t.secret/");
+    world.settle().unwrap();
+    world.delete_second_profile(1).unwrap();
+    world.settle().unwrap();
+    let s = all(&world.macs[0]);
+    let review = include(&mut world.macs[0], s);
+    let space = review["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "Space")
+        .unwrap();
+    assert_eq!(space["kept"], true);
+    assert!(space["reason"].as_str().unwrap().contains("profile"));
+    world.settle().unwrap();
+    assert!(world.macs[0].workspace.spaces.iter().any(|s| s.id == "private"));
+    assert!(world.macs[0].workspace.items.contains_key(&t));
+}
+
+#[test]
+fn unrelated_receive_preserves_approval() {
+    let (mut world, _) = World::with_shared_tab();
+    private_space(&mut world);
+    world.settle().unwrap();
+    let s = all(&world.macs[0]);
+    let a = world.macs[0].store().include_local(s.clone(), None).unwrap();
+    world.macs[1].open_tab("https://unrelated.test/");
+    world.settle().unwrap();
+    world.macs[0]
+        .store()
+        .include_local(s, Some(a["approval"].as_str().unwrap().into()))
+        .unwrap();
+    world.converge().unwrap();
+}
+
+#[test]
+fn include_all_reaches_nested_panes() {
+    let mut world = World::new(2);
+    hide(&world.macs[0], "space", "private");
+    let mac = &mut world.macs[0];
+    mac.edit(|w| w.create_space("w", "Private", "private").unwrap());
+    let a = mac.open_tab("https://a.secret/");
+    let b = mac.open_tab("https://b.secret/");
+    let c = mac.open_tab("https://c.secret/");
+    mac.edit(|w| w.make_split(&a, &b, SplitSide::Right).unwrap().0);
+    let inner = mac.workspace.items[&a].membership.parent.clone().unwrap();
+    let d = mac.open_tab("https://d.secret/");
+    mac.edit(|w| w.make_split(&c, &d, SplitSide::Right).unwrap().0);
+    let outer = mac.workspace.items[&c].membership.parent.clone().unwrap();
+    mac.edit(|w| {
+        let mut i = w.items[&inner].clone();
+        i.membership.parent = Some(outer.clone());
+        let op = Op::Put(Record::Item(i));
+        w.apply(&op);
+        vec![op]
+    });
+    let s = all(&world.macs[0]);
+    include(&mut world.macs[0], s);
+    world.converge().unwrap();
+    for id in [a, b, c, d] {
+        assert!(world.macs[1].workspace.items.contains_key(&id));
+    }
+}
+
+#[test]
+fn settings_and_routes_require_separate_selection_after_sharing_a_space() {
+    use ararat_core::routing::{Destination, SpaceTarget};
+    let (mut world, _) = World::with_shared_tab();
+    private_space(&mut world);
+    let mac = &mut world.macs[0];
+    let to = Destination::Space(SpaceTarget::Space("private".into()));
+    let ru = rule(&mac.workspace, "secret-rule".into(), &to);
+    mac.edit(|w| w.add_rule(ru).unwrap());
+    mac.edit(|w| w.set_default_destination(to).unwrap());
+    mac.edit(|w| w.set_little_window_open_in(LittleWindowOpenIn::Space("private".into())));
+    world.settle().unwrap();
+    let s = BTreeSet::from([Key::v1("space", "private")]);
+    include(&mut world.macs[0], s);
+    world.settle().unwrap();
+    let s: BTreeSet<_> = all(&world.macs[0])
+        .into_iter()
+        .filter(|k| matches!(k.kind.as_str(), "settings" | "routing_rule" | "routing_default"))
+        .collect();
+    assert_eq!(s.len(), 3);
+    for key in &s {
+        assert_ne!(world.macs[0].local().get(key), world.macs[1].shared().get(key));
+    }
+    include(&mut world.macs[0], s.clone());
+    world.settle().unwrap();
+    for key in &s {
+        assert_eq!(world.macs[0].local().get(key), world.macs[1].shared().get(key));
+    }
+    assert!(all(&world.macs[0]).is_disjoint(&s));
+}
+
+#[test]
+fn sharing_again_replaces_the_live_copy_even_after_a_restart() {
+    let (mut world, tab) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    hide(mac, "item", &tab);
+    mac.edit(|w| w.rename_tab(&tab, "Kept here").unwrap());
+    world.macs[1].edit(|w| w.rename_tab(&tab, "Remote").unwrap());
+    world.send(1);
+    let selected = all(&world.macs[0]);
+    include(&mut world.macs[0], selected);
+    world.reopen(0);
+    world.converge().unwrap();
+    for mac in &world.macs {
+        assert_eq!(mac.workspace.items[&tab].title.as_deref(), Some("Kept here"));
+    }
+}
+
+#[test]
+fn sharing_requires_another_review_when_a_staying_row_changes() {
+    let mut world = World::new(2);
+    let (tab, _, _, _) = private_space(&mut world);
+    let mac = &mut world.macs[0];
+    let selected = BTreeSet::from([Key::v1("space", "private")]);
+    let review = mac.store().include_local(selected.clone(), None).unwrap();
+    mac.edit(|w| w.rename_tab(&tab, "Different").unwrap());
+    assert!(
+        mac.store()
+            .include_local(selected, Some(review["approval"].as_str().unwrap().into()))
+            .is_err()
+    );
+    assert!(mac.store().sync_kept_here("space".into(), "private".into()).unwrap());
+}
+
+#[test]
+fn finishing_an_earlier_upload_preserves_approval() {
+    let (mut world, _) = World::with_shared_tab();
+    let (_, _, _, d) = private_space(&mut world);
+    world.settle().unwrap();
+    include(&mut world.macs[0], BTreeSet::from([Key::v1("space", "private")]));
+    let s = BTreeSet::from([Key::v1("item", &d)]);
+    let r = world.macs[0].store().include_local(s.clone(), None).unwrap();
+    world.settle().unwrap();
+    world.macs[0]
+        .store()
+        .include_local(s, Some(r["approval"].as_str().unwrap().into()))
+        .unwrap();
+    world.settle().unwrap();
+    assert!(world.macs[1].workspace.items.contains_key(&d));
+}
+
+#[test]
+fn a_profile_deleted_before_delivery_keeps_the_space_local() {
+    let mut world = World::new(2);
+    let mac = &mut world.macs[0];
+    hide(mac, "space", "private");
+    mac.edit(|w| w.create_space_in_profile_ops("Private", "private", SECOND).unwrap());
+    mac.reload();
+    mac.edit(|w| w.show_space("w", "private").unwrap());
+    let tab = mac.open_tab("https://private.test/");
+    world.settle().unwrap();
+    let selected = all(&world.macs[0]);
+    include(&mut world.macs[0], selected);
+    world.delete_second_profile(1).unwrap();
+    world.send(1);
+    world.settle().unwrap();
+    world.reopen(0);
+    assert!(world.macs[0].workspace.spaces.iter().any(|s| s.id == "private"));
+    assert!(world.macs[0].workspace.items.contains_key(&tab));
+    assert!(all(&world.macs[0]).contains(&Key::v1("space", "private")));
+    assert!(!world.macs[1].workspace.items.contains_key(&tab));
+    world.assert_both_still_send();
+}

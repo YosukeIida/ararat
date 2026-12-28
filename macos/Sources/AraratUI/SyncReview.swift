@@ -76,6 +76,7 @@ struct SyncReview: Decodable {
     let blockers: [String]
     var kept_profiles: [String: KeptProfile]?
     var saved_local: [SavedLocal]?
+    var local_rows: [LocalSyncRow]?
 
     var deletedProfiles: [(id: String, profile: KeptProfile)] {
         (kept_profiles ?? [:]).map { (id: $0.key, profile: $0.value) }
@@ -139,6 +140,17 @@ struct SyncReviewCard: View {
                     }
                     ForEach(data.oversized, id: \.key) { record in
                         OversizedNotice(record: record) { change { $0.exclude(record) } }
+                    }
+                    if let rows = data.local_rows, !rows.isEmpty {
+                        if rows.contains(where: \.kept) {
+                            Text("Keep on This Mac").fontWeight(.medium)
+                            LocalSyncList(rows: rows.filter(\.kept))
+                            Button("Include All Again") { change { $0.keepLocal.subtract(rows.map(\.key)) } }
+                        }
+                        if rows.contains(where: { !$0.kept }) {
+                            Text("Include in Sync Again").fontWeight(.medium)
+                            LocalSyncList(rows: rows.filter { !$0.kept })
+                        }
                     }
                     ForEach(data.saved_local ?? [], id: \.key) { record in
                         if choices.keepLocal.contains(record.key) {

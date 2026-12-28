@@ -1,4 +1,5 @@
 use super::*;
+use crate::sync::store::local_keys;
 use crate::storage::Store;
 use crate::sync::initial::Choices;
 use std::sync::Arc;
@@ -99,5 +100,77 @@ fn every_tab_can_be_included_again_after_unreadable_exclusions() -> Result<()> {
     for id in ["split", "one", "two"] {
         assert!(review.added.contains(&Key::v1("item", id)));
     }
+    Ok(())
+}
+
+#[test]
+fn including_a_moved_folder_keeps_its_private_child_through_repair_and_restart() -> Result<()> {
+    let mut ws = first_join_workspace();
+    ws.rename_tab("spec", "Secret tab").unwrap();
+    let choices = Choices { keep_local: BTreeSet::from([Key::v1("item", "folder"), Key::v1("item", "spec")]), ..Default::default() };
+    let (_dir, path, pins, writer, first) = joined(&ws, choices)?;
+    let db = Connection::open(&path)?;
+    db.execute_batch("UPDATE sync_replica SET anchor=x'ff'")?;
+    let (store, _) = Store::open_pinned(&path, None, pins.clone()).unwrap();
+    store.repair_replica(Some(writer), LocalDamage::Position)?;
+    let folder = Key::v1("item", &first.mapping.id("folder"));
+    let tab = Key::v1("item", &first.mapping.id("spec"));
+    let mut local = store.replica_local()?;
+    store.write_confirmed(local.move_item(&folder.id, "home:pinned", 0, false).unwrap())?;
+    let blocked = store.include_local(BTreeSet::from([tab.clone()]), None)?;
+    assert!(blocked["rows"].as_array().unwrap().iter().all(|r| r["kept"] == true && r["space"] == "home"));
+    let selected = BTreeSet::from([folder.clone()]);
+    let review = store.include_local(selected.clone(), None)?;
+    let token = review["approval"].as_str().unwrap().to_string();
+    let before = captured(&db, 0)?.len();
+    db.execute_batch("CREATE TRIGGER interrupt BEFORE DELETE ON sync_local_key BEGIN SELECT RAISE(ABORT,'stop'); END;")?;
+    assert!(store.include_local(selected.clone(), Some(token.clone())).is_err());
+    assert_eq!(captured(&db, 0)?.len(), before);
+    assert!(local_keys(&db)?.contains(&folder));
+    db.execute_batch("DROP TRIGGER interrupt")?;
+    store.write_confirmed(local.rename_folder(&folder.id, "Updated").unwrap())?;
+    assert!(store.include_local(selected.clone(), Some(token)).is_err());
+    let review = store.include_local(selected.clone(), None)?;
+    store.include_local(selected, Some(review["approval"].as_str().unwrap().into()))?;
+    drop(store);
+    let (store, mut local) = Store::open_pinned(&path, None, pins).unwrap();
+    assert!(!local_keys(&db)?.contains(&folder));
+    assert!(local_keys(&db)?.contains(&tab));
+    let mut published = first;
+    published.batches = store.with_replica(|mac| Ok(mac.image.queue.iter().map(|i| i.ops.clone()).collect()))?;
+    let other = published_join(State::default(), &Workspace::default(), &published)?;
+    let rows = crate::sync::initial::remote_records(&other);
+    assert!(!rows.contains_key(&tab));
+    for raw in rows.values() {
+        let text = String::from_utf8_lossy(raw);
+        assert!(!text.contains("Secret tab") && !text.contains("spec.test"));
+    }
+    let there = other.workspace(&local)?;
+    assert_eq!(there.items[&folder.id].title, local.items[&folder.id].title);
+    assert_eq!(there.items[&folder.id].membership.parent, local.items[&folder.id].membership.parent);
+    assert_eq!(there.items[&folder.id].membership.order, local.items[&folder.id].membership.order);
+    store.write_confirmed(local.delete_folder(&folder.id).unwrap())?;
+    assert!(store.local_sync_rows()?.as_array().unwrap().iter().any(|r| r["name"] == "Secret tab"));
+    assert!(local_keys(&db)?.contains(&tab));
+    Ok(())
+}
+
+#[test]
+fn including_a_space_skips_only_the_page_that_is_too_large() -> Result<()> {
+    let choices = Choices { keep_local: BTreeSet::from([Key::v1("space", "extra")]), ..Default::default() };
+    let (_dir, path, pins, _, first) = joined(&first_join_workspace(), choices)?;
+    let (store, mut local) = Store::open_pinned(&path, None, pins).unwrap();
+    let id = first.mapping.id("spec");
+    store.write_confirmed(local.set_tab_url(&id, &format!("https://large.test/{}", "x".repeat(1024 * 1024))).unwrap())?;
+    let selected: BTreeSet<Key> = store.local_sync_rows()?.as_array().unwrap().iter()
+        .filter(|row| row["space"] == first.mapping.id("extra"))
+        .map(|row| serde_json::from_value(row["key"].clone()).unwrap()).collect();
+    let review = store.include_local(selected.clone(), None)?;
+    let rows = review["rows"].as_array().unwrap();
+    assert!(rows.iter().any(|row| row["key"]["id"] == id && row["oversized"].is_object() && row["kept"] == true));
+    assert!(rows.iter().any(|row| row["kind"] == "Folder" && row["kept"] == false));
+    store.include_local(selected, Some(review["approval"].as_str().unwrap().into()))?;
+    assert!(store.sync_kept_here("item".into(), id)?);
+    assert!(!store.sync_kept_here("space".into(), first.mapping.id("extra"))?);
     Ok(())
 }
