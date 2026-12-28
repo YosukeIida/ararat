@@ -39,8 +39,8 @@ package enum SyncIssue: Equatable {
              "Bootstrap does not end at the verified roster.", "Membership changes require an active verified writer.",
              "No restored writer to replace.", "Restored writer identities changed.", "Restored writer changed": self = .retry
         default:
-            let words = reason.replacing(/“[^”]*”/, with: "")
-            guard words.contains(/(?i)\b(pins?|pinned|fence[ds]?|incarnations?|writers?|rosters?|epochs?|checkpoints?|manifests?|journals?|handoffs?|anchors?|lineages?)\b/) else { return nil }
+            let words = reason.replacing(#/“[^”]*”/#, with: "")
+            guard words.contains(#/(?i)\b(pins?|pinned|fence[ds]?|incarnations?|writers?|rosters?|epochs?|checkpoints?|manifests?|journals?|handoffs?|anchors?|lineages?)\b/#) else { return nil }
             self = .verification
         }
     }
