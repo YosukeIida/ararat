@@ -5,11 +5,15 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <memory>
 #include <string>
 #include <string_view>
 
+#include "ararat/core/ararat_protected_media_fake_page.h"
 #include "ararat/core/ararat_protected_media_test_counts.h"
+#include "base/base64.h"
 #include "base/command_line.h"
 #include "base/containers/span.h"
 #include "base/files/file.h"
@@ -24,6 +28,8 @@
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
+#include "net/test/embedded_test_server/http_request.h"
+#include "net/test/embedded_test_server/http_response.h"
 
 namespace ararat::protected_media_test {
 namespace {
@@ -52,6 +58,11 @@ class ProtectedMediaStabilityTest : public ProtectedMediaBlobTest {
   }
 
  protected:
+  void RouteHosts(base::CommandLine* command_line) override {
+    ProtectedMediaBlobTest::RouteHosts(command_line);
+    command_line->AppendSwitch("no-proxy-server");
+  }
+
   Counts Current() { return ReadCounts(tab()->GetPrimaryMainFrame()); }
 
   void StartTrack(const std::string& playlist) {
@@ -298,6 +309,137 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, MANUAL_RepeatedSkips) {
   EXPECT_EQ(Seen(), "");
   CheckDrained();
   Sample();
+}
+
+class ProtectedMediaRecoveryTest : public ProtectedMediaStabilityTest {
+ protected:
+  enum class Fault { kNone, kDelay, kFailure, kDisconnect, kCrash };
+
+  void Recover(Fault fault) {
+    StartTrack(Playlist(60));
+    ASSERT_TRUE(Wait(15, [&] { return Playing(1); }));
+    ASSERT_NO_FATAL_FAILURE(CheckDrained());
+    const base::ElapsedTimer incident;
+    if (fault == Fault::kCrash) {
+      ASSERT_NO_FATAL_FAILURE(KillWebKit());
+    } else {
+      next_ = fault;
+      ASSERT_TRUE(content::ExecJs(tab(), "element.currentTime = 230"));
+      ASSERT_TRUE(Wait(5, [&] { return next_ == Fault::kNone; }));
+    }
+    if (fault == Fault::kDelay) {
+      const bool resumed = Wait(15, [&] { return Playing(231); });
+      GTEST_LOG_(INFO) << "Automatic recovery " << resumed << " after "
+                       << incident.Elapsed();
+      EXPECT_GE(incident.Elapsed(), base::Seconds(3));
+      if (resumed) {
+        EXPECT_LE(Difference(), 1);
+        CheckDrained();
+        return;
+      }
+      ADD_FAILURE() << "A delayed segment interrupted playback";
+    }
+    const bool error = WaitForError();
+    GTEST_LOG_(INFO) << "Playback error " << error << " after "
+                     << incident.Elapsed();
+    EXPECT_TRUE(error);
+    const base::ElapsedTimer retry;
+    ASSERT_TRUE(content::ExecJs(tab(), R"(
+      element.seen = [];
+      element.load();
+      void element.play().catch(() => {});
+    )"));
+    const bool resumed = Wait(15, [&] { return Playing(1); });
+    GTEST_LOG_(INFO) << "Recovered on one reload " << resumed << " after "
+                     << retry.Elapsed();
+    ASSERT_TRUE(resumed);
+    EXPECT_FALSE(Seen().contains("error"));
+    EXPECT_LE(Difference(), 1);
+    CheckDrained();
+  }
+
+ private:
+  std::unique_ptr<net::test_server::HttpResponse> Respond(
+      const net::test_server::HttpRequest& request) override {
+    if (request.relative_url == "/media.mp4" &&
+        request.headers.contains("Range")) {
+      const Fault fault = next_.exchange(Fault::kNone);
+      if (fault == Fault::kDelay) {
+        auto slow = request;
+        slow.relative_url = "/slow.mp4";
+        return ProtectedMediaBlobTest::Respond(slow);
+      }
+      if (fault == Fault::kFailure) {
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        response->set_code(net::HTTP_SERVICE_UNAVAILABLE);
+        response->AddCustomHeader("Access-Control-Allow-Origin", "*");
+        return response;
+      }
+      if (fault == Fault::kDisconnect) {
+        return std::make_unique<net::test_server::RawHttpResponse>("", "");
+      }
+    }
+    return ProtectedMediaBlobTest::Respond(request);
+  }
+
+  std::atomic<Fault> next_{Fault::kNone};
+};
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRecoveryTest, DelayedSegment) {
+  Recover(Fault::kDelay);
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRecoveryTest, FailedSegment) {
+  Recover(Fault::kFailure);
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRecoveryTest, ServerDisconnect) {
+  Recover(Fault::kDisconnect);
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRecoveryTest, WebContentExit) {
+  Recover(Fault::kCrash);
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, MANUAL_KeyRotationCounts) {
+  const int rotations = Setting("stability-rotations", 5);
+  ASSERT_GT(rotations, 0);
+  ASSERT_LE(rotations, 1000);
+  FakeProtectedMediaPages pages;
+  pages.Install();
+  StartBlob(Playlist(3, kMedia, kKey), base::StrCat({kSource, R"(
+    const keys = new WebKitMediaKeys('com.apple.fps.1_0');
+    element.webkitSetMediaKeys(keys);
+    element.onwebkitneedkey = event => {
+      const session = keys.createSession('audio/mp4', event.initData);
+      session.onwebkitkeymessage = () => session.update(new Uint8Array([1]));
+      session.onwebkitkeyadded = () => {
+        element.current?.close();
+        element.current = session;
+      };
+    };
+  )"}));
+  const Counts active{.pages = 1, .cdms = 1, .sessions = 1};
+  for (int i = 0; i <= rotations; ++i) {
+    SCOPED_TRACE(i);
+    if (i) {
+      pages.Send(base::DictValue()
+                     .Set("op", "needkey")
+                     .Set("data", base::Base64Encode("skd://rotation-" +
+                                                     base::NumberToString(i))));
+    }
+    ASSERT_TRUE(Wait(5, [&] {
+      return pages.Count("update") == i + 1 && pages.Count("close") == i &&
+             Current() == active &&
+             Run("return !!element.current").ExtractBool();
+    }));
+  }
+  ASSERT_TRUE(content::ExecJs(tab(), "element.current.close()"));
+  const Counts closed{.pages = 1, .cdms = 1};
+  EXPECT_TRUE(Wait(5, [&] { return Current() == closed; }));
+  EXPECT_EQ(pages.Count("load"), 1);
+  EXPECT_EQ(pages.created(), 1);
+  EXPECT_EQ(pages.Count("close"), rotations + 1);
 }
 
 }
