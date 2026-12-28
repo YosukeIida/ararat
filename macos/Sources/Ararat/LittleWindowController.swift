@@ -312,16 +312,16 @@ final class LittleWindowController: NSObject, NSPopoverDelegate, NSMenuDelegate 
         showAnnouncedToast(ToastPresentation.linkCopied, showsLinkIcon: true)
     }
 
-    func showAnnouncedToast(_ message: String, showsLinkIcon: Bool = false) {
-        showToast(message, showsLinkIcon: showsLinkIcon)
+    func showAnnouncedToast(_ message: String, showsLinkIcon: Bool = false, seconds: TimeInterval = 2) {
+        showToast(message, showsLinkIcon: showsLinkIcon, seconds: seconds)
         ToastPresentation.announce(message, from: toast, checking: checkToastAnnouncement)
     }
 
-    private func showToast(_ message: String, showsLinkIcon: Bool = false) {
+    private func showToast(_ message: String, showsLinkIcon: Bool = false, seconds: TimeInterval = 2) {
         toastGeneration += 1
         let generation = toastGeneration
         toast.show(message, showsLinkIcon: showsLinkIcon)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
             guard let self, self.toastGeneration == generation else { return }
             self.toast.hide()
         }
@@ -918,8 +918,8 @@ final class LittleWindowCommandStore: CommandBarStore {
 
 @MainActor
 private final class LittleWindowToastView: NSView {
-    private let label = NSTextField(labelWithString: "")
-    private lazy var toastHeight = heightAnchor.constraint(equalToConstant: LittleWindowMetrics.toastHeight)
+    private let label = NSTextField(wrappingLabelWithString: "")
+    private lazy var toastHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: LittleWindowMetrics.toastHeight)
     private lazy var labelLeading = label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12)
     private(set) lazy var icon = ToastPresentation.addLinkIcon(to: self, beside: label)
     private(set) var message = ""
@@ -936,10 +936,14 @@ private final class LittleWindowToastView: NSView {
         addSubview(label)
         NSLayoutConstraint.activate([
             toastHeight,
+            heightAnchor.constraint(greaterThanOrEqualTo: label.heightAnchor, constant: 12),
             labelLeading,
             label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
+        let compact = heightAnchor.constraint(equalToConstant: LittleWindowMetrics.toastHeight)
+        compact.priority = .defaultLow
+        compact.isActive = true
         setAccessibilityLabel("Toast")
     }
 

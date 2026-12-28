@@ -1,6 +1,25 @@
 import AppKit
 import Foundation
 
+public enum SpotifyPlayback: String, CaseIterable, Sendable {
+    case player, unavailable, refused, network, stopped, proxy, format, cleared
+    case privateWindow = "private"
+
+    public var notice: String? {
+        switch self {
+        case .player: nil
+        case .unavailable: "Spotify can’t play in Ararat on this Mac. Open Spotify in Safari."
+        case .refused: "Spotify playback couldn’t start in Ararat. Open Spotify in Safari."
+        case .network: "Ararat couldn’t get the data Spotify needs to play. Try again."
+        case .stopped: "Playback stopped. Reload the page if it doesn’t resume."
+        case .proxy: "Spotify can’t play while this profile uses a proxy. Use a profile without a proxy."
+        case .format: "Ararat can’t play this Spotify audio format. Open Spotify in Safari."
+        case .cleared: "Playback stopped because its data was cleared. Reload the page."
+        case .privateWindow: "Spotify can’t play in a private window. Open Spotify in a regular window."
+        }
+    }
+}
+
 /// The engine's focused-site snapshot (U26e passes 1-3), parsed for the UI and the checks.
 /// Every field is optional except the document id and origin: an internal page carries no
 /// permission rows and no certificate chain, and an empty snapshot means "not ready yet".
@@ -115,6 +134,7 @@ public struct SiteState {
     /// True when this tab was refused a permission or holds a site-specific Block.
     public var blocked: Bool
     public var isInternal: Bool
+    public var spotifyPlayback: SpotifyPlayback?
 
     public init?(_ value: [String: Any]) {
         guard let document = value["document"] as? String, !document.isEmpty,
@@ -125,6 +145,7 @@ public struct SiteState {
         certificateChain = (value["certificateChain"] as? [Data]) ?? []
         blocked = value["blocked"] as? Bool ?? false
         isInternal = value["internal"] as? Bool ?? false
+        spotifyPlayback = (value["spotifyPlayback"] as? String).flatMap(SpotifyPlayback.init(rawValue:))
         permissions = ((value["permissions"] as? [[String: Any]]) ?? []).map { row in
             Permission(type: row["type"] as? String ?? "",
                        requestingOrigin: row["requestingOrigin"] as? String ?? "",

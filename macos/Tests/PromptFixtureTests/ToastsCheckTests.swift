@@ -23,7 +23,7 @@ func toastRetryRequiresBothPendingPurgesAndTheirRequests() {
 @Test @MainActor
 func toastRetryCapturesAreRequiredOnlyForScreens() {
     let check = ToastsCheck()
-    for name in ToastsCheck.common + ["capture_toast", "capture_banner"] { check.mark(name) }
+    for name in ToastsCheck.common + ["capture_toast", "capture_banner", "capture_playback"] { check.mark(name) }
     #expect(check.diagnostics(screen: false)["failed_conditions"] as? [String] == [])
     #expect(check.diagnostics(screen: true)["failed_conditions"] as? [String] == ["capture_banner_retrying", "capture_retry_success"])
     check.mark("capture_banner_retrying")

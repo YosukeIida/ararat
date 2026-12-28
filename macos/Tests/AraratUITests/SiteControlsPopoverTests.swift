@@ -41,6 +41,58 @@ private func siteState(security: String, chain: [Data] = []) -> SiteState {
 }
 
 @Test @MainActor
+func spotifyPlaybackExplainsSafariAndKeepsEveryReasonInsideSiteControls() throws {
+    _ = NSApplication.shared
+    var model = siteState(security: "secure")
+    let content = SiteControlsContent(model: model, includesFullPage: true)
+    #expect(content.playbackLabel == nil)
+    for status in SpotifyPlayback.allCases {
+        model.spotifyPlayback = status
+        content.rebuild(model: model)
+        content.frame.size = content.preferredSize
+        content.layoutSubtreeIfNeeded()
+        let label = try #require(content.playbackLabel)
+        let rect = content.convert(label.bounds, from: label)
+        #expect(rect.width <= 230 && rect.width > 0)
+        #expect(rect.maxY < content.footerFrame.minY)
+        #expect(label.maximumNumberOfLines == 0)
+        #expect(label.fittingSize.height <= rect.height + 1)
+        if status == .player {
+            #expect(label.stringValue.contains("Safari"))
+            #expect(label.stringValue.contains("Settings › Websites"))
+            #expect(label.stringValue.contains("restart"))
+        } else {
+            #expect(label.stringValue == status.notice)
+        }
+    }
+    content.rebuild(model: siteState(security: "secure"))
+    #expect(content.playbackLabel == nil)
+}
+
+@Test @MainActor
+func spotifyNoticesFitNarrowAndWidePagesAndKeepAnActionForEveryReason() throws {
+    _ = NSApplication.shared
+    let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
+    let container = SidebarContainerView(sidebar: sidebar, page: NSView())
+    let messages = SpotifyPlayback.allCases.compactMap { $0.notice }
+    #expect(Set(messages).count == 8)
+    for width: CGFloat in [580, 760, 1200] {
+        container.frame.size = NSSize(width: width, height: 640)
+        container.layoutSubtreeIfNeeded()
+        for message in messages {
+            container.showPlaybackNotice(message)
+            let state = container.checkToastState
+            #expect(state.message == message && state.page.contains(state.frame))
+            #expect(container.checkPlaybackNoticeFits)
+            #expect(["Open ", "Reload ", "Try ", "Use "].contains { message.contains($0) })
+            #expect(!["WebKit", "FairPlay", "CDM", "license", "key"].contains { message.contains($0) })
+        }
+        container.showLinkCopied()
+        #expect(container.checkToastState.frame.height == ToastPresentation.height)
+    }
+}
+
+@Test @MainActor
 func siteControlsActionRowIsOneRowOfIconButtonsWithTooltips() {
     _ = NSApplication.shared
     let content = SiteControlsContent(model: siteState(security: "secure", chain: [Data([0x01])]),

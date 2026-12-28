@@ -18,8 +18,9 @@ final class SiteControlsCheck {
                          "region_capture", "region_pasteboard", "region_toast", "region_cancel",
                          "full_page_capture", "full_page_pasteboard", "full_page_toast",
                          "insecure_security", "insecure_no_chain", "internal_page",
-                         "voiceover_labels"]
-    static let screens = ["capture_popover", "capture_overlay", "capture_certificate", "capture_toast"]
+                         "voiceover_labels", "spotify_player", "spotify_failure", "spotify_gone"]
+    static let screens = ["capture_popover", "capture_overlay", "capture_certificate", "capture_toast",
+                          "capture_spotify", "capture_spotify_failure"]
 
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
@@ -227,7 +228,25 @@ extension Runtime {
                 window.makeKeyAndOrderFront(nil)
                 check.mark("capture_popover", capture("popover"))
             }
-            // The fixture asks for location; the block decision is the same path a click takes.
+            var player = state
+            player.spotifyPlayback = .player
+            controls.reload(model: player)
+            browserCheckPhase = 28
+        case 28:
+            guard let controls = siteControls, controls.isShown, var model = siteState else { wait("player row"); return }
+            check.mark("spotify_player", controls.playbackText?.contains("Safari") == true &&
+                       controls.playbackText?.contains("Settings › Websites") == true)
+            if screen { check.mark("capture_spotify", capture("spotify", window: controls.playbackWindow)) }
+            model.spotifyPlayback = .proxy
+            controls.reload(model: model)
+            browserCheckPhase = 29
+        case 29:
+            guard let controls = siteControls, controls.isShown, let state = siteState,
+                  let tab = activeTab() else { wait("playback failure row"); return }
+            check.mark("spotify_failure", controls.playbackText == SpotifyPlayback.proxy.notice)
+            if screen { check.mark("capture_spotify_failure", capture("spotify-failure", window: controls.playbackWindow)) }
+            controls.reload(model: state)
+            check.mark("spotify_gone", controls.playbackText == nil)
             tab.checkRequestPermission(1)
             browserCheckPhase = 3
         case 3:
