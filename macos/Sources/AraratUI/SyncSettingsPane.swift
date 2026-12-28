@@ -218,7 +218,7 @@ final class SyncSettingsModel: ObservableObject {
                    status.rotationLimit == nil, status.changingGroup {
                     self.announceOperation(SyncSettingsPane.statusMessage(error, groupChange: true, rotating: status.rotating, automatic: status.retriesAutomatically))
                 }
-                if (status.recovery == .installed || status.recovery == .cancelled) && self.status.recovery != status.recovery ||
+                if (status.recovery == .installed || status.recovery == .cancelled || status.recovery == .retired) && self.status.recovery != status.recovery ||
                     status.canRejoin && !self.status.canRejoin {
                     self.rootMode = nil
                 }

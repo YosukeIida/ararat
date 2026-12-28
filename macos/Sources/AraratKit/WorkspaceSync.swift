@@ -169,11 +169,11 @@ public struct SyncRotationLimit: Codable, Sendable, Equatable {
 
 public struct WorkspaceSyncStatus: Sendable {
     public enum Recovery: Sendable, Equatable {
-        case idle, unavailable, pending, review, needsApproval(SyncInitialPreview, notRemoved: [Data]), installed, cancelled
+        case idle, unavailable, pending, review, retired, needsApproval(SyncInitialPreview, notRemoved: [Data]), installed, cancelled
 
         public var blocksSync: Bool {
             switch self {
-            case .unavailable, .pending, .review, .needsApproval: true
+            case .unavailable, .pending, .review, .retired, .needsApproval: true
             default: false
             }
         }
@@ -1397,6 +1397,8 @@ public final class WorkspaceSync: @unchecked Sendable {
                 closePreview()
                 status = WorkspaceSyncStatus()
                 status.recovery = .cancelled
+            case .retired:
+                status.recovery = .retired
             case .review:
                 if try platform.recoveryRead() == nil {
                     closePreview()

@@ -3325,6 +3325,26 @@ func recoveryPrecedesRejoinAndReplacement() async throws {
 }
 
 @Test @MainActor
+func retiredRecoveryOffersCancellationAfterRestart() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    store.recoverySteps = [.success(.retired), .success(.retired)]
+    for _ in 0..<2 {
+        let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+        let model = SyncSettingsModel(sync: sync)
+        model.rootMode = .recovery
+        model.attach()
+        defer { model.detach() }
+        sync.tick()
+        try await waitUntil { model.status.recovery == .retired }
+        #expect(model.status.operationMessage == "This sync group has been retired. Click Cancel Recovery so you can start a new sync group without losing your edits on this Mac.")
+        #expect(model.status.canCancelRecovery && model.status.recoveryAction == nil)
+        #expect(model.rootMode == nil && !model.status.offerNewPhrase)
+    }
+}
+
+@Test @MainActor
 func recoveryRefusalAndReviewSurviveRestart() async throws {
     let (path, platform, store, slot) = try statusParts()
     let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }

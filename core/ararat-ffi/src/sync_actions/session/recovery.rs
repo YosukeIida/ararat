@@ -81,6 +81,7 @@ pub struct SyncReplicaRecoverySelection {
 pub enum SyncReplicaRecoveryStep {
     Pending,
     Review,
+    Retired,
     NeedsApproval { initial: SyncInitialPreview, not_removed: Vec<Vec<u8>> },
     Installed,
     Cancelled,
@@ -406,7 +407,7 @@ impl WorkspaceStore {
                 }
                 if matches!(error.1, StoreFailure::RelayGenerationChanged | StoreFailure::Http(403, _)) {
                     p.plan.review_retirement(&self.store, &client, &keys, &c.operator).map_err(recovery_error)?;
-                    return Ok(SyncReplicaRecoveryStep::Review);
+                    return Ok(SyncReplicaRecoveryStep::Retired);
                 }
                 Err(recovery_error(error))
             };
@@ -450,7 +451,9 @@ impl WorkspaceStore {
                     } else if cancelling {
                         platform.recovery_clear(bytes.to_vec())?;
                         return Ok(SyncReplicaRecoveryStep::Cancelled);
-                    } else if !retired && p.credentials.is_none() && p.plan.can_cancel(&self.store, &keys) {
+                    } else if retired {
+                        return Ok(SyncReplicaRecoveryStep::Retired);
+                    } else if p.credentials.is_none() && p.plan.can_cancel(&self.store, &keys) {
                         let result = p.plan.refresh(
                             &self.store, &client, &keys, &c.operator, Path::new(&p.backup),
                             &parse_json(&p.choices)?, |plan, approval| {

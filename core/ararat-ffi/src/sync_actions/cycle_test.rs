@@ -9334,11 +9334,14 @@ fn moved_workspace(case: &str) {
                 None
             };
             if case == "resume_retired_phrase" {
-                let reopened = open(&path, mac.clone());
                 let pending = mac.recovery_read().unwrap();
-                assert!(matches!(reopened.advance_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Review));
-                assert_eq!(mac.recovery_read().unwrap(), pending);
-                assert!(tabs(&reopened).contains(&edit));
+                for _ in 0..2 {
+                    let reopened = open(&path, mac.clone());
+                    assert!(matches!(reopened.advance_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Retired));
+                    assert!(reopened.can_cancel_replica_recovery(mac.clone()).unwrap());
+                    assert_eq!(mac.recovery_read().unwrap(), pending);
+                    assert!(tabs(&reopened).contains(&edit));
+                }
             }
             let reopened = open(&path, mac.clone());
             assert!(matches!(reopened.cancel_replica_recovery(previous, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));

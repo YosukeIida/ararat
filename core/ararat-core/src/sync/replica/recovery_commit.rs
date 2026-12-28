@@ -629,7 +629,7 @@ impl RecoveryPlan {
         backup: &Path,
         cancel: bool,
         previous: Option<&Client<'_>>,
-        retired: Option<&mut bool>,
+        mut retired: Option<&mut bool>,
         mut removed: impl FnMut(Digest) -> Result<()>,
     ) -> Result<RecoveryStep> {
         self.check(client, keys)?;
@@ -641,7 +641,12 @@ impl RecoveryPlan {
             let client = &client.for_recovery_cancel();
             if !record.pending() {
                 saved::Writer::transaction(&pending)?.rollback()?;
-                if !rejoin && !cancel { return Ok(RecoveryStep::Review); }
+                if !rejoin && !cancel {
+                    if let Some(retired) = retired.as_deref_mut() {
+                        *retired = client.verify_retirement(operator).is_ok();
+                    }
+                    return Ok(RecoveryStep::Review);
+                }
             }
             let candidate = keys.candidate()?;
             let confirm = |job: &Job, early: bool| {
@@ -1310,6 +1315,9 @@ fn recovery_restart(case: &str) -> Result<()> {
                         if matches!(case, "retired" | "published") {
                             assert!(retired);
                             let reopened = open().unwrap().0;
+                            let mut verified = false;
+                            let resumed = plan.advance_with(&reopened, check, &keys, &public, dir.path(), false, previous, Some(&mut verified), |_| panic!())?;
+                            assert!(verified && matches!(resumed, RecoveryStep::Review), "{phase} {case}");
                             let cancel = plan.advance_with(&reopened, check, &keys, &public, dir.path(), true, previous, Some(&mut false), |_| panic!())?;
                             assert!(matches!(cancel, RecoveryStep::Review));
                         }
