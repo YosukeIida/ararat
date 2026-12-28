@@ -4,7 +4,7 @@ title: 戻った鍵の記録が保存済みの物より新しい時，フレー�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T03:24:58Z'
-updated_date: '2026-12-28T11:41:54Z'
+updated_date: '2026-12-28T11:52:22Z'
 labels: []
 dependencies:
   - TASK-284
@@ -31,4 +31,6 @@ TASK-284 のレビュー（reports/recovery-pin-review-final.txt）で見つか�
 2026-12-28: owner の承認で Medium．Codex（recovery-newer-pin，medium）に出した．統合の前に別の系統のレビューを付ける．0.0.15 には入れない
 
 2026-12-28: 直しが届いた（recovery-newer-pin，315bd5bb1．Rust 1,621 件合格）．安全に取り消せる証拠が無い時は取り消しを許さず，次にする事を案内する．親が差分を読んだ．「contact support」は窓口が無いので直す．別の系統のレビュー中（recovery-newer-pin-review，Claude medium）
+
+2026-12-28: レビューの止める指摘 2 件: 正しい退役通知が出ても復旧から抜けられない段階がある，窓口の無い「contact support」．Codex（recovery-retired-exit，medium）が直している．鍵とデータを失う変更は無し，中継の 5 件と recovery_commit の 17 件は合格．新しい pin から取り消す道は TASK-304 に分けた
 <!-- SECTION:NOTES:END -->

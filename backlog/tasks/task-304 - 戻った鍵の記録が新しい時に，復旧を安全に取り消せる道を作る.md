@@ -1,0 +1,23 @@
+---
+id: TASK-304
+title: 戻った鍵の記録が新しい時に，復旧を安全に取り消せる道を作る
+status: To Do
+assignee: []
+created_date: '2026-12-28T11:52:19Z'
+labels: []
+dependencies: []
+priority: low
+ordinal: 310000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-301 のレビュー（reports/recovery-newer-pin-review-final.txt）から．今は，続けも取り消しもできず，GitHub の issue を案内するだけ．作れる見込みの条件: pin の端末が保存済みの端末と同じで，候補が未参加だと署名済みの名簿で示せる時，pin を書き換えずに復旧だけを消し，既存の Review Replacement に渡す．候補が参加済みの時に続ける道は別に設計する
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 条件を満たす時，画面から復旧を取り消して，次の手順に進める
+- [ ] #2 条件を示せない時は，今と同じく取り消さず，鍵とデータを失わない
+<!-- AC:END -->
