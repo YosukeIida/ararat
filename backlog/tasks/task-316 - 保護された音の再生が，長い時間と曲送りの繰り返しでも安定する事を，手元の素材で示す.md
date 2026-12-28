@@ -4,7 +4,7 @@ title: 保護された音の再生が，長い時間と曲送りの繰り返し�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T19:52:16Z'
-updated_date: '2026-12-28T22:57:42Z'
+updated_date: '2026-12-28T23:12:20Z'
 labels: []
 dependencies: []
 priority: medium
@@ -35,4 +35,6 @@ owner の依頼（2026-12-29，t27t 経由）: Spotify が安定して再生で�
 2026-12-29: 手元の素材での結果（protected-media）: 遅れは自動で復帰，503・切断・WebKit の異常終了は読み込み直し 1 回で約 1.5 秒．曲送り 500 回は合格で，再生ページ，session，待っている要求は毎回元に戻る．**renderer のメモリが 1 回あたり約 0.09 MiB ずつ増え，500 回で 18 → 61 MB．落ち着いていない**（暫定の合格値 0.3 以下だが，増え続けるので合格にしない）．WebKit と GPU の process はほぼ一定．次: GC で戻るか，普通の Chromium の再生でも同じだけ増えるかを分ける．60 分の再生を実行中
 
 2026-12-29: **67 分の連続再生が合格**: 意図しない停止 0 回，報告の間隔は最大 0.26 秒，時刻の差は最大 0.36 秒．メモリは browser 75→76，renderer 18→19，GPU 15→19 MB，WebKit は 30 MB まで増えて 19 MB に戻った．残るのは，曲送りで renderer が 1 回 0.09 MiB ずつ増える件 → protected-media-memory（Codex xhigh）．記録: data/protected-stability/
+
+2026-12-29: 原因の候補を code で絞り，分ける検査が届いた（protected-media-memory，efd153dca）．有力なのは，ページが止めずに捨てた古い <audio> を Blink が持ち続ける事（html_media_element.cc）．(1) 今までの曲送り，(2) 前の要素を止めて音源を外す，(3) 普通の音の 3 条件で 500 回ずつ，GC の有無で測る
 <!-- SECTION:NOTES:END -->
