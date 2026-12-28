@@ -336,7 +336,7 @@ enum Confirmation {
 }
 
 impl RecoveryPlan {
-    pub const KEY_MISMATCH: &'static str = "This Mac’s sync keys don’t match its saved sync data. Keep a backup of this Mac and contact support.";
+    pub const KEY_MISMATCH: &'static str = "This Mac’s sync keys don’t match its saved sync data, so Ararat can’t finish or cancel recovery. Your spaces, tabs and unsent edits stay on this Mac. Keep a backup of this Mac and report the problem at github.com/YosukeIida/ararat/issues. Don’t include your recovery phrase.";
 
     fn selection(&self) -> RecoverySelection<'_> {
         RecoverySelection {
@@ -1185,7 +1185,9 @@ fn recovery_restart(case: &str) -> Result<()> {
             let store = open().unwrap().0;
             assert!(!plan.can_cancel(&store, &keys));
             let error = plan.advance(&store, &client, &keys, &crypto::public_key(&operator), dir.path()).err().unwrap();
-            assert!(error.0.contains("contact support"), "{}", error.0);
+            assert!(error.0.contains("can’t finish or cancel recovery"), "{}", error.0);
+            assert!(error.0.contains("github.com/YosukeIida/ararat/issues"));
+            assert!(error.0.contains("Don’t include your recovery phrase"));
             assert_eq!(pins.read()?, newer);
             store.with_replica_connection(|db, _| {
                 assert!(Record::recovery(db, true)?.pending());
