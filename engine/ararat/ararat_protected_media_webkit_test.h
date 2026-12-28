@@ -109,6 +109,8 @@ class ProtectedMediaWebKitTest : public InProcessBrowserTest {
 class ProtectedMediaBlobTest : public ProtectedMediaWebKitTest {
  protected:
   void StartBlob(const std::string& playlist, std::string_view attach);
+  void StartPlainBlob(int segments, std::string_view attach);
+  void PlayBlob(std::string_view blob, std::string_view attach);
   static constexpr char kSource[] = R"(
     const source = document.createElement('source');
     Object.assign(source, {type, src: url});

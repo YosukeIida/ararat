@@ -682,18 +682,40 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, PlaysPausesSeeksAndEnds) {
 
 void ProtectedMediaBlobTest::StartBlob(const std::string& playlist,
                                        std::string_view attach) {
+  PlayBlob(content::JsReplace(R"(
+    const type = 'application/vnd.apple.mpegurl';
+    const url = URL.createObjectURL(new Blob([$1], {type}));
+  )",
+                              playlist),
+           attach);
+}
+
+void ProtectedMediaBlobTest::StartPlainBlob(int segments,
+                                            std::string_view attach) {
+  const auto bytes = std::string_view(Media()).substr(
+      0, Init().size() + segments * Segment(0).size());
+  PlayBlob(content::JsReplace(R"(
+    const type = 'audio/mp4';
+    const url = URL.createObjectURL(
+        new Blob([Uint8Array.fromBase64($1)], {type}));
+  )",
+                              base::Base64Encode(bytes)),
+           attach);
+}
+
+void ProtectedMediaBlobTest::PlayBlob(std::string_view blob,
+                                      std::string_view attach) {
   const std::string script = base::StrCat({R"({
     const element = window.element = document.createElement('audio');
     element.seen = [];
     for (const type of ['ended', 'error', 'webkitneedkey']) {
       element.addEventListener(type, () => element.seen.push(type), true);
     }
-    const type = 'application/vnd.apple.mpegurl';
-    const url = URL.createObjectURL(new Blob([$1], {type}));
-  )", attach, R"(
+  )",
+                                           blob, attach, R"(
     void element.play().catch(() => {});
   })"});
-  const bool started = content::ExecJs(tab(), content::JsReplace(script, playlist));
+  const bool started = content::ExecJs(tab(), script);
   ASSERT_TRUE(started);
 }
 
