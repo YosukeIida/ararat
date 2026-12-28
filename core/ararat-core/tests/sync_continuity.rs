@@ -1,3 +1,6 @@
+use ararat_core::sync;
+#[path = "fixtures/rotation.rs"]
+mod rotation_fixture;
 mod sync_support;
 use ararat_core::sync::{
     catchup::continuity::*,
@@ -395,9 +398,9 @@ fn roster_changes_require_an_authorized_link_and_a_matching_base() {
     use ararat_core::sync::{
         crypto::{Epoch, sign},
         membership::{
-            DeviceKeys, DeviceRotation, Genesis, Proposal, RecoveryRotation, RecoverySelection,
+            DeviceKeys, Genesis, Proposal, EpochSecrets, RecoveryOffer, RecoverySelection,
         },
-        merge::LogState,
+
     };
     let genesis = Genesis::generate("https://example.com".into(), [1; 16]).unwrap();
     let epoch = genesis.epoch().unwrap();
@@ -435,43 +438,38 @@ fn roster_changes_require_an_authorized_link_and_a_matching_base() {
     )
     .unwrap();
     let incoming = DeviceKeys::generate().unwrap();
-    for recovery in [false, true] {
-        let proposal = if recovery {
-            Proposal::recover_rotate(RecoveryRotation {
-                epoch: &epoch,
-                secrets: &genesis.secrets,
-                candidate: &incoming,
-                lease: [5; 16],
-                snapshot_id: [6; 16],
-                selection: RecoverySelection {
-                    lost: &[author],
-                    keep: &[],
-                },
-                cut: &LogState::default(),
-                frozen: &[],
-                floor: None,
-            })
-            .unwrap()
+    for (recovery, legacy) in [(false, false), (true, false), (true, true)] {
+        let (proposal, secrets) = if recovery {
+            let offer = array([
+                bytes(epoch.group()), uint(epoch.epoch()), bytes(epoch.roster_tip()),
+                bytes(&genesis.capsule), uint(epoch.revision()),
+            ]);
+            let auth = RecoveryOffer::open(genesis.secrets.recovery.clone(), &encode(&offer)).unwrap().authorization();
+            let (members, _) = Proposal::recovery_members(&epoch, incoming.candidate().unwrap(),
+                RecoverySelection { lost: &[author], keep: &[] }).unwrap();
+            let secrets = EpochSecrets::generate().unwrap();
+            let (mut proposal, _) = Proposal::recovery_entry(&epoch, &members, &secrets, [6; 32], &incoming, &auth).unwrap();
+            if legacy {
+                let key = sync_support::recovery_key(&genesis.secrets.recovery, "admit");
+                let approval = sync::roster::RecoveryApproval {
+                    frozen: vec![], cutoff: vec![], manifest: [6; 32], floor: None,
+                };
+                let mut signed = decode(&proposal.roster, CHUNK_LIMIT).unwrap();
+                let row = signed.as_array_mut().unwrap();
+                row[0].as_array_mut().unwrap()[16] = epoch.roster().sign_recovery(&approval, &key).unwrap();
+                row[2] = bytes(sign(&key, &array([text("ararat-sync/v1/roster"), row[0].clone(), row[1].clone()])));
+                proposal.roster = encode(&signed);
+            }
+            (proposal, secrets)
         } else {
-            Proposal::rotate(DeviceRotation {
-                epoch: &epoch,
-                author: &genesis.keys,
-                selection: RecoverySelection {
-                    lost: &[],
-                    keep: &[],
-                },
-                lease: [5; 16],
-                snapshot_id: [6; 16],
-                cut: &LogState::default(),
-            })
-            .unwrap()
+            rotation_fixture::rotate(&epoch, &genesis.keys, RecoverySelection { lost: &[], keep: &[] }).unwrap()
         };
         let next = Epoch::verify_roster(
             &[genesis.roster.clone(), proposal.roster],
             epoch.group(),
             epoch.generation(),
             public_key(seed),
-            &proposal.rotation.unwrap().secrets.content,
+            &secrets.content,
         )
         .unwrap();
         let seed = if recovery { &incoming.signing } else { seed };
@@ -522,7 +520,7 @@ fn roster_changes_require_an_authorized_link_and_a_matching_base() {
             .unwrap();
             previous.change_roster(next.roster(), &encode(&signed), Some((dir, signature)))
         };
-        if recovery {
+        if legacy {
             assert!(run(&new, seed, &newdir).is_err());
             continue;
         }
@@ -1351,8 +1349,8 @@ fn admission_and_replacement_preserve_only_authorized_positions() {
 
     use ararat_core::sync::{
         crypto::sign,
-        membership::{DeviceRotation, RecoverySelection},
-        merge::LogState,
+        membership::{RecoverySelection},
+
     };
     let third = DeviceKeys::generate().unwrap();
     let add = Proposal::add(
@@ -1386,17 +1384,10 @@ fn admission_and_replacement_preserve_only_authorized_positions() {
     for origin in [&verified.pin, &paired] {
         assert_eq!(run(origin, &later, 1, [6; 32], vec![prior.clone()]), None);
     }
-    let rotate = Proposal::rotate(DeviceRotation {
-        epoch: &replaced,
-        author: &peer,
-        selection: RecoverySelection {
+    let (rotate, secrets) = rotation_fixture::rotate(&replaced, &peer, RecoverySelection {
             lost: &[],
             keep: &[],
-        },
-        lease: [5; 16],
-        snapshot_id: [6; 16],
-        cut: &LogState::default(),
-    })
+        })
     .unwrap();
     history.push(rotate.roster);
     let rotated = Epoch::verify_roster(
@@ -1404,7 +1395,7 @@ fn admission_and_replacement_preserve_only_authorized_positions() {
         group,
         epoch.generation(),
         public_key(&old),
-        &rotate.rotation.unwrap().secrets.content,
+        &secrets.content,
     )
     .unwrap();
     let base = Directory {

@@ -16,10 +16,9 @@ use ararat_core::{
     storage::{Store, StoreError},
     sync::{
         clock::{Reading, Sample},
-        crypto::{Epoch, Sealed, derive, digest, public_key},
-        merge::LogState,
+        crypto::{Epoch, derive, digest, public_key},
+        merge::{Dot, State},
         pins::PinStorage,
-        snapshot::{self, Snapshot, Verified},
         wire::*,
     },
 };
@@ -138,7 +137,7 @@ pub fn capsule(
     encode(&array([bytes(nonce), bytes(sealed)]))
 }
 
-pub fn fixture() -> (Arc<Epoch>, Verified, Snapshot, Vec<Vec<u8>>) {
+pub fn fixture() -> (Arc<Epoch>, Vec<Vec<u8>>) {
     let data: serde_json::Value =
         serde_json::from_str(include_str!("../fixtures/sync-v1/genesis-and-log.json")).unwrap();
     let from_hex = |raw: &serde_json::Value| {
@@ -155,15 +154,10 @@ pub fn fixture() -> (Arc<Epoch>, Verified, Snapshot, Vec<Vec<u8>>) {
         .iter()
         .map(from_hex)
         .collect();
-    let snapshot = Snapshot {
-        manifest: from_hex(&data["genesis_manifest"]),
-        chunks: vec![from_hex(&data["genesis_chunk"])],
-    };
     let epoch = Arc::new(
         Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&A), &CONTENT).unwrap(),
     );
-    let verified = snapshot::verify(&epoch, &snapshot, 0).unwrap();
-    (epoch, verified, snapshot, lineage)
+    (epoch, lineage)
 }
 
 pub fn temporary(name: &str) -> PathBuf {
@@ -172,81 +166,17 @@ pub fn temporary(name: &str) -> PathBuf {
     temp_db::fresh_db(&format!("sync-{name}-{}", hex(&suffix)))
 }
 
-pub fn seal(
-    state: &LogState,
-    epoch: &Epoch,
-    seed: &[u8; 32],
-    operations: Vec<Operation>,
-    millis: u64,
-) -> Sealed {
+pub fn publish(state: &mut State, seq: u64, operations: Vec<Operation>, millis: u64) {
     let rows = state.winners();
-    let operations = operations
-        .into_iter()
-        .flat_map(|op| {
-            let current = rows.get(&op.key).and_then(|e| e.operation.body.as_deref());
-            ararat_core::sync::records::expand(&op, current).unwrap()
-        })
-        .collect();
-    seal_fields(state, epoch, seed, operations, millis)
-}
-
-pub fn seal_fields(
-    state: &LogState,
-    epoch: &Epoch,
-    seed: &[u8; 32],
-    operations: Vec<Operation>,
-    millis: u64,
-) -> Sealed {
-    seal_fields_at(state, epoch, seed, operations, millis, epoch.base())
-}
-
-pub fn seal_fields_at(
-    state: &LogState,
-    epoch: &Epoch,
-    seed: &[u8; 32],
-    operations: Vec<Operation>,
-    millis: u64,
-    base: Digest,
-) -> Sealed {
-    let device = device(seed);
-    let previous = state.head(&device);
-    let log = Log {
-        base,
-        dependencies: state.heads(),
-        clock: Clock {
-            millis,
-            counter: 0,
-            device,
-        },
+    let operations = operations.into_iter().flat_map(|op| {
+        let current = rows.get(&op.key).and_then(|e| e.operation.body.as_deref());
+        ararat_core::sync::records::expand(&op, current).unwrap()
+    }).collect();
+    let device = device(&A);
+    state.merge_verified(
+        Dot { epoch: 1, device, incarnation: [1; 16], seq },
+        &[],
+        Clock { millis, counter: 0, device },
         operations,
-    };
-    epoch
-        .seal(
-            Header {
-                group: epoch.group(),
-                epoch: epoch.epoch(),
-                device,
-                coordinate: Coordinate::Log(previous.map_or(1, |head| head.dot.seq + 1)),
-                previous: previous.map(|head| head.digest),
-                checkpoint: Some(base),
-                guard: None,
-                revision: epoch.revision(),
-                name: [0; 32],
-            },
-            &encode(&log.value()),
-            seed,
-        )
-        .unwrap()
+    ).unwrap();
 }
-
-pub fn apply(state: &mut LogState, epoch: &Epoch, sealed: &Sealed, now: u64) {
-    state
-        .admit(
-            epoch,
-            epoch.open(&sealed.raw, &sealed.header.name).unwrap(),
-            now,
-        )
-        .unwrap();
-}
-
-

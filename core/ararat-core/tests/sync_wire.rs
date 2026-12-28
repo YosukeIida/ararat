@@ -2,7 +2,7 @@ mod sync_support;
 
 use ararat_core::sync::{
     crypto::{self, Epoch, HandoffScope},
-    records, snapshot,
+    records,
     wire::*,
 };
 use hpke::{
@@ -159,10 +159,8 @@ fn rejects_noncanonical_and_oversized_encodings_before_allocating() {
 }
 
 #[test]
-fn signed_genesis_and_ciphertext_are_bound_to_scope() {
-    let (epoch, _, mut genesis, mut lineage) = fixture();
-    genesis.chunks[0][300] ^= 1;
-    assert!(snapshot::verify(&epoch, &genesis, 0).is_err());
+fn signed_roster_and_item_ciphertext_are_bound_to_scope() {
+    let (epoch, mut lineage) = fixture();
     lineage[1][100] ^= 1;
     assert!(
         Epoch::verify_roster(
@@ -174,15 +172,28 @@ fn signed_genesis_and_ciphertext_are_bound_to_scope() {
         )
         .is_err()
     );
-    let (_, _, _, lineage) = fixture();
+    let (_, lineage) = fixture();
     assert!(
         Epoch::verify_roster(&lineage, GROUP, [0; 16], crypto::public_key(&A), &CONTENT).is_err()
     );
-    let sealed = seal(&Default::default(), &epoch, &A, Vec::new(), 10);
-    assert!(epoch.open(&sealed.raw, &[0; 32]).is_err());
-    let mut tampered = sealed.raw.clone();
-    tampered[400] ^= 1;
-    assert!(epoch.open(&tampered, &sealed.header.name).is_err());
+    use crypto::item::{ItemHeader, ItemKeys};
+    let keys = ItemKeys::new(&CONTENT, epoch.group(), epoch.epoch());
+    let mut header = ItemHeader {
+        author: device(&A), operation: [1; 16], id: keys.name("item", "tab"),
+        generation: [2; 16], version: [3; 16], deleted: false,
+    };
+    let plain = array([text("item"), text("tab"), bytes([4])]);
+    let mut row = keys.seal(&A, &header, &plain).unwrap();
+    let key = crypto::public_key(&A);
+    assert_eq!(keys.open(&key, &header, &row).unwrap(), plain);
+    header.id[0] ^= 1;
+    assert!(keys.open(&key, &header, &row).is_err());
+    header.id[0] ^= 1;
+    let Value::Array(parts) = &mut row else { panic!() };
+    let Value::Array(body) = &mut parts[0] else { panic!() };
+    let Value::Bytes(ciphertext) = &mut body[2] else { panic!() };
+    ciphertext[0] ^= 1;
+    assert!(keys.open(&key, &header, &row).is_err());
 }
 
 #[test]
@@ -309,7 +320,7 @@ fn published_ed25519_and_xchacha_vectors_match_the_resolved_primitives() {
 
 #[test]
 fn a_non_genesis_sponsors_handoff_requires_its_signed_roster_digest() {
-    let (_, _, _, mut roster) = fixture();
+    let (_, mut roster) = fixture();
     let seed = [61; 32];
     let candidate = device(&seed);
     let recipient = X25519HkdfSha256::derive_keypair(&seed);

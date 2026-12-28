@@ -1,50 +1,20 @@
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
+#[cfg(test)]
+use std::sync::Mutex;
+#[cfg(test)]
 use ararat_core::model::{Op, ProfileId, ProfileName, Record};
+#[cfg(test)]
 use ararat_core::storage::Store;
-use ararat_core::sync::{
-    crypto::{Epoch, digest, public_key},
-    snapshot::{self, Snapshot},
-};
+use ararat_core::sync::crypto::{digest, public_key};
 
 use crate::{CoreError, Platform, SyncPlatform, WorkspaceStore};
 
-const FIXTURE: &str = include_str!("../../ararat-core/tests/fixtures/sync-v1/genesis-and-log.json");
 const GROUP: [u8; 16] = [42; 16];
 const GENERATION: [u8; 16] = [43; 16];
+#[cfg(test)]
 const CONTENT: [u8; 32] = [44; 32];
 const DEVICE_SEED: [u8; 32] = [45; 32];
-
-fn hex(value: &serde_json::Value) -> Result<Vec<u8>, CoreError> {
-    let text = value.as_str().filter(|text| text.len() % 2 == 0)
-        .ok_or_else(|| CoreError::Store { message: "Invalid sync fixture".into() })?;
-    (0..text.len()).step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16)
-            .map_err(|_| CoreError::Store { message: "Invalid sync fixture".into() }))
-        .collect()
-}
-
-fn fixture_data() -> Result<serde_json::Value, CoreError> {
-    serde_json::from_str(FIXTURE).map_err(|error| CoreError::Store { message: error.to_string() })
-}
-
-fn fixture_lineage(data: &serde_json::Value) -> Result<Vec<Vec<u8>>, CoreError> {
-    data["roster"].as_array()
-        .ok_or_else(|| CoreError::Store { message: "Invalid sync fixture".into() })?
-        .iter().map(hex).collect()
-}
-
-fn fixture_genesis(data: &serde_json::Value) -> Result<Snapshot, CoreError> {
-    Ok(Snapshot { manifest: hex(&data["genesis_manifest"])?, chunks: vec![hex(&data["genesis_chunk"])?] })
-}
-
-fn fixture_epoch() -> Result<(Epoch, snapshot::Verified), CoreError> {
-    let data = fixture_data()?;
-    let epoch = Epoch::verify_roster(&fixture_lineage(&data)?, GROUP, GENERATION, public_key(&DEVICE_SEED), &CONTENT)?;
-    let verified = snapshot::verify(&epoch, &fixture_genesis(&data)?, 0)?;
-    Ok((epoch, verified))
-}
 
 #[uniffi::export]
 impl WorkspaceStore {
@@ -77,21 +47,6 @@ impl WorkspaceStore {
 
     pub fn save_replica_pending(&self) -> Result<(), CoreError> {
         Ok(self.store.with_replica(|replica| replica.save_pending())?)
-    }
-
-    #[uniffi::constructor]
-    pub fn open_sync_pins_fixture(path: String, platform: Arc<dyn SyncPlatform>) -> Result<Arc<Self>, CoreError> {
-        let (epoch, genesis) = fixture_epoch()?;
-        let (store, mut workspace) = Store::open_pinned(Path::new(&path), None, Arc::new(Platform(platform)))?;
-        let ops = vec![
-            Op::Put(Record::ProfileName { directory: "Default".into(), value: ProfileName { name: "Personal".into(), user_renamed: true } }),
-            Op::Put(Record::ProfileBinding { directory: "Default".into(), profile_id: ProfileId([4; 16]) }),
-        ];
-        store.write_confirmed(ops.clone())?;
-        for op in &ops { workspace.apply(op); }
-        store.enable_sync(&epoch, digest(&public_key(&DEVICE_SEED)), &genesis)?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(),
-        archive_installs: Default::default(), join_download: Default::default(), sync_page_changes: Default::default() }))
     }
 }
 

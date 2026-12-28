@@ -11,8 +11,8 @@ use super::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Member {
-    pub sign: Device,
+pub struct Member {
+    pub(super) sign: Device,
     pub(super) seal: Device,
 }
 
@@ -30,7 +30,6 @@ pub(super) struct Revision {
     pub cutoff: Vec<Head>,
     pub members: BTreeMap<Device, Member>,
     pub(super) verifiers: [Digest; 5],
-    pub predecessor: Option<Digest>,
     pub author: Device,
     pub replacement: Option<(Device, Option<Head>)>,
     pub recovery: Option<Recovery>,
@@ -567,7 +566,6 @@ impl Roster {
                 cutoff,
                 members: next,
                 verifiers,
-                predecessor,
                 author,
                 replacement,
                 recovery,
@@ -662,13 +660,6 @@ impl Roster {
         revision.verifiers[1]
     }
 
-    pub(super) fn epoch_cutoff(&self, epoch: u64) -> &[Head] {
-        self.revisions
-            .iter()
-            .find(|revision| revision.epoch == epoch.saturating_add(1))
-            .map_or(&[], |revision| &revision.cutoff)
-    }
-
     pub(super) fn verify_replacement_head(&self, head: Head) -> Result<()> {
         let final_head = self
             .revisions
@@ -699,22 +690,5 @@ impl Roster {
             .ok_or_else(|| invalid("Unauthorized state writer"))?;
         let hash = self.admission_hash(&id).ok_or_else(|| invalid("Unknown state writer"))?;
         Ok((member.sign, hash[..16].try_into().unwrap()))
-    }
-
-    pub(super) fn author_in_epoch(&self, epoch: u64, device: &Device) -> bool {
-        self.revisions
-            .iter()
-            .any(|revision| revision.epoch == epoch && revision.members.contains_key(device))
-    }
-
-    pub(super) fn historical_clock_allowed(&self, epoch: u64, through: u64) -> bool {
-        self.revisions.iter().any(|revision| {
-            revision.epoch > epoch
-                && revision.epoch <= through
-                && revision
-                    .recovery
-                    .as_ref()
-                    .is_some_and(|r| r.floor.is_some())
-        })
     }
 }

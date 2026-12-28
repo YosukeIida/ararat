@@ -1,3 +1,6 @@
+use crate::sync;
+#[path = "../../../tests/fixtures/rotation.rs"]
+mod rotation_fixture;
 use super::*;
 use std::cell::Cell;
 const DAY: u64 = 86400;
@@ -653,8 +656,8 @@ fn verified_rotation_keeps_the_restore_deadline() -> Result<()> {
 fn verify_rotated_base(interrupt: bool) -> Result<()> {
     use crate::sync::{
         crypto::Epoch,
-        membership::{DeviceRotation, Genesis, Proposal, RecoverySelection},
-        merge::LogState,
+        membership::{Genesis, RecoverySelection},
+
     };
     let genesis = Genesis::generate("https://example.com".into(), [43; 16])?;
     let epoch = genesis.epoch()?;
@@ -722,23 +725,16 @@ fn verify_rotated_base(interrupt: bool) -> Result<()> {
     mac.image.ack_limit = 0;
     mac.image.contact.blocked_since = Some(NOW);
     mac.save()?;
-    let proposal = Proposal::rotate(DeviceRotation {
-        epoch: &epoch,
-        author: &genesis.keys,
-        selection: RecoverySelection {
+    let (proposal, secrets) = rotation_fixture::rotate(&epoch, &genesis.keys, RecoverySelection {
             lost: &[],
             keep: &[],
-        },
-        lease: [5; 16],
-        snapshot_id: [6; 16],
-        cut: &LogState::default(),
-    })?;
+        })?;
     let next = Epoch::verify_roster(
         &[genesis.roster, proposal.roster],
         epoch.group(),
         epoch.generation(),
         public_key(&seed),
-        &proposal.rotation.unwrap().secrets.content,
+        &secrets.content,
     )?;
     let hash = hash_value("manifest", &old);
     let signed = Manifest {
@@ -1321,22 +1317,15 @@ fn wrong_roster_or_unsigned_extension_cannot_reset() -> Result<()> {
 #[test]
 fn only_replacement_of_the_local_writer_fences_the_writer() -> Result<()> {
     use crate::sync::{
-        membership::{DeviceRotation, RecoverySelection},
-        merge::LogState,
+        membership::{RecoverySelection},
+
     };
     let a = Admissions::new(1)?;
     for change in [
-        Proposal::rotate(DeviceRotation {
-            epoch: &a.epoch,
-            author: &a.genesis.keys,
-            selection: RecoverySelection {
+        rotation_fixture::rotate(&a.epoch, &a.genesis.keys, RecoverySelection {
                 lost: &[],
                 keep: &[],
-            },
-            lease: [5; 16],
-            snapshot_id: [6; 16],
-            cut: &LogState::default(),
-        })?,
+            })?.0,
         Proposal::replace(
             &a.epoch,
             &a.genesis.secrets,
@@ -1817,23 +1806,16 @@ fn rotated_admissions() -> Result<(Admissions, Epoch, Zeroizing<Digest>)> {
 
 fn rotate_group(a: Admissions) -> Result<(Admissions, Epoch, Zeroizing<Digest>)> {
     use crate::sync::{
-        membership::{DeviceRotation, RecoverySelection},
-        merge::LogState,
+        membership::{RecoverySelection},
+
     };
-    let proposal = Proposal::rotate(DeviceRotation {
-        epoch: &a.epoch,
-        author: &a.genesis.keys,
-        selection: RecoverySelection {
+    let (proposal, secrets) = rotation_fixture::rotate(&a.epoch, &a.genesis.keys, RecoverySelection {
             lost: &[],
             keep: &[],
-        },
-        lease: [5; 16],
-        snapshot_id: [6; 16],
-        cut: &LogState::default(),
-    })?;
+        })?;
     let mut history = a.history.clone();
     history.push(proposal.roster);
-    let content = proposal.rotation.unwrap().secrets.content;
+    let content = secrets.content;
     let next = Epoch::verify_roster(
         &history,
         a.epoch.group(),
@@ -3488,23 +3470,16 @@ impl RotatedGroup {
     }
     fn rotate(&mut self, macs: &mut [Replica<'_>; 2], names: &[&str]) -> Result<Vec<String>> {
         use crate::sync::{
-            membership::{DeviceRotation, RecoverySelection},
-            merge::LogState,
+            membership::{RecoverySelection},
+
         };
         let seed = *self.a.genesis.keys.signing;
-        let proposal = Proposal::rotate(DeviceRotation {
-            epoch: &self.epoch,
-            author: &self.a.genesis.keys,
-            selection: RecoverySelection {
+        let (proposal, secrets) = rotation_fixture::rotate(&self.epoch, &self.a.genesis.keys, RecoverySelection {
                 lost: &[],
                 keep: &[digest(&public_key(&self.a.peers[0].signing))],
-            },
-            lease: [5; 16],
-            snapshot_id: [6; 16],
-            cut: &LogState::default(),
-        })?;
+            })?;
         self.history.push(proposal.roster);
-        let content = proposal.rotation.unwrap().secrets.content;
+        let content = secrets.content;
         let next = Epoch::verify_roster(
             &self.history,
             self.epoch.group(),

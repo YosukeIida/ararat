@@ -4,6 +4,16 @@ import Testing
 @testable import AraratKit
 @testable import AraratUI
 
+private func legacyDatabase(_ path: String, pins: any SyncPlatform) throws {
+    let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
+    try store.registerRegularProfiles(directories: ["Default"])
+    try SyncPinsCheck.execute(path, """
+        INSERT INTO sync_configuration (only_row, scope, clock) VALUES (1, '{}', '{}');
+        INSERT INTO sync_anchor VALUES (1, X'09');
+        """)
+    try pins.pinAdvance(expected: nil, next: Data([9]))
+}
+
 private final class LegacyItems: SyncCredentialSlot {
     var items = Dictionary(uniqueKeysWithValues: SyncCredentialItem.allCases.map { ($0, Data()) })
     var interrupt: SyncCredentialItem?
@@ -113,7 +123,7 @@ func legacyResetDoesNotRestartOrRemoveKeys() async throws {
     try Data([7]).write(to: outside)
     try FileManager.default.createSymbolicLink(at: backups, withDestinationURL: outside)
     do {
-        _ = try WorkspaceStore.openSyncPinsFixture(path: root.appendingPathComponent("live.sqlite").path, platform: pins)
+        try pins.pinAdvance(expected: nil, next: Data([9]))
         let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
         _ = try store.createSpaceInProfile(windowId: "w", name: "Kept", spaceId: "kept", directory: "Default")
     }
@@ -193,7 +203,7 @@ func pendingResetKeepsTheCandidateWhenOnlyItsRecoveryGroupChanged() throws {
     current.items.removeAll()
     let pins = MemorySlot(accounts.current)
     let legacy = accounts.legacy.map { LegacySyncSlot(credentials: LegacyItems(), pins: MemorySlot($0)) }
-    _ = try WorkspaceStore.openSyncPinsFixture(path: path, platform: legacy[1].pins)
+    try legacyDatabase(path, pins: legacy[1].pins)
     try legacy[2].pins.pinAdvance(expected: nil, next: Data([11]))
     try legacy[0].pins.pinAdvance(expected: nil, next: Data([8]))
     try SyncPinsCheck.execute(path, "PRAGMA user_version = \(version)")
@@ -246,7 +256,7 @@ func pendingResetKeepsTheCandidateWhenOnlyItsRecoveryGroupChanged() throws {
     old.items.removeAll()
     try old.save(JSONEncoder().encode(WorkspaceSync.SavedGroup(credentials: Data([1]), backup: "", creator: true)))
     let oldPins = MemorySlot(oldAccount)
-    _ = try WorkspaceStore.openSyncPinsFixture(path: path, platform: oldPins)
+    try legacyDatabase(path, pins: oldPins)
     try SyncPinsCheck.execute(path, "PRAGMA user_version = 11")
     let current = accounts.current == oldAccount ? old : LegacyItems()
     if current !== old { current.items.removeAll() }

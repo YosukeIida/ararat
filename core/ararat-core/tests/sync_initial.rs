@@ -15,10 +15,9 @@ use ararat_core::{
         membership::{
             AdmissionTarget, DeviceKeys, EpochSecrets, Genesis,
         },
-        merge::LogState,
+        merge::State,
         pairing::{Joiner, PairingPin, Sponsor},
         roster::Roster,
-        snapshot,
         transport::{Client, Request, Response, Transport},
         wire::*,
     },
@@ -38,13 +37,13 @@ const NOW: u64 = 1_796_000_000_000;
 const PAIRING_FAILED: &str = "Pairing failed. Check the code, and make sure both Macs have the latest version of Ararat. Then create a new invitation.";
 const CAPSULE_UNREADABLE: &str = "This Mac could not open the group's recovery data. Update Ararat on all your Macs, then try again.";
 
-fn shared_state(epoch: &ararat_core::sync::crypto::Epoch, workspace: &Workspace) -> LogState {
+fn shared_state(workspace: &Workspace) -> State {
     use ararat_core::sync::{
         records,
         wire::{Operation, Verb},
     };
-    use sync_support::{A, apply, seal};
-    let mut state = LogState::default();
+    use sync_support::{A, publish};
+    let mut state = State::default();
     let operations = records::project(workspace)
         .unwrap()
         .into_iter()
@@ -62,8 +61,7 @@ fn shared_state(epoch: &ararat_core::sync::crypto::Epoch, workspace: &Workspace)
             Operation { key, verb, body: Some(body) }
         })
         .collect();
-    let sealed = seal(&state, epoch, &A, operations, NOW);
-    apply(&mut state, epoch, &sealed, NOW);
+    publish(&mut state, 1, operations, NOW);
     state
 }
 
@@ -104,13 +102,21 @@ fn occupied(path: &std::path::Path, label: &str, url: &str) -> (Store, Workspace
 fn genesis_snapshot_has_no_heads() {
     let genesis = Genesis::generate(ORIGIN.into(), GENERATION).unwrap();
     let epoch = genesis.epoch().unwrap();
-    assert!(
-        snapshot::verify(&epoch, &genesis.snapshot, NOW)
-            .unwrap()
-            .state()
-            .heads()
-            .is_empty()
-    );
+    assert_eq!(epoch.base(), digest(&genesis.snapshot.manifest));
+    let signed = decode(&genesis.snapshot.manifest, 4096).unwrap();
+    let signed = signed.as_array().unwrap();
+    ararat_core::sync::crypto::verify(
+        &public_key(&genesis.keys.signing),
+        &array([text("ararat-sync/v1/snapshot"), signed[0].clone()]),
+        &signed[1].as_bytes().unwrap().as_slice().try_into().unwrap(),
+    ).unwrap();
+    let fields = signed[0].as_array().unwrap();
+    assert_eq!(fields[5], text("genesis"));
+    assert_eq!(fields[8], array([]));
+    let [chunk] = genesis.snapshot.chunks.as_slice() else { panic!() };
+    let index = fields[10].as_array().unwrap();
+    assert_eq!(index.len(), 1);
+    assert_eq!(index[0].as_array().unwrap()[2], bytes(digest(chunk)));
 }
 
 #[test]
@@ -438,8 +444,8 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
         key_bindings::KeyCombination,
         model::{ArchiveInfo, ItemKind, Lifecycle, Theme},
     };
-    use sync_support::{A, apply, fixture, seal};
-    let (epoch, _, _, _) = fixture();
+    use sync_support::{fixture, publish};
+    let (epoch, _) = fixture();
     let mut remote = Workspace::default();
     for op in [
         Op::Put(Record::ProfileName {
@@ -476,7 +482,7 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
         }),
     };
     remote.apply(&Op::Put(binding));
-    let state = shared_state(&epoch, &remote);
+    let state = shared_state(&remote);
     let mut local = remote.clone();
     local.set_theme(Theme::Light);
     local.apply(&Op::Put(Record::KeyBinding {
@@ -615,10 +621,7 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
     assert!(rebound.rebound.contains(&Key::v1("item", &selected)));
 
     let mut changed = state.clone();
-    let deletion = seal(
-        &changed,
-        &epoch,
-        &A,
+    publish(&mut changed, 2,
         vec![Operation {
             key: Key::v1("item", &selected),
             verb: Verb::Delete,
@@ -626,7 +629,6 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
         }],
         NOW + 1,
     );
-    apply(&mut changed, &epoch, &deletion, NOW + 1);
     let requires_approval =
         initial::replica_preview(epoch.group(), &remote, &Choices::default(), &changed, None).unwrap();
     assert_ne!(
@@ -702,7 +704,7 @@ fn preflight_excludes_an_entire_split_when_individually_small_panes_cannot_fit_t
 fn matching_arc_order_needs_no_question_or_edit() {
     use ararat_core::import::{arc_sidebar, bind_imported_items};
     use sync_support::fixture;
-    let (epoch, _, _, _) = fixture();
+    let (epoch, _) = fixture();
     let mut local = Workspace::default();
     for op in [
         Op::Put(Record::ProfileName {
@@ -739,7 +741,7 @@ fn matching_arc_order_needs_no_question_or_edit() {
     for (id, key) in [("folder-docs", "V"), ("split-1", "l"), ("tab-a", "V"), ("tab-b", "l")] {
         frozen.items.get_mut(id).unwrap().membership.order = key.into();
     }
-    let state = shared_state(&epoch, &frozen);
+    let state = shared_state(&frozen);
     for ws in [&frozen, &local] {
         let p = initial::replica_preview(epoch.group(), ws, &Choices::default(), &state, None).unwrap();
         eprintln!(

@@ -1,3 +1,6 @@
+use ararat_core::sync;
+#[path = "../fixtures/rotation.rs"]
+mod rotation_fixture;
 use super::*;
 use ararat_core::model::{ProfileName, Workspace};
 use ararat_core::sync::{
@@ -1553,8 +1556,8 @@ fn membership_proof_resumes_in_same_epoch() {
 fn transition(case: &str) {
     use ararat_core::sync::{
         crypto::item::hash_value,
-        membership::{DeviceRotation, Genesis},
-        merge::LogState,
+        membership::{Genesis},
+
     };
     let genesis = Genesis::generate("https://example.com".into(), [1; 16]).unwrap();
     let epoch = genesis.epoch().unwrap();
@@ -1668,31 +1671,22 @@ fn transition(case: &str) {
     };
     let prior = Manifest::from_signed(&public_key(&seed), &encode(&parent)).unwrap();
     let peer = DeviceKeys::generate().unwrap();
-    let proposal = if membership {
-        Proposal::add(
+    let (proposal, content) = if membership {
+        (Proposal::add(
             &epoch,
             &genesis.secrets,
             peer.admit(&AdmissionTarget::current(&epoch), None).unwrap(),
             None,
         )
-        .unwrap()
+        .unwrap(), *genesis.secrets.content)
     } else {
-        Proposal::rotate(DeviceRotation {
-            epoch: &epoch,
-            author: &genesis.keys,
-            selection: RecoverySelection {
+        let (proposal, secrets) = rotation_fixture::rotate(&epoch, &genesis.keys, RecoverySelection {
                 lost: &[],
                 keep: &[],
-            },
-            lease: [5; 16],
-            snapshot_id: [6; 16],
-            cut: &LogState::default(),
-        })
-        .unwrap()
+            })
+        .unwrap();
+        (proposal, *secrets.content)
     };
-    let content = proposal
-        .rotation
-        .map_or(*genesis.secrets.content, |p| *p.secrets.content);
     let next = Epoch::verify_roster(
         &[genesis.roster, proposal.roster],
         epoch.group(),
@@ -1884,8 +1878,8 @@ fn transition(case: &str) {
 
 use ararat_core::sync::{
     crypto::item::hash_value,
-    membership::{DeviceRotation, Genesis},
-    merge::LogState,
+    membership::{Genesis},
+
 };
 
 fn roster_scope(e: &Epoch) -> Value {
@@ -2067,17 +2061,10 @@ fn rotation_removing_this_device_stops_before_activation() {
     let db = Connection::open_in_memory().unwrap();
     let pins = MemoryPins::default();
     install_pair(&db, &pins, &epoch, &head, [a, b], b);
-    let proposal = Proposal::rotate(DeviceRotation {
-        epoch: &epoch,
-        author: &genesis.keys,
-        selection: RecoverySelection {
+    let (proposal, secrets) = rotation_fixture::rotate(&epoch, &genesis.keys, RecoverySelection {
             lost: &[device(&b)],
             keep: &[],
-        },
-        lease: [5; 16],
-        snapshot_id: [6; 16],
-        cut: &LogState::default(),
-    })
+        })
     .unwrap();
     history.push(proposal.roster);
     let next = Epoch::verify_roster(
@@ -2085,7 +2072,7 @@ fn rotation_removing_this_device_stops_before_activation() {
         epoch.group(),
         GENERATION,
         public_key(&a),
-        &proposal.rotation.unwrap().secrets.content,
+        &secrets.content,
     )
     .unwrap();
     let dir = Directory {
