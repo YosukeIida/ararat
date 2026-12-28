@@ -143,6 +143,14 @@ fn deleted_page_with_a_held_title_reopens_once_after_restart() {
     for store in [&a, &b] {
         assert_eq!(copies(store, url), std::slice::from_ref(new));
     }
+    let other_tab = gone_tab(&b, "other");
+    drop(b);
+    let b = open(&dir.join("b.sqlite"), other.clone());
+    assert_eq!(b.store.replica_local().unwrap().selected("w"), Some(other_tab.as_str()));
+    let notice = b.replica_notices().unwrap().restore.unwrap();
+    assert_eq!(notice.url.as_deref(), Some(url));
+    assert!(matches!(notice.reason, crate::sync_actions::SyncRestoreLoss::PageAlreadyOpen));
+    assert_eq!(copies(&b, url), std::slice::from_ref(new));
 }
 
 #[test]
