@@ -4,7 +4,7 @@ title: タブが多いときの最初の同期を速くする
 status: In Progress
 assignee: []
 created_date: '2026-12-17T12:24:53Z'
-updated_date: '2026-12-28T10:56:25Z'
+updated_date: '2026-12-28T11:13:44Z'
 labels: []
 dependencies: []
 priority: medium
@@ -34,4 +34,6 @@ ordinal: 82000
 2026-12-27 保留: 今の版は 5,000 タブで 7 秒，20,000 タブで 54 秒と測れていて，普段の件数では困らない．残りは 20,000 タブの作る側（件数の 2 乗）だけなので Low にした
 
 2026-12-28: owner の承認で Medium．Codex（first-sync-linear，medium）に出した．#1 は今の版では不要と分かっているので，作る側の時間を件数に比例させる事を目標にする．0.0.15 には入れない
+
+2026-12-28: 測った結果，20,000 タブの遅さは送信でなく受信と保存（121 回の保存で 19.8 秒，受信と適用で 35.8 秒．送信の前の処理は 6.2 秒）．送信だけの範囲では直らない．範囲を receive.rs，journal.rs，check_received に広げ，first-sync-rows（Codex medium）に出した．保存に触るので，統合の前に別の系統のレビューを付ける
 <!-- SECTION:NOTES:END -->
