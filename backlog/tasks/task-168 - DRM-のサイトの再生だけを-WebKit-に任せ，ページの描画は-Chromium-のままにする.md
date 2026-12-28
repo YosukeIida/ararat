@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-28T08:06:36Z'
+updated_date: '2026-12-28T08:23:58Z'
 labels: []
 dependencies: []
 priority: medium
@@ -88,4 +88,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-28: 最後の確認で 10 点．この Mac に Ararat の管理設定と Time Machine の保存先が無いことを親が確かめ，2 点は解消．コード 2 点と手順の文に絞って protected-media-2d（Claude xhigh）が直している．終わったら親が手順を読み，owner に聞く（別のレビューは重ねない）
 
 2026-12-28: 段階 1〜2 と，段階 3 の手順（docs/protected-media.ja.md の「段階3の手順」，20 手順）がそろった（branch pstack/protected-media-2d/work，e1f1bbeec．unit 86，browser 79 合格）．親が手順を通して読み，渡せると判断．**owner の返事待ち**: (6) 確認用の Spotify のアカウント，(7) 規約を読んだ上で進めるか，(9) WARP（勧めはつないだまま）．よければ，親が署名・公証した確認用の build と steps.md を /Users/Shared/ararat-trial に置く．それまで Spotify に接続しない．develop にはまだ入れていない
+
+2026-12-28: owner が試すことを承認（「ためしてほしい」）．署名・公証した確認用のアプリ（エンジン 159.0.8154.113 (ararat 44254a5521ae)，CDHash 9802ee1b…）と steps.md を /Users/Shared/ararat-trial に置いた．最終の形で未起動だったので，手順 6〜9 を VM で先に試している．ログインと再生は owner
 <!-- SECTION:NOTES:END -->
