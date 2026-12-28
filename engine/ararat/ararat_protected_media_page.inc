@@ -6,7 +6,7 @@
 // from the browser at a time lasts until the element can play or is unloaded, because
 // WebKit otherwise runs the page at the priority of background work and gives up on a
 // segment after 10 seconds; the browser hears of a pause or a start that it did not
-// ask for.
+// ask for, and the number of a key error.
 R"HTML(<!doctype html>
 <meta charset="utf-8">
 <script>
@@ -183,7 +183,13 @@ const operations = {
       report({op: 'keys', session: id, usable: true});
     });
     session.addEventListener('webkitkeyerror', () => {
-      report({op: 'keys', session: id, usable: false});
+      report({
+        op: 'keys',
+        session: id,
+        usable: false,
+        code: session.error?.code | 0,
+        system: session.error?.systemCode | 0,
+      });
     });
     sessions.set(id, {cdm, session});
   },

@@ -10,9 +10,10 @@
 #include <utility>
 
 #include "ararat/core/ararat_protected_media_host.h"
+#include "ararat/core/ararat_protected_media_record.h"
 #include "ararat/core/ararat_protected_media_sites.h"
 #include "base/functional/bind.h"
-#include "base/logging.h"
+#include "base/numerics/safe_conversions.h"
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -93,9 +94,12 @@ ProtectedMediaPlayer::ProtectedMediaPlayer(
 
 ProtectedMediaPlayer::~ProtectedMediaPlayer() = default;
 
-void ProtectedMediaPlayer::Fail() {
+void ProtectedMediaPlayer::End(std::string_view why) {
   if (!client_) {
     return;
+  }
+  if (auto* record = ProtectedMediaRecord::Get()) {
+    record->AddEnd(why);
   }
   client_->OnError();
   client_.reset();
@@ -109,7 +113,9 @@ void ProtectedMediaPlayer::OnKeyRequest(uint32_t number,
   if (client_) {
     client_->OnKeyRequest(init_data);
     key_timers_[number].Start(FROM_HERE, kKeyTimeout,
-                              this, &ProtectedMediaPlayer::Fail);
+                              base::BindOnce(&ProtectedMediaPlayer::End,
+                                             base::Unretained(this),
+                                             "key-late"));
   }
 }
 
@@ -126,7 +132,7 @@ void ProtectedMediaPlayer::LoadSegment(int task, size_t index) {
           : kMaxProtectedMediaSegment;
   if (!client_ || size == 0 || !document_->HasRoomFor(size)) {
     document_->AnswerSegment(task, std::nullopt);
-    Fail();
+    End("segment");
     return;
   }
   const int request = document_->Reserve(
@@ -192,10 +198,15 @@ void ProtectedMediaPlayer::OnFetched(int task,
   const network::mojom::URLResponseHead* head = fetch.loader->ResponseInfo();
   const bool whole = bytes && IsWhole(segments_[fetch.segment], head,
                                       bytes->size());
-  VLOG(1) << "Protected media segment " << (whole ? "fetched" : "refused")
-          << ": net " << fetch.loader->NetError() << ", http "
-          << (head && head->headers ? head->headers->response_code() : 0)
-          << ", " << (bytes ? bytes->size() : 0) << " bytes";
+  if (auto* record = ProtectedMediaRecord::Get()) {
+    record->Add(
+        "segment",
+        {{"whole", whole},
+         {"net", fetch.loader->NetError()},
+         {"http",
+          head && head->headers ? head->headers->response_code() : 0},
+         {"bytes", bytes ? bytes->size() : 0}});
+  }
   if (whole) {
     fetch.bytes = std::move(bytes);
   }
@@ -209,7 +220,7 @@ void ProtectedMediaPlayer::FinishSegment(int task, bool done) {
   }
   document_->AnswerSegment(task, std::move(fetch.mapped().bytes));
   if (!done) {
-    Fail();
+    End("segment");
   }
 }
 
@@ -234,6 +245,7 @@ void ProtectedMediaPlayer::OnPageMessage(std::string_view op,
     }
     page_rate_ = *rate;
     UpdateAudible();
+    RecordProgress(*time);
     std::optional<base::TimeDelta> duration;
     if (std::optional<double> seconds = message.FindDouble("duration")) {
       duration = base::Seconds(*seconds);
@@ -249,7 +261,17 @@ void ProtectedMediaPlayer::OnPageMessage(std::string_view op,
     content::MediaSession::Get(contents_)->Resume(
         content::MediaSession::SuspendType::kUI);
   } else if (op == "error") {
-    Fail();
+    End("webkit-error");
+  }
+}
+
+void ProtectedMediaPlayer::RecordProgress(double time) {
+  auto* record = ProtectedMediaRecord::Get();
+  const int second = base::saturated_cast<int>(time);
+  const int progress = page_rate_ == 0 ? 0 : 1 + second / 10;
+  if (record && std::exchange(recorded_, progress) != progress) {
+    record->Add("state",
+                {{"playing", page_rate_ != 0}, {"second", second}});
   }
 }
 

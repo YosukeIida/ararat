@@ -1,7 +1,8 @@
 // Copyright 2026 The Compass Authors. BSD-3-Clause; see third_party/compass/LICENSE.
 // Derived from Compass 647cb87e, media/webkit/browser/webkit_player_factory_impl.{h,cc}.
 // Changes: the document, not a CDM, owns the page; every load is a generation; key
-// requests, requests and the page have limits; no GPU plane, no MediaSource players.
+// requests, requests and the page have limits; it can be recorded; no GPU plane, no
+// MediaSource players.
 
 #ifndef ARARAT_ARARAT_PROTECTED_MEDIA_HOST_H_
 #define ARARAT_ARARAT_PROTECTED_MEDIA_HOST_H_
@@ -67,6 +68,8 @@ class ProtectedMediaDocument
       mojo::PendingReceiver<mojom::ProtectedMediaPlayer> player,
       mojo::PendingRemote<mojom::ProtectedMediaPlayerClient> client,
       const GURL& playlist) override;
+  void RecordSource(mojom::ProtectedMediaSource source,
+                    int32_t players) override;
   void CreateCdm(CreateCdmCallback callback) override;
 
   void OnPageReady() override;
@@ -94,9 +97,10 @@ class ProtectedMediaDocument
 
   bool IsUsable();
   bool EnsurePage();
-  void DestroyPage();
+  void DestroyPage(std::string_view why);
   void EndGeneration();
   void FailRequests(const base::UnguessableToken* owner);
+  void OnKeys(uint32_t key_request, const base::DictValue& message);
   void DisableBackForwardCache();
 
   mojo::ReceiverSet<mojom::ProtectedMediaHost> receivers_;

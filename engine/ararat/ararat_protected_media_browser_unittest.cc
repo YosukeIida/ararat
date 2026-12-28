@@ -9,12 +9,16 @@
 #include "ararat/core/ararat_protected_media.mojom.h"
 #include "ararat/core/ararat_protected_media_fake_page.h"
 #include "ararat/core/ararat_protected_media_host.h"
+#include "ararat/core/ararat_protected_media_record.h"
 #include "ararat/core/ararat_protected_media_sites.h"
 #include "base/base64.h"
 #include "base/containers/extend.h"
 #include "base/containers/to_vector.h"
+#include "base/files/file_util.h"
+#include "base/files/scoped_temp_dir.h"
 #include "base/numerics/byte_conversions.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
@@ -29,6 +33,7 @@
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/re2/src/re2/re2.h"
 #include "url/gurl.h"
 
 namespace ararat {
@@ -996,6 +1001,123 @@ TEST_F(ProtectedMediaBrowserTest, AnAnswerWithoutAResultIsIgnored) {
       base::DictValue().Set("op", "reply").Set("seq", seq).Set("ok", true));
   Settle();
   EXPECT_EQ(answers, std::vector<bool>{true});
+}
+
+class ProtectedMediaRecordedTest : public ProtectedMediaBrowserTest {
+ public:
+  void SetUp() override {
+    ASSERT_TRUE(folder_.CreateUniqueTempDir());
+    ProtectedMediaRecord::Start(File(), "engine");
+    ProtectedMediaBrowserTest::SetUp();
+  }
+  void TearDown() override {
+    ProtectedMediaRecord::Stop();
+    ProtectedMediaBrowserTest::TearDown();
+  }
+
+ protected:
+  base::FilePath File() { return folder_.GetPath().Append("record.txt"); }
+
+  std::string Recorded() {
+    Settle();
+    std::string text;
+    base::ReadFileToString(File(), &text);
+    re2::RE2::GlobalReplace(&text, "(?m)^\\d+ ", "");
+    return text;
+  }
+
+ private:
+  base::ScopedTempDir folder_;
+};
+
+TEST_F(ProtectedMediaRecordedTest, FollowsATrackFromItsPlaylistToItsSound) {
+  base::test::TestFuture<bool> is_protected;
+  host_->IsProtectedDocument(is_protected.GetCallback());
+  EXPECT_TRUE(is_protected.Get());
+  host_->RecordSource(mojom::ProtectedMediaSource::kBlob, 0);
+  host_->RecordSource(mojom::ProtectedMediaSource::kHlsData, 1);
+  auto cdm = CreateCdm();
+  auto player = Load();
+  const std::string session =
+      cdm->Create(SessionData("skd://key-1 and more")).second;
+  EXPECT_TRUE(cdm->Update(session, Bytes("ckc"))->success);
+  player->remote->SetRate(1);
+  Settle();
+  pages_.Send(base::DictValue().Set("op", "state").Set("time", 12.5).Set(
+      "rate", 1.0).Set("enough", true));
+  pages_.Send(base::DictValue().Set("op", "state").Set("time", 13.5).Set(
+      "rate", 1.0).Set("enough", true));
+  Settle();
+  player.reset();
+  EXPECT_EQ(Recorded(),
+            "started engine=engine\n"
+            "document\n"
+            "source blob other-players=0\n"
+            "source hls-data other-players=1\n"
+            "playlist characters=" +
+                base::NumberToString(GURL(Playlist()).spec().size()) +
+                " lines=5 largest-range=0\n"
+                "playlist-line count=1 EXT-X-ENDLIST\n"
+                "playlist-line count=1 EXT-X-KEY METHOD=SAMPLE-AES URI=skd\n"
+                "playlist-line count=1 EXTINF\n"
+                "playlist-line count=1 EXTM3U\n"
+                "playlist-line count=1 uri https\n"
+                "playlist-host count=1 media.example\n"
+                "playlist accepted=1\n"
+                "key-request number=1 bytes=11\n"
+                "session key-request=1 bytes=20 starts-with-request=1\n"
+                "key-message bytes=5\n"
+                "key-response bytes=3\n"
+                "key key-request=1 usable=1 code=0 system=0\n"
+                "state playing=1 second=0\n"
+                "state playing=1 second=12\n"
+                "ended closed\n");
+}
+
+TEST_F(ProtectedMediaRecordedTest, TheFirstKeyErrorIsTheLastTrack) {
+  auto cdm = CreateCdm();
+  auto player = Load();
+  const std::string session = cdm->Create(SessionData("skd://key-1")).second;
+  pages_.Send(base::DictValue()
+                  .Set("op", "keys")
+                  .Set("session", session)
+                  .Set("usable", false)
+                  .Set("code", 6)
+                  .Set("system", -42656));
+  Settle();
+  EXPECT_EQ(player->errors, 1);
+  EXPECT_FALSE(Load()->remote.is_connected());
+  EXPECT_EQ(pages_.Count("load"), 1);
+  EXPECT_TRUE(Recorded().contains(
+      "key key-request=1 usable=0 code=6 system=-42656\nstopped key-error\n"));
+}
+
+TEST_F(ProtectedMediaRecordedTest, AKeyThatIsLateIsTheLastTrack) {
+  auto player = Load();
+  task_environment()->FastForwardBy(base::Seconds(16));
+  EXPECT_FALSE(Load()->remote.is_connected());
+  EXPECT_TRUE(Recorded().contains("stopped key-late\n"));
+}
+
+TEST_F(ProtectedMediaRecordedTest, AnotherTrackIsNotAFailure) {
+  auto player = Load();
+  player = Load();
+  EXPECT_TRUE(player->remote.is_connected());
+  EXPECT_TRUE(Recorded().contains("ended replaced\n"));
+  EXPECT_FALSE(Recorded().contains("stopped"));
+}
+
+TEST_F(ProtectedMediaRecordedTest, AsksForThreeKeysAtMost) {
+  auto cdm = CreateCdm();
+  std::unique_ptr<Player> player;
+  for (uint32_t track = 1; track <= 5; ++track) {
+    player = Load();
+    EXPECT_EQ(cdm->Create(SessionData(player->key_requests[0], track))
+                  .first->success,
+              track <= 3);
+  }
+  EXPECT_EQ(pages_.Count("create"), 3);
+  EXPECT_TRUE(Recorded().contains("session-refused\n"));
 }
 
 TEST_F(ProtectedMediaBrowserTest, APageComesBackThreeTimesAMinute) {

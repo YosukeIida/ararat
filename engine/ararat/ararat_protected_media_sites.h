@@ -16,6 +16,7 @@ namespace url { class Origin; }
 namespace ararat {
 
 BASE_DECLARE_FEATURE(kProtectedMedia);
+BASE_DECLARE_FEATURE(kProtectedMediaRecord);
 
 inline constexpr char kSafariUserAgent[] =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "

@@ -18,6 +18,9 @@ namespace ararat {
 BASE_FEATURE(kProtectedMedia,
              "AraratProtectedMedia",
              base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kProtectedMediaRecord,
+             "AraratProtectedMediaRecord",
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 ProtectedMediaSources& GetProtectedMediaSources() {
   static base::NoDestructor<ProtectedMediaSources> sources;

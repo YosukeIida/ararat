@@ -21,6 +21,7 @@
 #include "ararat/core/ararat_passwords.h"
 #include "ararat/core/ararat_permission_prompt.h"
 #include "ararat/core/ararat_protected_media_host.h"
+#include "ararat/core/ararat_protected_media_record.h"
 #include "ararat/core/ararat_protected_media_sites.h"
 #include "ararat/core/ararat_protected_media_user_agent.h"
 #include "ararat/core/ararat_tab_history.h"
@@ -73,6 +74,7 @@
 // 157 declares ChromeMain file-locally (chrome/app/chrome_main.cc:89-93) and
 // exports no header for it, so the entry file declares what it calls.
 extern "C" int ChromeMain(int argc, const char** argv);
+extern "C" const char* AraratEngineVersion();
 
 namespace {
 
@@ -735,6 +737,12 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
       g_ararat_populate_frame_binders = &ararat::PopulateProtectedMediaBinders;
       ararat::SetProtectedMediaPageFactory(
           base::BindRepeating(&ararat::CreateProtectedMediaPage));
+      base::FilePath folder;
+      if (base::FeatureList::IsEnabled(ararat::kProtectedMediaRecord) &&
+          base::PathService::Get(chrome::DIR_USER_DATA, &folder)) {
+        ararat::ProtectedMediaRecord::Start(
+            folder.Append("protected-media-record.txt"), AraratEngineVersion());
+      }
     }
     parts->AddParts(std::make_unique<AraratBrowserMainExtraParts>());
   };

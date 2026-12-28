@@ -20,12 +20,15 @@
 #include "ararat/core/ararat_protected_media_host.h"
 #include "ararat/core/ararat_protected_media_page.h"
 #include "ararat/core/ararat_protected_media_playlist.h"
+#include "ararat/core/ararat_protected_media_record.h"
 #include "ararat/core/ararat_protected_media_sites.h"
 #include "ararat/core/ararat_protected_media_user_agent.h"
 #include "base/base64.h"
 #include "base/command_line.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
+#include "base/files/scoped_temp_dir.h"
+#include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
@@ -1284,25 +1287,101 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaDiskTest, LeavesNoAudioOnDisk) {
   EXPECT_EQ(FilesWith(Folder(), "media.example/media.mp4"), 0);
 }
 
-std::vector<std::string>& Lines() {
-  static base::NoDestructor<std::vector<std::string>> lines;
-  return *lines;
+struct Log {
+  base::Lock lock;
+  std::vector<std::string> lines GUARDED_BY(lock);
+};
+
+Log& GetLog() {
+  static base::NoDestructor<Log> log;
+  return *log;
 }
 
-IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, LogsNoContents) {
+class ProtectedMediaRecordedTest : public ProtectedMediaWebKitTest {
+ public:
+  void SetUpOnMainThread() override {
+    base::ScopedAllowBlockingForTesting allow;
+    ASSERT_TRUE(folder_.CreateUniqueTempDir());
+    ProtectedMediaRecord::Start(File(), "engine");
+    ProtectedMediaWebKitTest::SetUpOnMainThread();
+  }
+  void TearDownOnMainThread() override {
+    ProtectedMediaRecord::Stop();
+    ProtectedMediaWebKitTest::TearDownOnMainThread();
+  }
+
+ protected:
+  std::string Recorded() {
+    base::ScopedAllowBlockingForTesting allow;
+    std::string text;
+    base::ReadFileToString(File(), &text);
+    return text;
+  }
+
+  bool WaitForRecord(std::string_view text) {
+    return Wait(10, [&] { return Recorded().contains(text); });
+  }
+
+ private:
+  base::FilePath File() { return folder_.GetPath().Append("record.txt"); }
+
+  base::test::ScopedFeatureList record_{kProtectedMediaRecord};
+  base::ScopedTempDir folder_;
+};
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, SaysHowThePagePlays) {
+  EXPECT_TRUE(WaitForRecord(" document\n"));
+  EXPECT_FALSE(Recorded().contains(" source "));
+  EXPECT_TRUE(content::ExecJs(tab(), R"(
+    for (const src of ['https://media.example/ARARAT-MARKER.mp4',
+                       'ARARAT-MARKER.mp4', 'data:audio/mp4,ARARAT-MARKER',
+                       URL.createObjectURL(new MediaSource())]) {
+      (window.others ||= []).push(Object.assign(new Audio(), {src}));
+    })"));
+  EXPECT_TRUE(WaitForRecord(" source other-data other-players=0\n"));
+  EXPECT_TRUE(WaitForRecord(" source blob other-players=0\n"));
+  EXPECT_TRUE(WaitForRecord(" source http other-players=0\n"));
+  Start(Playlist(6));
+  EXPECT_TRUE(WaitForRecord(" source hls-data other-players=0\n"));
+  EXPECT_TRUE(WaitForRecord(" playlist-host count=7 media.example\n"));
+  EXPECT_TRUE(WaitForRecord(" segment whole=1 net=0 http=206 bytes="));
+  EXPECT_TRUE(WaitForRecord(" state playing=1 second=0\n"));
+  EXPECT_TRUE(content::ExecJs(tab(), "window.before = element"));
+  Start(Playlist(6, "https://other.example/ARARAT-MARKER.mp4"));
+  EXPECT_TRUE(WaitForRecord(" source hls-data other-players=1\n"));
+  EXPECT_TRUE(WaitForRecord(" playlist accepted=0\n"));
+  EXPECT_FALSE(Recorded().contains("MARKER"));
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, StopsAtTheFirstRefusal) {
+  Start(Playlist(2, "https://media.example/no-cors.mp4"));
+  ASSERT_TRUE(WaitForError());
+  EXPECT_TRUE(WaitForRecord(" segment whole=0 net="));
+  EXPECT_TRUE(WaitForRecord(" stopped segment\n"));
+  const size_t before = AskedOutsideThePlayer();
+  Start(Playlist(2));
+  EXPECT_TRUE(WaitForError());
+  EXPECT_EQ(AskedOutsideThePlayer(), before);
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, LogsNoContents) {
   logging::ScopedVmoduleSwitches verbose;
   verbose.InitWithSwitches("*ararat*=9");
   logging::SetLogMessageHandler([](int, const char*, int, size_t,
                                    const std::string& line) {
-    Lines().push_back(line);
+    base::AutoLock hold(GetLog().lock);
+    GetLog().lines.push_back(line);
     return false;
   });
+  base::ScopedClosureRunner stop(
+      base::BindOnce([] { logging::SetLogMessageHandler(nullptr); }));
+  VLOG(9) << "logged";
   constexpr char kNamed[] = "https://media.example/ARARAT-MARKER.mp4";
-  constexpr char kKey[] =
+  constexpr char kNamedKey[] =
       "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://ARARAT-MARKER\"\n";
   Start(Playlist(2, kNamed));
   ASSERT_TRUE(WaitForTime(1));
-  Start(Playlist(2, kNamed, kKey));
+  Start(Playlist(2, kNamed, kNamedKey));
   ASSERT_TRUE(Wait(10, [&] { return Seen().contains("webkitneedkey"); }));
   EXPECT_TRUE(content::ExecJs(tab(), R"((async () => {
     const keys = new WebKitMediaKeys('com.apple.fps.1_0');
@@ -1315,14 +1394,21 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, LogsNoContents) {
   ASSERT_TRUE(WaitForError());
   EXPECT_FALSE(
       Run("return element.error.message").ExtractString().contains(kMarker));
-  logging::SetLogMessageHandler(nullptr);
-  int ours = 0;
-  for (const std::string& line : Lines()) {
-    ours += line.contains("Protected media segment fetched");
+  EXPECT_TRUE(WaitForRecord("unknown-tag"));
+  stop.RunAndReset();
+  std::vector<std::string> lines = {Recorded()};
+  EXPECT_TRUE(lines[0].contains(" key key-request=1 usable=0 code="));
+  {
+    base::AutoLock hold(GetLog().lock);
+    std::ranges::move(GetLog().lines, std::back_inserter(lines));
+  }
+  bool logged = false;
+  for (const std::string& line : lines) {
+    logged |= line.contains("logged");
     EXPECT_FALSE(line.contains(kMarker)) << line;
     EXPECT_FALSE(line.contains(base::Base64Encode(kMarker))) << line;
   }
-  EXPECT_GT(ours, 0);
+  EXPECT_TRUE(logged);
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, MANUAL_PlaysForTenMinutes) {

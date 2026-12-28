@@ -11,14 +11,15 @@
 #include "ararat/core/ararat_protected_media_cdm.h"
 #include "ararat/core/ararat_protected_media_player.h"
 #include "ararat/core/ararat_protected_media_playlist.h"
+#include "ararat/core/ararat_protected_media_record.h"
 #include "ararat/core/ararat_protected_media_sites.h"
 #include "base/base64.h"
 #include "base/containers/extend.h"
+#include "base/containers/fixed_flat_map.h"
 #include "base/containers/to_vector.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
-#include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/numerics/byte_conversions.h"
 #include "base/strings/strcat.h"
@@ -74,13 +75,13 @@ ProtectedMediaDocument::ProtectedMediaDocument(content::RenderFrameHost* rfh)
       availability_(AvailabilityCallbacks().Add(base::BindRepeating(
           [](ProtectedMediaDocument* document) {
             if (!IsProtectedMediaAvailable()) {
-              document->DestroyPage();
+              document->DestroyPage("off");
             }
           },
           base::Unretained(this)))) {}
 
 ProtectedMediaDocument::~ProtectedMediaDocument() {
-  DestroyPage();
+  DestroyPage("left");
 }
 
 void ProtectedMediaDocument::Bind(
@@ -101,7 +102,7 @@ void ProtectedMediaDocument::Post(base::DictValue message, size_t payload) {
   queue_payload_ += payload;
   queue_.push_back(std::move(json));
   if (queue_.size() > kMaxQueue || queue_payload_ > kMaxQueuePayload) {
-    DestroyPage();
+    DestroyPage("page-queue");
   }
 }
 
@@ -183,7 +184,7 @@ void ProtectedMediaDocument::AnswerSegment(int task,
 }
 
 void ProtectedMediaDocument::PlayerGone(const base::UnguessableToken& id) {
-  player_->Fail();
+  player_->End("closed");
   FailRequests(&id);
   player_.reset();
 }
@@ -196,7 +197,25 @@ void ProtectedMediaDocument::RemoveCdm(const base::UnguessableToken& id) {
 
 void ProtectedMediaDocument::IsProtectedDocument(
     IsProtectedDocumentCallback callback) {
-  std::move(callback).Run(IsUsable());
+  const bool usable = IsUsable();
+  if (auto* record = ProtectedMediaRecord::Get(); record && usable) {
+    record->Add("document");
+  }
+  std::move(callback).Run(usable);
+}
+
+void ProtectedMediaDocument::RecordSource(mojom::ProtectedMediaSource source,
+                                          int32_t players) {
+  constexpr auto kNames =
+      base::MakeFixedFlatMap<mojom::ProtectedMediaSource, std::string_view>(
+          {{mojom::ProtectedMediaSource::kHlsData, "source hls-data"},
+           {mojom::ProtectedMediaSource::kOtherData, "source other-data"},
+           {mojom::ProtectedMediaSource::kBlob, "source blob"},
+           {mojom::ProtectedMediaSource::kHttp, "source http"},
+           {mojom::ProtectedMediaSource::kOther, "source other"}});
+  if (auto* record = ProtectedMediaRecord::Get()) {
+    record->Add(kNames.at(source), {{"other-players", players}});
+  }
 }
 
 void ProtectedMediaDocument::CreatePlayer(
@@ -209,16 +228,20 @@ void ProtectedMediaDocument::CreatePlayer(
   }
   std::optional<ProtectedMediaPlaylist> rebuilt =
       RebuildProtectedMediaPlaylist(playlist, generation_ + 1);
+  auto* record = ProtectedMediaRecord::Get();
+  if (record) {
+    record->AddPlaylist(playlist);
+    record->Add("playlist", {{"accepted", rebuilt.has_value()}});
+  }
   if (!rebuilt) {
-    VLOG(1) << "Protected media playlist refused";
     return;
   }
   if (player_) {
-    player_->Fail();
+    player_->End("replaced");
   }
   EndGeneration();
   player_.reset();
-  if (!EnsurePage()) {
+  if ((record && record->failed()) || !EnsurePage()) {
     return;
   }
   player_ = std::make_unique<ProtectedMediaPlayer>(
@@ -276,17 +299,17 @@ bool ProtectedMediaDocument::EnsurePage() {
   page_ = PageFactory().Run(web_contents()->GetBrowserContext(), this);
   page_timer_.Start(FROM_HERE, kRequestTimeout,
                     base::BindOnce(&ProtectedMediaDocument::DestroyPage,
-                                   base::Unretained(this)));
+                                   base::Unretained(this), "page-late"));
   return page_ != nullptr;
 }
 
-void ProtectedMediaDocument::DestroyPage() {
+void ProtectedMediaDocument::DestroyPage(std::string_view why) {
   page_timer_.Stop();
   page_ready_ = false;
   page_.reset();
   EndGeneration();
   if (player_) {
-    player_->Fail();
+    player_->End(why);
   }
 }
 
@@ -313,7 +336,7 @@ void ProtectedMediaDocument::OnPageReady() {
 
 void ProtectedMediaDocument::OnPageMessage(std::string_view json) {
   if (json.size() > kMaxPageMessage) {
-    DestroyPage();
+    DestroyPage("page-message");
     return;
   }
   const std::optional<base::DictValue> message =
@@ -339,16 +362,21 @@ void ProtectedMediaDocument::OnPageMessage(std::string_view json) {
       std::vector<uint8_t> numbered =
           base::ToVector(base::U32ToBigEndian(number));
       base::Extend(numbered, *bytes);
+      if (auto* record = ProtectedMediaRecord::Get()) {
+        record->Add("key-request",
+                    {{"number", number}, {"bytes", bytes->size()}});
+      }
       key_requests_.emplace(number, std::move(*bytes));
       player_->OnKeyRequest(number, numbered);
     }
   } else if (const std::string* session = message->FindString("session")) {
     for (auto& [id, cdm] : cdms_) {
       if (cdm->HasSession(*session)) {
-        if (player_ && *op == "keys" && message->FindBool("usable") == true) {
-          player_->OnKeyUsable(cdm->KeyRequestOf(*session));
-        }
+        const uint32_t key_request = cdm->KeyRequestOf(*session);
         cdm->OnPageMessage(*op, *session, *message);
+        if (*op == "keys") {
+          OnKeys(key_request, *message);
+        }
         break;
       }
     }
@@ -357,8 +385,28 @@ void ProtectedMediaDocument::OnPageMessage(std::string_view json) {
   }
 }
 
+void ProtectedMediaDocument::OnKeys(uint32_t key_request,
+                                    const base::DictValue& message) {
+  auto* record = ProtectedMediaRecord::Get();
+  const std::optional<bool> usable = message.FindBool("usable");
+  if (!usable || !player_) {
+    return;
+  }
+  if (record) {
+    record->Add("key", {{"key-request", key_request},
+                        {"usable", *usable},
+                        {"code", message.FindInt("code").value_or(0)},
+                        {"system", message.FindInt("system").value_or(0)}});
+  }
+  if (*usable) {
+    player_->OnKeyUsable(key_request);
+  } else if (record) {
+    player_->End("key-error");
+  }
+}
+
 void ProtectedMediaDocument::OnPageGone() {
-  DestroyPage();
+  DestroyPage("webkit-ended");
 }
 
 void ProtectedMediaDocument::OnSegmentRequested(int task,
@@ -379,7 +427,7 @@ void ProtectedMediaDocument::OnSegmentCancelled(int task) {
 
 void ProtectedMediaDocument::PrimaryMainFrameRenderProcessGone(
     base::TerminationStatus status) {
-  DestroyPage();
+  DestroyPage("renderer-ended");
 }
 
 void ProtectedMediaDocument::DidUpdateAudioMutingState(bool muted) {

@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "ararat/core/ararat_protected_media_host.h"
+#include "ararat/core/ararat_protected_media_record.h"
 #include "ararat/core/ararat_protected_media_sites.h"
 #include "base/base64.h"
 #include "base/containers/span_reader.h"
@@ -114,6 +115,9 @@ void ProtectedMediaCdm::OnPageMessage(std::string_view op,
     const std::string* data = message.FindString("data");
     if (std::optional<std::vector<uint8_t>> bytes =
             data ? base::Base64Decode(*data) : std::nullopt) {
+      if (auto* record = ProtectedMediaRecord::Get()) {
+        record->Add("key-message", {{"bytes", bytes->size()}});
+      }
       client_->OnSessionMessage(
           session, media::CdmMessageType::LICENSE_REQUEST, *bytes);
     }
@@ -183,8 +187,21 @@ void ProtectedMediaCdm::CreateSessionAndGenerateRequest(
     std::move(callback).Run(Failure(Exception::QUOTA_EXCEEDED_ERROR), "");
     return;
   }
-  if (!document_->TakeKeyRequest(request->key_request, request->data)) {
+  const bool answers =
+      document_->TakeKeyRequest(request->key_request, request->data);
+  auto* record = ProtectedMediaRecord::Get();
+  if (record) {
+    record->Add("session", {{"key-request", request->key_request},
+                            {"bytes", request->data.size()},
+                            {"starts-with-request", answers}});
+  }
+  if (!answers) {
     std::move(callback).Run(Failure(Exception::INVALID_STATE_ERROR), "");
+    return;
+  }
+  if (record && !record->TakeSession()) {
+    record->Add("session-refused");
+    std::move(callback).Run(Failure(Exception::QUOTA_EXCEEDED_ERROR), "");
     return;
   }
   const std::string session = document_->NextSessionId();
@@ -232,6 +249,9 @@ void ProtectedMediaCdm::UpdateSession(const std::string& session_id,
       response.size() > media::limits::kMaxSessionResponseLength) {
     std::move(callback).Run(Failure(Exception::TYPE_ERROR));
     return;
+  }
+  if (auto* record = ProtectedMediaRecord::Get()) {
+    record->Add("key-response", {{"bytes", response.size()}});
   }
   document_->Request(
       base::DictValue()

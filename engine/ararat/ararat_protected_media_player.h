@@ -46,7 +46,7 @@ class ProtectedMediaPlayer : public mojom::ProtectedMediaPlayer {
       std::vector<ProtectedMediaSegment> segments);
   ~ProtectedMediaPlayer() override;
 
-  void Fail();
+  void End(std::string_view why);
   void OnKeyRequest(uint32_t number, const std::vector<uint8_t>& init_data);
   void OnKeyUsable(uint32_t number);
   void LoadSegment(int task, size_t index);
@@ -66,6 +66,7 @@ class ProtectedMediaPlayer : public mojom::ProtectedMediaPlayer {
   };
 
   void UpdateAudible();
+  void RecordProgress(double time);
   void StartFetch(int task, Fetch& fetch);
   void OnFetched(int task, std::optional<std::string> bytes);
   void FinishSegment(int task, bool done);
@@ -78,6 +79,7 @@ class ProtectedMediaPlayer : public mojom::ProtectedMediaPlayer {
   double page_rate_ = 0;
   double volume_ = 1;
   base::ScopedClosureRunner audible_;
+  int recorded_ = 0;
   std::map<uint32_t, base::OneShotTimer> key_timers_;
   const std::vector<ProtectedMediaSegment> segments_;
   mojo::Remote<network::mojom::URLLoaderFactory> network_;

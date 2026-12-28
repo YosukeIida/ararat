@@ -37,6 +37,7 @@
 #include "third_party/blink/public/web/web_script_source.h"
 #include "url/gurl.h"
 #include "url/origin.h"
+#include "url/url_constants.h"
 #include "v8/include/v8.h"
 
 extern void (*g_ararat_add_media_renderer_factory)(
@@ -262,7 +263,12 @@ using DemuxerSlot =
 class ProtectedMediaRendererFactory : public media::RendererFactory {
  public:
   explicit ProtectedMediaRendererFactory(scoped_refptr<DemuxerSlot> demuxer)
-      : demuxer_(std::move(demuxer)) {}
+      : demuxer_(std::move(demuxer)) {
+    ++players;
+  }
+  ~ProtectedMediaRendererFactory() override { --players; }
+
+  static inline int players = 0;
 
   std::unique_ptr<media::Renderer> CreateRenderer(
       const scoped_refptr<base::SequencedTaskRunner>& media_task_runner,
@@ -298,10 +304,29 @@ std::unique_ptr<media::Demuxer> CreateDemuxer(
   return demuxer;
 }
 
+mojom::ProtectedMediaSource SourceOf(const GURL& url) {
+  return IsHlsDataUrl(url)                 ? mojom::ProtectedMediaSource::kHlsData
+         : url.SchemeIs(url::kDataScheme)  ? mojom::ProtectedMediaSource::kOtherData
+         : url.SchemeIs(url::kBlobScheme)  ? mojom::ProtectedMediaSource::kBlob
+         : url.SchemeIsHTTPOrHTTPS()       ? mojom::ProtectedMediaSource::kHttp
+                                           : mojom::ProtectedMediaSource::kOther;
+}
+
 void AddRendererFactory(content::RenderFrame* frame,
                         const GURL& url,
                         media::RendererFactorySelector* selector) {
-  if (!IsHlsDataUrl(url) || !ProtectedMediaFrame::For(frame)->Host()) {
+  const bool records = base::FeatureList::IsEnabled(kProtectedMediaRecord);
+  if (!IsHlsDataUrl(url) && !records) {
+    return;
+  }
+  mojom::ProtectedMediaHost* host = ProtectedMediaFrame::For(frame)->Host();
+  if (!host) {
+    return;
+  }
+  if (records) {
+    host->RecordSource(SourceOf(url), ProtectedMediaRendererFactory::players);
+  }
+  if (!IsHlsDataUrl(url)) {
     return;
   }
   auto slot = base::MakeRefCounted<DemuxerSlot>();

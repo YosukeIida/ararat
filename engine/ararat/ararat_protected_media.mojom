@@ -2,7 +2,8 @@
 // Derived from Compass 647cb87e, media/webkit/public/mojom/webkit_player.mojom.
 // Changes: a player loads one playlist, for its whole life; the host answers whether
 // its document is protected; a key request starts with its number, 32 bits big-endian;
-// errors carry no text; no video, MediaSource or tracks.
+// errors carry no text; what a page plays can be recorded; no video, MediaSource or
+// tracks.
 
 module ararat.mojom;
 
@@ -30,12 +31,21 @@ interface ProtectedMediaPlayerClient {
   OnKeyRequest(array<uint8> numbered_init_data);
 };
 
+enum ProtectedMediaSource {
+  kHlsData,
+  kOtherData,
+  kBlob,
+  kHttp,
+  kOther,
+};
+
 interface ProtectedMediaHost {
   [Sync]
   IsProtectedDocument() => (bool protected_document);
   CreatePlayer(pending_receiver<ProtectedMediaPlayer> player,
                pending_remote<ProtectedMediaPlayerClient> client,
                url.mojom.Url playlist);
+  RecordSource(ProtectedMediaSource source, int32 players);
   CreateCdm() => (pending_remote<media.mojom.ContentDecryptionModule>? cdm,
                   media.mojom.CdmContext? cdm_context);
 };

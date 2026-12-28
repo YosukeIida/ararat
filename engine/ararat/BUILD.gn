@@ -96,6 +96,8 @@ source_set("protected_media_browser") {
     "ararat_protected_media_player.h",
     "ararat_protected_media_playlist.cc",
     "ararat_protected_media_playlist.h",
+    "ararat_protected_media_record.cc",
+    "ararat_protected_media_record.h",
   ]
   public_deps = [
     ":protected_media_mojom",
@@ -175,6 +177,7 @@ test("protected_media_unittests") {
     "ararat_enabled_features_unittest.cc",
     "ararat_protected_media_browser_unittest.cc",
     "ararat_protected_media_playlist_unittest.cc",
+    "ararat_protected_media_record_unittest.cc",
     "ararat_protected_media_renderer_unittest.cc",
   ]
   deps = [
@@ -194,6 +197,7 @@ test("protected_media_unittests") {
     "//mojo/public/cpp/bindings",
     "//testing/gmock",
     "//testing/gtest",
+    "//third_party/re2",
     "//url",
   ]
   data_deps = [ "//content/shell:pak" ]
