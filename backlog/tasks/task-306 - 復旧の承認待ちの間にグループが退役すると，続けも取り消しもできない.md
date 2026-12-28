@@ -1,12 +1,11 @@
 ---
 id: TASK-306
 title: 復旧の承認待ちの間にグループが退役すると，続けも取り消しもできない
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-28T15:11:25Z'
-updated_date: '2026-12-28T15:11:41Z'
-labels:
-  - hold:recovery-exit-finish
+updated_date: '2026-12-28T15:31:28Z'
+labels: []
 dependencies:
   - TASK-301
 priority: medium
@@ -30,4 +29,6 @@ TASK-301 の確認（reports/recovery-exit-check-final.txt）から．前から�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-29 保留: TASK-301 の仕上げ（recovery-exit-finish）と同じ recovery_commit.rs と SyncDeviceReview.swift を触る．301 が束に入ったら出す
+
+2026-12-29: 301 が束に入ったので，Codex（recovery-approval-retired，medium）に出した．統合の前にレビューを付ける
 <!-- SECTION:NOTES:END -->

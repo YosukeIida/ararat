@@ -1,10 +1,10 @@
 ---
 id: TASK-301
 title: 戻った鍵の記録が保存済みの物より新しい時，フレーズの復旧を続けも取り消しもできない
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-28T03:24:58Z'
-updated_date: '2026-12-28T15:11:26Z'
+updated_date: '2026-12-28T15:31:28Z'
 labels: []
 dependencies:
   - TASK-284
@@ -37,4 +37,6 @@ TASK-284 のレビュー（reports/recovery-pin-review-final.txt）で見つか�
 2026-12-28: 2 件の直しが届いた（recovery-retired-exit，f76d73293．Rust 1,622 件合格）．正しい退役の通知で，どの段階からも抜けられる．案内先は GitHub の issue．短い確認と中継の 7 件を recovery-exit-check（Claude medium）が見ている
 
 2026-12-29: 確認（recovery-exit-check）: 鍵とデータを失う変更は無し，前の指摘 2 件は閉じた，moved_* の 6 件は合格．残り: 古い期待の試験 1 件，退役の後の案内の文，拒否の試験 2 つ → recovery-exit-finish（Codex medium）．承認待ちの間の退役は TASK-306 に分けた
+
+2026-12-29: 仕上げ（ad5546118）を 0.0.16 の束に入れた．中継の 7 件と Swift 全件を流している
 <!-- SECTION:NOTES:END -->
