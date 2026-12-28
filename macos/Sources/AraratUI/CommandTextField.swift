@@ -1,5 +1,6 @@
 import AppKit
 import AraratKit
+import Carbon.HIToolbox
 
 /// The command bar's NSTextField, adapted from Cra's MIT
 /// `Sources/Cra/UI/CommandBar/CommandTextField.swift`.
@@ -36,6 +37,7 @@ public final class CommandTextField {
         cell.editor.onMarkedTextChange = { [weak coordinator] text in
             coordinator?.editorTextDidChange(text)
         }
+        cell.editor.predictionsAreOff = { [weak controller] in controller?.predictionsAreOff() == true }
         field.cell = cell
         // A fresh NSTextFieldCell is neither editable nor selectable; `NSTextField(string:)`,
         // which this replaced, set both, and the bar's field must take first responder and type.
@@ -159,8 +161,24 @@ final class CommandFieldCell: NSTextFieldCell {
 }
 
 @MainActor
+func japanesePredictionsAreOff(source: String? = currentInputMethod(),
+                               settings: String = "com.apple.inputmethod.Kotoeri") -> Bool {
+    guard source?.hasPrefix("com.apple.inputmethod.Kotoeri.") == true else { return false }
+    CFPreferencesAppSynchronize(settings as CFString)
+    return CFPreferencesCopyAppValue("JIMPrefPredictiveCandidateKey" as CFString, settings as CFString) as? Bool == false
+}
+
+@MainActor
+private func currentInputMethod() -> String? {
+    guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+          let bundle = TISGetInputSourceProperty(source, kTISPropertyBundleID) else { return nil }
+    return Unmanaged<CFString>.fromOpaque(bundle).takeUnretainedValue() as String
+}
+
+@MainActor
 final class CommandFieldEditor: NSTextView {
     var onMarkedTextChange: ((String) -> Void)?
+    var predictionsAreOff: () -> Bool = { false }
     var wasMarkedBeforeKeyDown = false
     private var unconverted = false
 
@@ -185,7 +203,7 @@ final class CommandFieldEditor: NSTextView {
     override func keyDown(with event: NSEvent) {
         if unconverted, hasMarkedText(), selectedRange() == NSRange(location: NSMaxRange(markedRange()), length: 0),
            event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-           event.keyCode == 125 || event.keyCode == 126 {
+           event.keyCode == 125 || event.keyCode == 126, predictionsAreOff() {
             insertText((string as NSString).substring(with: markedRange()), replacementRange: markedRange())
             inputContext?.discardMarkedText()
             super.doCommand(by: event.keyCode == 125 ? #selector(NSResponder.moveDown(_:)) : #selector(NSResponder.moveUp(_:)))
