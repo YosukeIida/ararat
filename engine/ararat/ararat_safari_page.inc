@@ -1,8 +1,9 @@
 // Copyright 2026 The Compass Authors. BSD-3-Clause; see third_party/compass/LICENSE.
 // Derived from Compass 647cb87e, media/webkit/renderer/safari_page.js.
 // Changes: only "skd" key requests, and AAC audio; a session names the browser's number
-// of the key request it answers; the element's standard MediaKeys are left alone; no
-// server certificate and no stored-value cleanup.
+// of the key request it answers, and its sessionId stays empty, as WebKit's does; the
+// element's standard MediaKeys are left alone; no server certificate and no stored-value
+// cleanup.
 R"JS((() => {
   'use strict';
   const defineProperty = Object.defineProperty;
@@ -216,7 +217,6 @@ R"JS((() => {
       });
       await session.generateRequest(
           'skd', packSkdRequest(keyRequest, keys.keySystem, type, bytes));
-      self.sessionId = session.sessionId;
       return session;
     })();
     self.ready.catch(() => {

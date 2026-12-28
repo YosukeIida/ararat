@@ -489,8 +489,7 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaPlaybackTest, KeysGoThereAndBack) {
   EXPECT_EQ(pages_.Count("create"), 1);
   EXPECT_EQ(pages_.Count("update"), 1);
   constexpr std::string_view kBytes("\x00\x01\xfe\xff", 4);
-  const std::string first = Run("return first.sessionId").ExtractString();
-  EXPECT_EQ(*pages_.Last("create").FindString("session"), first);
+  const std::string first = *pages_.Last("create").FindString("session");
   EXPECT_EQ(*pages_.Last("create").FindString("keySystem"),
             "com.apple.fps.1_0");
   EXPECT_EQ(*pages_.Last("create").FindString("data"),
@@ -508,7 +507,7 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaPlaybackTest, KeysGoThereAndBack) {
     await next(second, 'webkitkeyadded');
     return [...first.seen, ...second.seen].join();
   )"), "message:spc-1,added,message:spc-2,added");
-  const std::string second = Run("return second.sessionId").ExtractString();
+  const std::string second = *pages_.Last("create").FindString("session");
   EXPECT_NE(first, second);
   EXPECT_EQ(*pages_.Last("update").FindString("session"), second);
   EXPECT_EQ(*pages_.Last("update").FindString("data"),

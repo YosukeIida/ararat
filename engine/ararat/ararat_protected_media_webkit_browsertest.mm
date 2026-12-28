@@ -462,6 +462,23 @@ class ProtectedMediaWebKitTest : public InProcessBrowserTest {
     return answer.Get();
   }
 
+  static std::string AskPage(std::string_view script) {
+    base::test::TestFuture<std::string> answer;
+    [View() callAsyncJavaScript:base::SysUTF8ToNSString(script)
+                      arguments:nil
+                        inFrame:nil
+                 inContentWorld:WKContentWorld.pageWorld
+              completionHandler:base::CallbackToBlock(base::BindOnce(
+                                    [](base::OnceCallback<void(std::string)>
+                                           done,
+                                       id value, NSError* error) {
+                                      std::move(done).Run(base::SysNSStringToUTF8(
+                                          error ? error.description : value));
+                                    },
+                                    answer.GetCallback()))];
+    return answer.Take();
+  }
+
   static double PageTime() { return InPage("video.currentTime"); }
 
   bool PageRests() {
@@ -1386,6 +1403,54 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, AKeyThatNeverComesIsAnError) {
   EXPECT_EQ(Run("return element.play().then(() => 'played', (e) => e.name)"),
             "NotSupportedError");
   EXPECT_TRUE(PageRests());
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, AsksForKeysAsWebKitDoes) {
+  constexpr char kAsk[] = R"(
+    const happens = (target, ...types) => new Promise((resolve) => {
+      types.forEach((type) => target.addEventListener(type, resolve));
+    });
+    const element = document.createElement('audio');
+    const source = document.createElement('source');
+    source.type = 'application/vnd.apple.mpegurl';
+    source.src = SOURCE;
+    const asked = happens(element, 'webkitneedkey');
+    element.append(source);
+    const {initData, target} = await asked;
+    const uri = initData.slice(4);
+    const certificate = new Uint8Array(1024).fill(7);
+    const sizeOf = ({length}) =>
+        new Uint8Array(new Uint32Array([length]).buffer);
+    const data = new Uint8Array(await new Blob([
+        initData, sizeOf(uri), uri, sizeOf(certificate), certificate,
+    ]).arrayBuffer());
+    const keys = new WebKitMediaKeys('com.apple.fps.1_0');
+    const before = element.webkitKeys;
+    element.webkitSetMediaKeys(keys);
+    const session = keys.createSession('audio/mp4', data);
+    const {sessionId} = session;
+    const {type, target: failing} =
+        await happens(session, 'webkitkeymessage', 'webkitkeyerror');
+    return JSON.stringify([
+      target === element, initData.constructor.name, initData.byteOffset,
+      initData.byteLength, initData.buffer.byteLength, initData[0],
+      String.fromCharCode(...new Uint16Array(uri.buffer)),
+      before, element.webkitKeys === keys, keys.keySystem, session.keySystem,
+      sessionId, type, failing === session, session.sessionId,
+      typeof session.error.code, typeof session.error.systemCode,
+    ]);
+  )";
+  const std::string playlist = base::StrCat(
+      {"data:application/vnd.apple.mpegurl;base64,",
+       base::Base64Encode(Playlist(3, kMedia, kKey))});
+  Start(Playlist(3, kMedia, kKey), "{paused: true}");
+  ASSERT_TRUE(Wait(10, [&] { return Seen().contains("webkitneedkey"); }));
+  const std::string webkit =
+      AskPage(base::StrCat({"const SOURCE = video.src;", kAsk}));
+  EXPECT_TRUE(webkit.contains("skd://ararat-key")) << webkit;
+  EXPECT_EQ(Run(base::StrCat({content::JsReplace("const SOURCE = $1;", playlist),
+                              kAsk})),
+            webkit);
 }
 
 class ProtectedMediaCrashTest : public ProtectedMediaWebKitTest {
