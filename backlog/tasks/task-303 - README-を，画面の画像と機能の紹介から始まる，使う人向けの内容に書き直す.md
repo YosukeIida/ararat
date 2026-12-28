@@ -1,9 +1,10 @@
 ---
 id: TASK-303
 title: README を，画面の画像と機能の紹介から始まる，使う人向けの内容に書き直す
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-28T10:34:54Z'
+updated_date: '2026-12-28T10:35:38Z'
 labels:
   - docs
 dependencies: []
@@ -55,3 +56,9 @@ byearc.com に載る 8 個の README を比べた（2026-12-28）．Cra，Ardia�
 - [ ] #6 README.ja.md が同じ構成と内容になっている
 - [ ] #7 公開の前に，GitHub での表示の画像を owner に見せて了解を得る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-28: readme-303（Claude medium）に出した．仕上がりの画像は t27t に送り，owner の了解の後に develop へ入れる
+<!-- SECTION:NOTES:END -->
