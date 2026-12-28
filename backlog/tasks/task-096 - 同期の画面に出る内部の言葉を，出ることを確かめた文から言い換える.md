@@ -4,7 +4,7 @@ title: 同期の画面に出る内部の言葉を，出ることを確かめた�
 status: In Progress
 assignee: []
 created_date: '2026-12-18T07:01:59Z'
-updated_date: '2026-12-28T03:18:25Z'
+updated_date: '2026-12-28T03:40:45Z'
 labels: []
 dependencies:
   - TASK-214
@@ -38,4 +38,6 @@ ordinal: 102000
 - DeepSeek の実績（8 件目，調査）: 1 回で完了．約 22 分．前の一覧の 2 つのファイルは，作業場所の外で読めなかった（指示書の書き方の誤り．次から写しを worktree に置く）
 
 2026-12-28: Codex（medium）に出した．0.0.15 向け
+
+2026-12-28: 実装が届いた（c0a7a8c55）．内部の言葉を含む文は，次にすることで分けた案内に替える．親が，140 件の列挙を規則 1 つに直した．残り: Swift の試験（公開前の検査の後）
 <!-- SECTION:NOTES:END -->
