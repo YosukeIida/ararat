@@ -52,7 +52,9 @@ func popupLightsAreCenteredAtFirstDisplayAndAfterRetiling(privatePopup: Bool) th
         let before = bar.convert(close.bounds, from: close).midY - bar.bounds.midY
         probe.stage = stage
         probe.needsDisplay = true
-        window.display()
+        let root = try #require(popup.rootView.superview)
+        window.layoutIfNeeded()
+        root.cacheDisplay(in: root.bounds, to: try #require(root.bitmapImageRepForCachingDisplay(in: root.bounds)))
         #expect(!window.isVisible)
         let first = try #require(probe.samples[stage]?.first)
         try #require(first.count >= 4)
