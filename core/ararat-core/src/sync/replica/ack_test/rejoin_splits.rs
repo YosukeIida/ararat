@@ -245,33 +245,66 @@ fn a_width_changed_on_another_mac_asks_nothing_when_rejoining() -> Result<()> {
 }
 
 #[test]
+fn rejoining_applies_the_chosen_widths_on_both_macs() -> Result<()> {
+    check_width_answers(false)
+}
+
+#[test]
 fn either_answer_about_split_widths_keeps_the_private_pane_here() -> Result<()> {
+    check_width_answers(true)
+}
+
+fn check_width_answers(with_private: bool) -> Result<()> {
     for choice in [Choice::Local, Choice::Remote] {
         let mut local = split_workspace();
         local.set_split_factors("split", vec![("two".into(), 1.0), ("one".into(), 3.0)]).unwrap();
-        let private = add_private(&mut local, "one", SplitSide::Right);
-        let saved = BTreeSet::from([private.clone()]);
+        let private = with_private.then(|| add_private(&mut local, "one", SplitSide::Right));
+        let saved = private.iter().cloned().collect();
         let base = shared_part(&local, &saved)?;
         let shared = group_of(&base)?;
-        local.set_split_factors("split", vec![("two".into(), 0.25), ("one".into(), 0.25), (private.id.clone(), 0.5)]).unwrap();
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("a.sqlite");
         let pins = std::sync::Arc::new(Pins::default());
         crate::storage::Store::open(&path).unwrap().0.write_confirmed(local.to_ops())?;
         let db = Connection::open(&path)?;
-        db.execute("INSERT INTO sync_local_key VALUES ('item',?1)", [&private.id])?;
+        if let Some(key) = &private {
+            db.execute("INSERT INTO sync_local_key VALUES ('item',?1)", [&key.id])?;
+        }
         let (_, directory, pin) = initial();
         Replica::install(&db, &*pins, pin, directory, Map::default(), shared.clone())?;
-        let (store, _) = crate::storage::Store::open_pinned(&path, None, pins).unwrap();
+        let (store, mut current) = crate::storage::Store::open_pinned(&path, None, pins).unwrap();
         store.with_replica(|mac| { mac.image.removed = true; mac.save() })?;
+        let remaining = if with_private { 0.5 } else { 1.0 };
+        let mut factors = vec![("one".into(), remaining / 2.0), ("two".into(), remaining / 2.0)];
+        if let Some(key) = &private { factors.push((key.id.clone(), 0.5)); }
+        store.write_confirmed(current.set_split_factors("split", factors).unwrap())?;
+        let review = review_workspace([42; 16], &current, &Choices::default(), &shared, Some(&shared), saved)?;
+        assert!(review.conflicts.iter().any(|q| q.key == tab("split") && q.field == "kind"));
         let choices = Choices { values: vec![Resolution { key: tab("split"), field: "kind".into(), choice }], ..Default::default() };
         let preview = install_rejoin(&store, dir.path(), Map::default(), shared.clone(), choices)?;
         let here = store.replica_local()?;
         let widths = here.split_factors("split").unwrap();
-        assert!(widths.iter().any(|(id, width)| *id == preview.mapping.id(&private.id) && (width - 0.5).abs() < 1e-9), "{choice:?}: {widths:?}");
-        let there = published_join(shared, &base, &preview)?.workspace(&base)?;
+        let after = published_join(shared, &base, &preview)?;
+        let there = after.workspace(&base)?;
         let there = there.split_factors("split").unwrap();
-        assert!(there.len() == 2, "{choice:?}: {there:?}");
+        let expected = if choice == Choice::Local { [0.5, 0.5] } else { [0.75, 0.25] };
+        assert_eq!(there, [("one".into(), expected[0]), ("two".into(), expected[1])]);
+        for (id, width) in there {
+            assert!(widths.iter().any(|(pane, w)| pane == &id && (w - width * remaining).abs() < 1e-9));
+        }
+        let Some(private) = private else { continue };
+        assert!(widths.contains(&(preview.mapping.id(&private.id), 0.5)));
+        for op in preview.batches.iter().flatten() {
+            let raw = String::from_utf8_lossy(op.body.as_deref().unwrap_or_default());
+            for hidden in [&private.id, &preview.mapping.id(&private.id)] {
+                assert_ne!(&op.key.id, hidden);
+                assert!(!raw.contains(hidden) && !raw.contains("private.test"));
+            }
+        }
+        if choice == Choice::Local {
+            let records::ItemBodyKind::Split { width_factors, .. } = &items(&remote_records(&after))?["split"].kind else { panic!() };
+            assert_eq!(width_factors, &[("one".into(), 0.5), ("two".into(), 0.5)]);
+        }
     }
     Ok(())
 }
