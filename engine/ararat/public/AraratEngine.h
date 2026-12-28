@@ -28,6 +28,7 @@ typedef enum AraratHostKind {
 typedef struct AraratCallbacks {
   void (*prepare_profiles)(void* ctx, void* engine, const char* user_data);
   bool (*restore_session_data)(void);
+  void* (*session_storage_rows)(const char* profile);
   void (*started)(void* ctx);
   void (*will_shut_down)(void* ctx);
   bool (*reopen)(void* ctx, bool has_visible_windows);

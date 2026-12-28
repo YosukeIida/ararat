@@ -118,3 +118,4 @@ ararat/safe-browsing-proto-path.patch
 ararat/about-page.patch
 ararat/explicit-new-tab-page.patch
 ararat/session-cookies.patch
+ararat/session-storage.patch
