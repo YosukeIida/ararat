@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-28T15:33:48Z'
+updated_date: '2026-12-28T15:41:52Z'
 labels: []
 dependencies: []
 priority: medium
@@ -110,4 +110,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-28: **3 回目の前半は (e)**: Spotify は HLS のプレイリストを Blob で渡す（MSE ではない）．ホストは audio-ak.spotifycdn.com だけ，SAMPLE-AES と skd，区間は最大 163,033 バイト．後半に進まない条件には当たらない．後半の build を protected-media-second（Claude xhigh）が準備中．行うかは build の後に owner に聞く
 
 2026-12-29: 後半の build ができた（protected-media-second，e042a9da7，engine ararat 84b6b25199d5．unit 89，browser 96 合格）．許可するホストは audio-ak.spotifycdn.com だけ．sessionId を Ararat だけが書き換えていた違いを直した（WebKit は空のまま）．署名と公証をしたアプリを作成中．後半を行うかは owner に聞く
+
+2026-12-29: 後半の確認用アプリを /Users/Shared/ararat-trial に置いた（ararat 84b6b25199d5，CDHash b41a0420…，公証済み）．owner の返事待ち
 <!-- SECTION:NOTES:END -->
