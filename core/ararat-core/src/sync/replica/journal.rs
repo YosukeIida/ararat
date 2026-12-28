@@ -71,6 +71,9 @@ enum Row {
 #[derive(Default)]
 pub(super) struct Rows {
     hashes: BTreeMap<Row, Digest>,
+    root: Option<Digest>,
+    #[cfg(test)]
+    builds: usize,
     intents: BTreeSet<Group>,
 }
 fn row_hash(k: &[u8], v: &[u8]) -> Digest {
@@ -95,8 +98,15 @@ thread_local! {
 }
 
 impl Rows {
-    fn root(&self) -> Digest {
-        digest(&self.hashes.values().copied().collect::<Vec<_>>().concat())
+    fn root(&mut self) -> Digest {
+        let root = *self.root.get_or_insert_with(|| {
+            #[cfg(test)]
+            { self.builds += 1; }
+            digest(self.hashes.values().copied().collect::<Vec<_>>().as_flattened())
+        });
+        #[cfg(any(test, feature = "test-counts"))]
+        assert_eq!(root, digest(&self.hashes.values().copied().collect::<Vec<_>>().concat()));
+        root
     }
     fn scan(db: &Connection, expected: Digest, mut read: impl FnMut(&Row, &[u8]) -> Result<()>) -> Result<Self> {
         let mut rows = Self::default();
@@ -196,6 +206,7 @@ impl Rows {
             )?
             .execute(params![key, data])?;
             self.hashes.insert(row, hash);
+            self.root = None;
         }
         Ok(())
     }
@@ -203,6 +214,7 @@ impl Rows {
         db.prepare_cached("DELETE FROM sync_rows WHERE k=?1")?
             .execute([pack(&row)?])?;
         self.hashes.remove(&row);
+        self.root = None;
         Ok(())
     }
     fn stage_map<'a, K: Ord + Clone + 'a, V: Serialize + PartialEq>(
@@ -337,4 +349,18 @@ impl Rows {
         image.pin.deletions = deletions;
         raw
     }
+}
+
+#[test]
+fn saving_a_pending_edit_again_reuses_the_verified_journal_root() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = ack_test::Pins::default();
+    ack_test::install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(vec![ack_test::edit("pending")], vec![])?;
+    let builds = mac.rows.builds;
+    mac.save()?;
+    assert_eq!(mac.rows.builds, builds);
+    assert_eq!(Replica::open(&db, &pins)?.pending(), 1);
+    Ok(())
 }
