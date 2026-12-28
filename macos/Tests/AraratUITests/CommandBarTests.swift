@@ -638,6 +638,22 @@ func arrowsConfirmUnconvertedTextAndMoveOnceInTheUpdatedResults() throws {
 }
 
 @Test @MainActor
+func arrowsReachSearchSuggestionsShownForUnconvertedText() throws {
+    let store = FakeCommandBarStore()
+    store.results["ものりしっく"] = CommandBarResult(rows: [barRow("ものりしっく", target: .searchTerms(terms: "ものりしっく"))], privateWindow: false)
+    let (controller, view, window) = try mountedBar(store)
+    defer { _ = window }
+    let editor = try #require(view.field.currentEditor() as? NSTextView)
+    let mark = NSAttributedString(string: "ものりしっく", attributes: [.underlineStyle: NSUnderlineStyle.thick.rawValue])
+    editor.setMarkedText(mark, selectedRange: NSRange(location: mark.length, length: 0), replacementRange: editor.selectedRange())
+    controller.updateSearchSuggestions([barRow("モノリシック", target: .search(url: "https://search.test/"))], generation: controller.queryGeneration)
+    try #require(controller.result.rows.count == 2)
+    editor.keyDown(with: try barKeyEvent("\u{F701}", keyCode: 125, flags: [.function, .numericPad]))
+    #expect(!editor.hasMarkedText() && controller.query == "ものりしっく")
+    #expect(controller.result.rows.count == 2 && controller.selectedIndex == 1)
+}
+
+@Test @MainActor
 func conversionAndAmbiguousMarksKeepArrowsWithTheInputMethod() throws {
     let thin = NSAttributedString(string: "こん", attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue])
     let thick = NSAttributedString(string: "こん", attributes: [.underlineStyle: NSUnderlineStyle.thick.rawValue, .markedClauseSegment: 0])

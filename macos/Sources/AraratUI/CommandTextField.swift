@@ -186,9 +186,8 @@ final class CommandFieldEditor: NSTextView {
         if unconverted, hasMarkedText(), selectedRange() == NSRange(location: NSMaxRange(markedRange()), length: 0),
            event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
            event.keyCode == 125 || event.keyCode == 126 {
-            unmarkText()
+            insertText((string as NSString).substring(with: markedRange()), replacementRange: markedRange())
             inputContext?.discardMarkedText()
-            onMarkedTextChange?(string)
             super.doCommand(by: event.keyCode == 125 ? #selector(NSResponder.moveDown(_:)) : #selector(NSResponder.moveUp(_:)))
             return
         }
