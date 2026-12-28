@@ -1432,7 +1432,7 @@ impl Replica<'_> {
                 schedule.sent(self.db, now, cost, expiry)?;
             }
             if let Some((tx, old)) = guard {
-                self.persist_transaction(tx, old, Change::Control, None, |_| Ok(()), None)?;
+                self.persist_transaction(tx, old, Change::Control, None, |_| Ok(()), None, None)?;
             } else {
                 self.save()?;
             }
@@ -2106,5 +2106,92 @@ fn publishing_tabs_builds_one_reference_index_per_batch() -> Result<()> {
     sent_item(&packet, &session.keys, &tab.id)?;
     sent_item(&packet, &session.keys, local.selected("w").unwrap())?;
     assert_eq!(merge::REFERENCE_BUILDS.get(), 1);
+    Ok(())
+}
+
+#[cfg(test)]
+fn tab_receipt(mac: &mut Replica<'_>, before: &Workspace, local: &Workspace) -> Result<(ItemKeys, Value)> {
+    let now = 1_800_000_000;
+    let client = Client::new(&OfflineSend, "https://example.com", [42; 16], [43; 16], zeroize::Zeroizing::new([45; 32]))?;
+    let session = mac.image.session(&client, &[2; 32], &[44; 32], now, 128)?;
+    let mut edit = changes(before, local, &BTreeSet::new(), None)?.unwrap();
+    edit.expires = now + 30;
+    mac.image.queue.push_back(edit);
+    let packet = mac.build(&session, &mac.image.queue[0], local, now)?.unwrap();
+    let revision = mac.image.revision()? + 1;
+    let ticket = packet.slot.ticket(&packet.slot.sign(&client.signing)?, [3; 16], now, mac.image.pin.hash(), revision)?;
+    let raw = mac.sign(&session, packet, ticket, mac.image.pin.floor, now)?;
+    let receipt = array([uint(revision), bytes(request_digest(&raw)?)]);
+    let commit = decode(&raw, LOG_LIMIT)?;
+    mac.image.attempt = Some(raw);
+    mac.save()?;
+    mac.record_receipt(&receipt)?;
+    Ok((session.keys, commit))
+}
+
+#[test]
+fn receiving_successive_tab_edits_reuses_verified_references() -> Result<()> {
+    use rand::{Rng, SeedableRng};
+    let db = Connection::open_in_memory()?;
+    let pins = ack_test::Pins::default();
+    ack_test::install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let (mut local, tab) = removed_space_workspace();
+    let mut prior = Workspace::default();
+    let mut rng = rand::rngs::StdRng::seed_from_u64(76);
+    let mut builds = 0;
+    let mut compared = 0;
+    let mut total = 0;
+    for step in 0..32 {
+        match rng.gen_range(0..4) {
+            0 => local.create_tab("w", &format!("https://new.test/{step}")).unwrap(),
+            1 => local.rename_tab(&tab.id, &format!("Page {step}")).unwrap(),
+            2 if local.selected("w") != Some(tab.id.as_str()) => {
+                let id = local.selected("w").unwrap().to_owned();
+                local.archive_item(&id).unwrap();
+                local.delete_archive_item(&id).unwrap()
+            }
+            _ => local.set_tab_url(&tab.id, &format!("https://edited.test/{step}")).unwrap(),
+        };
+        let (keys, commit) = tab_receipt(&mut mac, &prior, &local)?;
+        journal::FRONTIERS_COMPARED.set(0);
+        let previous = mac.state().entries.len();
+        receive::REPLACEMENT_VISITS.set(0);
+        merge::REFERENCE_BUILDS.set(0);
+        mac.apply_receipt(&keys, &commit)?;
+        builds += merge::REFERENCE_BUILDS.get();
+        compared += journal::FRONTIERS_COMPARED.get();
+        total += mac.state().entries.len();
+        assert!(receive::REPLACEMENT_VISITS.get() <= previous);
+        let reopened = Replica::open(&db, &pins)?;
+        assert_eq!(reopened.state().frontiers(), mac.state().frontiers());
+        assert_eq!(reopened.image.map.items, mac.image.map.items);
+        prior = local.clone();
+    }
+    assert!(compared * 2 < total, "compared {compared} of {total} frontiers");
+    assert_eq!(builds, 1);
+    Ok(())
+}
+
+#[test]
+fn interrupted_tab_receipt_reopens_the_whole_old_or_new_batch() -> Result<()> {
+    for (point, applied) in [
+        ("BEFORE INSERT ON sync_rows", false),
+        ("AFTER INSERT ON sync_rows", false),
+        ("BEFORE UPDATE ON sync_replica", true),
+    ] {
+        let db = Connection::open_in_memory()?;
+        let pins = ack_test::Pins::default();
+        ack_test::install(&db, &pins)?;
+        let mut mac = Replica::open(&db, &pins)?;
+        let (local, tab) = removed_space_workspace();
+        let (keys, commit) = tab_receipt(&mut mac, &Workspace::default(), &local)?;
+        db.execute_batch(&format!("CREATE TEMP TRIGGER stop {point} BEGIN SELECT RAISE(ABORT,'interrupted'); END;"))?;
+        assert!(mac.apply_receipt(&keys, &commit).is_err());
+        db.execute_batch("DROP TRIGGER stop")?;
+        let reopened = Replica::open(&db, &pins)?;
+        assert_eq!(reopened.state().winning().contains_key(&tab), applied);
+        assert_eq!(reopened.pending(), usize::from(!applied));
+    }
     Ok(())
 }

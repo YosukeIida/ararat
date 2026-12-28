@@ -1,5 +1,10 @@
 use super::*;
 
+pub(super) struct ReceivedRows {
+    pub frontiers: BTreeSet<Key>,
+    pub items: Vec<Digest>,
+}
+
 pub(super) enum Change<'a> {
     Control,
     Dismiss,
@@ -66,6 +71,9 @@ enum Row {
 #[derive(Default)]
 pub(super) struct Rows {
     hashes: BTreeMap<Row, Digest>,
+    root: Option<Digest>,
+    #[cfg(test)]
+    builds: usize,
     intents: BTreeSet<Group>,
 }
 fn row_hash(k: &[u8], v: &[u8]) -> Digest {
@@ -85,12 +93,20 @@ pub(super) fn load_frontier(db: &Connection, state: &mut State, key: &Key) -> Re
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static FRONTIERS_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Rows {
-    fn root(&self) -> Digest {
-        digest(&self.hashes.values().copied().collect::<Vec<_>>().concat())
+    fn root(&mut self) -> Digest {
+        let root = *self.root.get_or_insert_with(|| {
+            #[cfg(test)]
+            { self.builds += 1; }
+            digest(self.hashes.values().copied().collect::<Vec<_>>().as_flattened())
+        });
+        #[cfg(any(test, feature = "test-counts"))]
+        assert_eq!(root, digest(&self.hashes.values().copied().collect::<Vec<_>>().concat()));
+        root
     }
     fn scan(db: &Connection, expected: Digest, mut read: impl FnMut(&Row, &[u8]) -> Result<()>) -> Result<Self> {
         let mut rows = Self::default();
@@ -190,6 +206,7 @@ impl Rows {
             )?
             .execute(params![key, data])?;
             self.hashes.insert(row, hash);
+            self.root = None;
         }
         Ok(())
     }
@@ -197,6 +214,30 @@ impl Rows {
         db.prepare_cached("DELETE FROM sync_rows WHERE k=?1")?
             .execute([pack(&row)?])?;
         self.hashes.remove(&row);
+        self.root = None;
+        Ok(())
+    }
+    fn stage_map<'a, K: Ord + Clone + 'a, V: Serialize + PartialEq>(
+        &mut self, db: &Connection, row: fn(K) -> Row, current: &BTreeMap<K, V>,
+        old: Option<&BTreeMap<K, V>>, changed: Option<impl Iterator<Item = &'a K>>,
+    ) -> Result<()> {
+        if let Some(keys) = changed {
+            for key in keys {
+                let value = current.get(key);
+                if old.and_then(|m| m.get(key)) != value {
+                    match value {
+                        Some(value) => self.put(db, row(key.clone()), value)?,
+                        None => self.remove(db, row(key.clone()))?,
+                    }
+                }
+            }
+        } else {
+            for (key, value) in current {
+                if old.and_then(|m| m.get(key)) != Some(value) {
+                    self.put(db, row(key.clone()), value)?;
+                }
+            }
+        }
         Ok(())
     }
     pub(super) fn stage(
@@ -205,6 +246,7 @@ impl Rows {
         image: &mut Image,
         change: Change,
         refresh: &Refresh,
+        received: Option<&ReceivedRows>,
     ) -> Result<Vec<u8>> {
         if let Change::Receive { removed, .. } = change
             && removed > 0
@@ -222,12 +264,11 @@ impl Rows {
                 Change::Receive { state, .. } => Some(&state.entries),
                 _ => None,
             };
-            for (key, entries) in &image.state.entries {
-                if old.and_then(|m| m.get(key)) != Some(entries) {
-                    self.put(db, Row::Frontier(key.clone()), entries)?;
-                }
-            }
-            if let Some(old) = old {
+            let keys = received.map(|rows| rows.frontiers.iter());
+            #[cfg(test)]
+            FRONTIERS_COMPARED.set(keys.as_ref().map_or(image.state.entries.len(), |keys| keys.len()));
+            self.stage_map(db, Row::Frontier, &image.state.entries, old, keys)?;
+            if received.is_none() && let Some(old) = old {
                 for key in old.keys().filter(|k| !image.state.entries.contains_key(k)) {
                     self.remove(db, Row::Frontier(key.clone()))?;
                 }
@@ -238,14 +279,10 @@ impl Rows {
             Change::Control | Change::Rebase(_) | Change::Evidence
         ) {
             let old = match change {
-                Change::Receive { map, .. } => Some(map),
+                Change::Receive { map, .. } => Some(&map.items),
                 _ => None,
             };
-            for (id, desc) in &image.map.items {
-                if old.and_then(|m| m.items.get(id)) != Some(desc) {
-                    self.put(db, Row::Item(*id), desc)?;
-                }
-            }
+            self.stage_map(db, Row::Item, &image.map.items, old, received.map(|rows| rows.items.iter()))?;
             for (index, chunk) in image.map.bitmap.chunks(512).enumerate() {
                 self.put(db, Row::Mask(index), &chunk)?;
             }
@@ -264,10 +301,11 @@ impl Rows {
                     self.put(db, Row::Own(inc, n), value)?;
                 }
             }
+            let start = if received.is_some() { Row::Mask(0) } else { Row::Item([0; 32]) };
             let removed: Vec<_> = self
                 .hashes
-                .keys()
-                .filter_map(|k| match k {
+                .range(start..)
+                .filter_map(|(k, _)| match k {
                     Row::Item(id) if !image.map.items.contains_key(id) => Some(Row::Item(*id)),
                     Row::Mask(i) if *i >= image.map.bitmap.len().div_ceil(512) => {
                         Some(Row::Mask(*i))
@@ -311,4 +349,18 @@ impl Rows {
         image.pin.deletions = deletions;
         raw
     }
+}
+
+#[test]
+fn saving_a_pending_edit_again_reuses_the_verified_journal_root() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = ack_test::Pins::default();
+    ack_test::install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(vec![ack_test::edit("pending")], vec![])?;
+    let builds = mac.rows.builds;
+    mac.save()?;
+    assert_eq!(mac.rows.builds, builds);
+    assert_eq!(Replica::open(&db, &pins)?.pending(), 1);
+    Ok(())
 }

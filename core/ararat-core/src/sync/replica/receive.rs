@@ -1,5 +1,10 @@
 use super::*;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static REPLACEMENT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Default)]
 pub(super) struct Pages {
     pub(super) proofs: Vec<Vec<u8>>,
@@ -551,7 +556,12 @@ impl Replica<'_> {
         if pages.proofs.is_empty() && authorities.is_empty() {
             return Ok(());
         }
-        let mut changed = BTreeSet::new();
+
+        #[cfg(test)]
+        let mut sequential = state.clone();
+        let mut prior_entries = std::mem::take(&mut state.entries);
+        let mut replaced = BTreeMap::<String, BTreeSet<String>>::new();
+        let items = pages.rows.keys().copied().collect();
         for (id, (rev, raw)) in pages.rows {
             let (expected, desc, key, dot, operation) = latest
                 .remove(&id)
@@ -624,13 +634,32 @@ impl Replica<'_> {
             if kind == "item" && written.contains(&id) {
                 foreign.insert(name.to_owned());
             }
-            changed.insert(name.to_owned());
-            state.replace_verified(entries, kind, name)?;
+            #[cfg(test)]
+            sequential.replace_verified(entries.clone(), kind, name)?;
+            if replaced.entry(name.to_owned()).or_default().insert(kind.to_owned()) {
+                state.insert_verified(entries, kind, name)?;
+            } else {
+                state.replace_verified(entries, kind, name)?;
+            }
         }
+        let mut frontiers: BTreeSet<_> = state.entries.keys().cloned().collect();
+        prior_entries.retain(|key, _| {
+            #[cfg(test)]
+            REPLACEMENT_VISITS.set(REPLACEMENT_VISITS.get() + 1);
+            let remove = replaced.get(&key.id).is_some_and(|kinds| kinds.contains(family(key)));
+            if remove { frontiers.insert(key.clone()); }
+            !remove
+        });
+        state.entries.append(&mut prior_entries);
+        #[cfg(test)]
+        assert_eq!(state.entries, sequential.entries);
+        let changed = replaced.into_keys().collect();
         state.finish_verified(self.state(), &changed)?;
-        state.check_received(
-            self.state(),
+        state.check_received_changes(
+            &self.image.state,
             &history.values().map(|(clock, _)| *clock).collect(),
+            &changed,
+            &mut self.received_references,
         )?;
         let old_state = std::mem::replace(&mut self.image.state, state);
         let old_map = std::mem::replace(&mut self.image.map, candidate.map().clone());
@@ -658,7 +687,7 @@ impl Replica<'_> {
             self.image.attempt = None;
             first.expires = 0;
         }
-        self.persist_anchored(Change::Receive {
+        self.persist_rows(Change::Receive {
             rotated: false,
             foreign,
             local_deletions,
@@ -666,7 +695,7 @@ impl Replica<'_> {
             state: &old_state,
             map: &old_map,
             released,
-        }, replacement, |_| Ok(()))
+        }, replacement, |_| Ok(()), Some(journal::ReceivedRows { frontiers, items }))
     }
 }
 
