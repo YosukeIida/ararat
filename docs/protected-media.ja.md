@@ -1486,12 +1486,14 @@ CFFIXED_USER_HOME="$out/home" "$src/out/Ararat/protected_media_browser_tests" \
   --stability-skips=100 --stability-rotations=100
 ```
 
-時間と回数の3引数を省くと，連続再生は30秒，曲送りと鍵の交替は各5回になる．指定できる範囲は6〜3,600秒，各1〜1,000回である．`--run-manual`を外すと，異常からの復帰だけを検査する．
+時間と回数の指定を省くと，連続再生は30秒，`RepeatedSkips`と鍵の交替は各5回，残りの曲送りは各10回になる．指定できる範囲は6〜3,600秒，各1〜1,000回である．`--run-manual`を外すと，異常からの復帰だけを検査する．
 
 | 検査 | 操作と判定 |
 | --- | --- |
 | `ProtectedMediaStabilityTest.MANUAL_ContinuousPlayback` | 1時間の検査では，再生60秒ごとに，タブを隠す，12秒進める，12秒戻す，240秒シークする（前後交互），0.5秒停止して再開する，タブを表示する操作を順に繰り返す．通常再生中にWebKitの再生速度が0になる，1秒間に時刻が0.5秒未満しか進まない，タブが再生中の扱いから外れる，のいずれかを停止とする．停止は0回，報告の最大間隔は2秒以内，要素との時刻の差は最大1秒以内を合格とする（3.8節，段階2の結果）．シークと一時停止を含めた報告の最大間隔も別に記録する |
-| `ProtectedMediaStabilityTest.MANUAL_RepeatedSkips` | 曲の冒頭，中間，終了1.5秒前，区間の取得中，鍵の要求後の順で次の曲に送る．前の曲の要素が停止し，音源が外れた事を毎回確認する．最後の曲では，遅れた応答が届く時間を過ぎてもその曲だけが進む事を確認する．再生が安定した時に再生ページが1枚，CDM，session，未完了の要求，鍵の要求とタイマー，取得中の区間が各0件に戻る事を確認する |
+| `ProtectedMediaStabilityTest.MANUAL_RepeatedSkips` | 曲の冒頭，中間，終了1.5秒前，区間の取得中，鍵の要求後の順に曲を送る．WebKit側では前の要素が停止して音源が外れた事を確認する．タブ側では前のblob URLを失効させ，要素への強参照を削除する．最後の曲だけが遅延応答の到着後も進む事を確認する |
+| `ProtectedMediaStabilityTest.MANUAL_ReleasedSkips` | 上と同じ操作で，タブ側の前の要素も毎回停止し，音源を外す．再生中は再生ページ，ホスト接続，playerが各1，CDM，session，未完了の要求，鍵の要求とタイマー，取得中の区間は各0に戻る事を確認する |
+| `ProtectedMediaStabilityTest.MANUAL_PlainAudioSkips` | 保護対象外の文書で，同じ初期化区間と同じ数の無音AAC区間を連結し，MP4のblobを通常の音声要素で再生する．停止とシークは`ReleasedSkips`と同じである．区間の取得と鍵の要求は発生しないため，この2回はメタデータ取得後に曲を送る |
 | `ProtectedMediaRecoveryTest.*` | 再生開始後にWebContentを終了させる（`WebContentExit`）．ほかの3件では，230秒へシークし，区間1件の応答を3秒遅らせる（`DelayedSegment`），503を返す（`FailedSegment`），応答前に接続を閉じる（`ServerDisconnect`）．遅延時は自動で，エラー時は同じ音声要素の再読み込みと再生を1回実行して，再生に戻るかと所要時間を記録する |
 | `ProtectedMediaStabilityTest.MANUAL_KeyRotationCounts` | `KeysGoThereAndBack`と同じ偽の再生ページで，次の鍵が使えるたびに前のsessionを閉じる．交替後は再生ページ，CDM，sessionが各1，未完了の要求とタイマーが0で，最後のsessionを閉じるとsessionが0になる事だけを確認する |
 
@@ -1499,17 +1501,67 @@ CFFIXED_USER_HOME="$out/home" "$src/out/Ararat/protected_media_browser_tests" \
 
 手元には本物の証明書と鍵が無い．曲送りの鍵待ちは`webkitneedkey`までで，ライセンスの応答待ち，実際の鍵の交替と復号，スピーカーからの出力は確認できない．この検査に合格しても，7節の段階6の判定は残る．
 
-#### メモリの増加の判定案
+#### 曲送りでタブのrendererに残るメモリ（TASK-316）
 
-連続再生と曲送りでは，開始時，1秒ごと，終了時に，browser，タブのrenderer，WebKitのWebContentとGPUのphysical footprintを`proc_pid_rusage`で取得する．`playback-*.csv`と`skips-*.csv`には経過時間（ms），完了した曲送りの回数，4プロセスのバイト数，処理中の件数だけを書く．PIDを特定できない時や取得に失敗した時は検査を失敗とする．
+2026-12-29の手元の検査では，曲送り500回でrendererのphysical footprintが16.95 MiBから58.02 MiBに増えた．後半の傾きは500回の検査で0.0719 MiB/回，100回で0.0810 MiB/回だった．連続再生の約67分間では19.22 MiBから18.17 MiBに変化した．当時のCSVにはGCの回数とrendererのオブジェクト数がないため，増加分のうち何が回収可能かは未確認である．
 
-起動時のメモリ確保を除くため，完走した検査の後半だけで，プロセスごとに最小二乗法で傾き`b`を求める．`x`は連続再生では経過時間（`ms / 60000`，単位は分），曲送りでは完了回数（`skips`）である．`x`が最終値の半分以上の行を使う．`y`は各行のバイト数を1,048,576で割った値（MiB），`x̄`と`ȳ`はそれぞれ後半の平均とする．
+エンジンの開発者は，まず前の音声要素をBlinkが保持しているかを調べる．タブの要素は作成時から文書ツリーの外にある．WebKit側で前の曲を停止しても，タブ側では再生中や読み込み中の要素がGC後も残り得る．次の表のAraratのファイルは`engine/ararat/`，BlinkのファイルはChromiumの`third_party/blink/renderer/`からの相対パスである．
+
+| 保持する箇所 | 確認する内容 |
+| --- | --- |
+| 検査ページの`ararat_protected_media_webkit_browsertest.mm:683–716`，`ararat_protected_media_stability_browsertest.mm:440–448,526–530` | 要素にイベント履歴`seen`，リスナー，blob URLと子の`source`がある．URLの失効と強参照の削除に加えて，`pause()`，`source`と`src`の削除，`load()`を実行した時の差を測る |
+| Blinkの`core/html/media/html_media_element.cc:4329–4365,4547–4597`，`platform/bindings/active_script_wrappable_manager.cc:27–42` | `HasPendingActivityInternal()`が読み込み，再生の継続可能性，シーク，未配信のイベントを検査する．該当する要素をBlinkが保持する．`load()`によるplayerの破棄は同じファイルの1205，4451–4467，4875–4885行にある |
+| Safariの層の`ararat_safari_page.inc:116,148–159,195–225,259–310,405` | 要素とsessionの対応には`WeakMap`，転送済みのイベントと要素には`WeakSet`を使う．未消費の要求を保持する配列は最大64件である．5回に1回の鍵待ちだけでは320回を超えて件数が増え続ける説明にならない |
+| `ararat_protected_media_renderer.cc:176,231,283–333` | 鍵方式のラッパーとCDM factoryを数える．曲送りは`webkitneedkey`までで，`MojoCdm`を作る操作はない．Blinkの`MediaKeys`と`MediaKeySession`，browserのCDMとsessionの数も確認する |
+| `ararat_protected_media_renderer.cc:128–167,336–397,432–444`，`ararat_protected_media_audio_renderer.cc:21–35` | フレームは最後の`PlaylistReader`を1個保持する．factoryと音声rendererからdemuxerへの参照は弱参照である．playerごとのfactory，demuxer，音声rendererを別々に数える |
+| `ararat_protected_media_host.cc:241–245,341–354`，`ararat_protected_media_player.cc:98–113`，`ararat_protected_media_demuxer.cc:77–80,92–100,150–158` | browserは交替前のplayerに終了を通知して破棄する．demuxerは`Stop()`でMojoの両端点を閉じる．browserのplayerが1個でも，タブの以前の要素やdemuxerが残っている可能性がある |
+
+##### 実行手順
+
+検査に使うworktreeの`engine/ararat/`をビルドに反映し，そのworktreeから次を実行する．最初の実行では，曲送りの途中にGCを要求しない．2回目は25回ごとに要求する．5種類の操作が一巡して次の曲が再生中の時に測定するため，`--stability-gc-every`には0または5の倍数を指定する．既定は`RepeatedSkips`で0，残りは5である．
+
+```sh
+src=/Volumes/PRO-G40/chromium-build-drm/src
+mkdir -p "$PWD/.scratch"
+out=$(mktemp -d "$PWD/.scratch/skip-memory.XXXXXXXX")
+for every in 0 25
+do
+  mkdir -p "$out/$every/home"
+  CFFIXED_USER_HOME="$out/$every/home" "$src/out/Ararat/protected_media_browser_tests" \
+    --use-mock-keychain --run-manual --test-launcher-jobs=1 \
+    --test-launcher-retry-limit=0 --test-launcher-timeout=1200000 \
+    --test-launcher-print-test-stdio=always \
+    --gtest_filter='ProtectedMediaStabilityTest.MANUAL_*Skips' \
+    --stability-skips=500 --stability-gc-every="$every" \
+    --stability-csv-dir="$out/$every"
+done
+```
+
+`skips-*.csv`は元の手順，`released-*.csv`はタブでも音源を外した場合，`plain-*.csv`は通常の音声要素の結果である．1秒ごとの`tick`では，経過時間，曲送りの回数，各プロセスのphysical footprint（`proc_pid_rusage`のバイト数），browserの件数を記録する．通常の音声要素ではWebKitの2列を0とする．それ以外でPIDの特定や計測に失敗した場合は検査を失敗とする．鍵の内容，URL，アカウント情報は記録しない．
+
+各CSVの`start`は1曲目の再生中を表す．`before_gc`，`after_v8`，`after_gc`の順に，同じ曲の再生中に測定する．検査は`--js-flags=--expose-gc`を指定し，非同期のmajor GCを待ってから，rendererの別のタスクで`blink::WebHeap::CollectAllGarbageForTesting()`を実行する（`ararat_protected_media_renderer_test_counts.cc:31–55`）．Blinkの既定はスタックにヒープへのポインタがない状態でのprecise GCである（`platform/heap/thread_state.h:120–121`）．V8とBlinkはヒープを連携して回収するため，2段階の差から言語別の解放量は求められない．
+
+最後に，残っている全要素と再生中の要素から音源を外す．同じ文書でGC前，V8のGC後，BlinkのGC後を順に`stopped`，`stopped_v8`，`unloaded`として記録してからページを移動する．
+
+| 比較する値 | 結果の読み方 |
+| --- | --- |
+| 途中のGC要求がない場合の`major_gcs` | `start`から最後の`before_gc`まで同じなら，計測中にmajor GCは完了していない．増えていれば，major GCが一度も起きなかったという仮説を棄却できる |
+| `old_start`，`old_middle`，`old_end`，`old_fetch`，`old_key` | 各操作で交替した後も`WeakRef`から参照できる要素数である．元の手順だけでGC後も残り，音源を外すと0になれば，タブ側の要素の状態に依存する．`old_unpaused`（未停止かつ未終了），`old_loading`，`old_seeking`は重複し得る |
+| `v8_bytes`，`blink_bytes`，`renderer_bytes` | GC後に使用中の両ヒープと件数が戻り，定期的なGCで傾きも消えれば，回収時期で説明できる．ヒープだけが戻る場合は，アロケータの予約分やネイティブの確保分も調べる |
+| `released`と`plain`の`after_gc` | 両方で同程度の増加が続き，Araratの件数が戻れば，Chromiumの共通処理を調べる．保護対象だけで増え，古い要素が0でもAraratの件数が増えれば，増えたクラスの所有者を調べる．件数が同じでも，個々のオブジェクトが保持するバイト数の増加は否定できない |
+
+##### 合否の判定
+
+`ReleasedSkips`と`PlainAudioSkips`では，`after_gc`の古い要素，`media_keys`，`media_sessions`は各0を合格とする．`factories`，`demuxers`，`renderers`は保護対象で各1，通常の音声要素で各0とする．`RepeatedSkips`では音源を外す前の残存数を比較に使う．3件とも`unloaded`ではこれらがすべて0で，`readers`，`key_systems`，`cdm_factories`が`start`以下である事を確認する．
+
+曲送りの総数を`N`とする．`ReleasedSkips`と`PlainAudioSkips`で100回以上送り，途中でGCを要求する場合は，間隔を`N / 10`以下にする．`after_gc`のうち，完了回数`x`が`N / 2`以上の5点以上を使う．`y`は`renderer_bytes / 1048576`（MiB），`x̄`と`ȳ`は各変数の平均である．
 
 ```text
 b = Σ((x − x̄)(y − ȳ)) / Σ((x − x̄)²)
+b ≤ 15 / max(250, N / 2)  MiB/回
 ```
 
-1時間の検査では`b ≤ 0.5 MiB/分`，100回の曲送りでは`b ≤ 0.3 MiB/回`を各プロセスの合格値とする案である．どちらも回帰直線で見た後半30分または50回の増加量が15 MiBに相当する．未完了の要求に確保できる全容量（16 MiB）に近い量が後半だけで残る場合を調査対象にした．実測による校正前なので，この値で自動判定はしない．超過時は同じ条件で再測定し，件数の推移と照合する．一度の大きなメモリ確保でも傾きは正になるため，傾きだけでメモリリークとは判定できない．
+検査は最小二乗法で求めた傾き`b`をこの上限と比較する（`ararat_protected_media_stability_browsertest.mm:394–417`）．旧案の0.3 MiB/回では今回の増加を検出できない．後半の増加量の予算15 MiBを500回の検査に合わせ，100〜500回では0.06 MiB/回，1,000回では0.03 MiB/回を暫定の上限とした．短い検査と終了時だけGCを要求する検査では件数を判定する．連続再生は従来どおり`playback-*.csv`の後半で経過時間を分に換算し，各プロセスの傾きを0.5 MiB/分と比較する．こちらは参考値で，自動判定には使わない．
 
 ### 8.2 保守の見積もり
 
