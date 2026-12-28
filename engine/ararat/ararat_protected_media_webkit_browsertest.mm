@@ -13,6 +13,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -53,13 +54,18 @@
 #include "base/timer/elapsed_timer.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/headless/headless_mode_init.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/net/profile_network_context_service.h"
 #include "chrome/browser/net/profile_network_context_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile_test_util.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "chrome/test/base/profile_destruction_waiter.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/prefs/pref_service.h"
 #include "components/proxy_config/proxy_config_dictionary.h"
@@ -74,7 +80,9 @@
 #include "extensions/test/test_extension_dir.h"
 #include "net/http/http_byte_range.h"
 #include "net/http/http_util.h"
+#include "net/socket/stream_socket.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "net/test/embedded_test_server/embedded_test_server_connection_listener.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "services/media_session/public/mojom/media_session.mojom.h"
@@ -638,15 +646,26 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, ChromiumFetchesWhatIsListed) {
   }
 }
 
+class Connections
+    : public net::test_server::EmbeddedTestServerConnectionListener {
+ public:
+  std::unique_ptr<net::StreamSocket> AcceptedSocket(
+      std::unique_ptr<net::StreamSocket> socket) override {
+    ++count_;
+    return socket;
+  }
+  void ReadFromSocket(const net::StreamSocket& socket, int rv) override {}
+
+  int count() const { return count_; }
+
+ private:
+  std::atomic<int> count_ = 0;
+};
+
 IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, WebKitOpensNoConnection) {
+  Connections connections;
   net::EmbeddedTestServer direct{net::EmbeddedTestServer::TYPE_HTTP};
-  base::Lock lock;
-  int connections = 0;
-  direct.RegisterRequestMonitor(
-      base::BindLambdaForTesting([&](const net::test_server::HttpRequest&) {
-        base::AutoLock hold(lock);
-        ++connections;
-      }));
+  direct.SetConnectionListener(&connections);
   direct.RegisterRequestHandler(base::BindLambdaForTesting(
       [](const net::test_server::HttpRequest&)
           -> std::unique_ptr<net::test_server::HttpResponse> {
@@ -656,10 +675,6 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, WebKitOpensNoConnection) {
         return response;
       }));
   ASSERT_TRUE(direct.Start());
-  const auto seen = [&] {
-    base::AutoLock hold(lock);
-    return connections;
-  };
   wire_.load_instead = base::StrCat(
       {"data:application/vnd.apple.mpegurl;base64,",
        base::Base64Encode(Playlist(2, direct.GetURL("/media.mp4").spec()))});
@@ -667,11 +682,24 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, WebKitOpensNoConnection) {
   ASSERT_TRUE(Wait(10, [] { return View() && InPage("video ? 1 : 0") == 1; }));
   Pass(3);
   EXPECT_TRUE(content::ExecJs(tab(), "element.pause()"));
-  InPage(content::JsReplace(
-      "fetch($1).catch(() => {}); new Image().src = $1; 0",
-      direct.GetURL("/image")));
-  Pass(1);
-  EXPECT_EQ(seen(), 0);
+  EXPECT_EQ(InPage(content::JsReplace(R"(
+    for (const rel of ['icon', 'preconnect', 'dns-prefetch', 'prefetch',
+                       'stylesheet']) {
+      const link = document.createElement('link');
+      link.rel = rel;
+      link.href = $1;
+      document.head.append(link);
+    }
+    navigator.mediaSession.metadata =
+        new MediaMetadata({title: 'x', artwork: [{src: $1}]});
+    fetch($1).catch(() => {});
+    navigator.sendBeacon($1);
+    new Image().src = $1;
+    new Audio($1).load();
+    new WebSocket($1.replace('http', 'ws'));
+    7)", direct.GetURL("/image"))), 7);
+  Pass(2);
+  EXPECT_EQ(connections.count(), 0);
 
   WKWebViewConfiguration* open = [[WKWebViewConfiguration alloc] init];
   open.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
@@ -681,7 +709,7 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, WebKitOpensNoConnection) {
                                   "new Image().src = $1",
                                   direct.GetURL("/image")))
             completionHandler:nil];
-  EXPECT_TRUE(Wait(10, [&] { return seen() > 0; }));
+  EXPECT_TRUE(Wait(10, [&] { return connections.count() > 0; }));
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, ThePageHearsOnlyItself) {
@@ -1286,6 +1314,85 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaDiskTest, LeavesNoAudioOnDisk) {
   EXPECT_GT(FilesWith(Folder(), "media.example/cached.mp4"), 0);
   EXPECT_EQ(FilesWith(Folder(), "media.example/media.mp4"), 0);
 }
+
+enum class Ending { kTab, kWindow, kProfile, kQuit };
+
+class ProtectedMediaEndingTest
+    : public ProtectedMediaWebKitTest,
+      public testing::WithParamInterface<std::tuple<Ending, bool>> {};
+
+IN_PROC_BROWSER_TEST_P(ProtectedMediaEndingTest, TakesTheWaitingPageWithIt) {
+  const auto [ending, waits_for_key] = GetParam();
+  constexpr char kNever[] = "https://media.example/never.mp4";
+  Profile* profile = GetProfile();
+  if (ending == Ending::kProfile) {
+    ProfileManager* profiles = g_browser_process->profile_manager();
+    profile = &profiles::testing::CreateProfileSync(
+        profiles, profiles->GenerateNextProfileDirectoryPath());
+  }
+  BrowserWindowInterface* window =
+      ending == Ending::kTab ? browser() : CreateBrowser(profile);
+  if (ending == Ending::kTab) {
+    ASSERT_TRUE(AddTabAtIndex(1, GURL("about:blank"),
+                              ui::PAGE_TRANSITION_TYPED));
+  }
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(window, GURL(kPlayer)));
+  content::WebContents* player =
+      window->GetTabStripModel()->GetActiveWebContents();
+  ASSERT_TRUE(content::ExecJs(
+      player,
+      content::JsReplace("window.element = start($1)",
+                         waits_for_key ? Playlist(3, kMedia, kKey)
+                                       : Playlist(3, kNever))));
+  ASSERT_TRUE(Wait(10, [&] {
+    return waits_for_key
+               ? content::EvalJs(player, "element.seen.join()")
+                     .ExtractString()
+                     .contains("webkitneedkey")
+               : !For(kNever).empty();
+  }));
+  ASSERT_TRUE(View());
+  switch (ending) {
+    case Ending::kTab:
+      player->Close();
+      AutoreleasePool()->Recycle();
+      break;
+    case Ending::kWindow:
+      CloseBrowserSynchronously(window);
+      break;
+    case Ending::kProfile: {
+      ProfileDestructionWaiter destroyed(profile);
+      CloseBrowserSynchronously(window);
+      destroyed.Wait();
+      break;
+    }
+    case Ending::kQuit:
+      chrome::AttemptExit();
+      RunUntilBrowserProcessQuits();
+      EXPECT_FALSE(View());
+      return;
+  }
+  EXPECT_TRUE(Wait(5, [] { return !View(); }));
+  EXPECT_TRUE(Wait(10, [] { return WebContentProcesses().empty(); }));
+}
+
+std::string EndingName(
+    const testing::TestParamInfo<std::tuple<Ending, bool>>& info) {
+  constexpr const char* kNames[] = {"Tab", "Window", "Profile", "Quit"};
+  return base::StrCat(
+      {kNames[static_cast<int>(std::get<0>(info.param))],
+       std::get<1>(info.param) ? "WaitingForAKey" : "WaitingForASegment"});
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    ProtectedMediaEndingTest,
+    testing::Combine(testing::Values(Ending::kTab,
+                                     Ending::kWindow,
+                                     Ending::kProfile,
+                                     Ending::kQuit),
+                     testing::Bool()),
+    EndingName);
 
 struct Log {
   base::Lock lock;
