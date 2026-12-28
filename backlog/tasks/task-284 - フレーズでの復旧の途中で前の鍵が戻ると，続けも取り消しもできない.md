@@ -4,7 +4,7 @@ title: フレーズでの復旧の途中で前の鍵が戻ると，続けも取�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T13:06:29Z'
-updated_date: '2026-12-28T04:08:29Z'
+updated_date: '2026-12-28T04:25:39Z'
 labels: []
 dependencies: []
 priority: low
@@ -36,4 +36,6 @@ TASK-141 のレビューで見つかった．前からある．鍵と編集は�
 2026-12-28: 取り消しの直しが届いた（dd4285d72．core 1,395，ffi 217 合格）．署名で未参加と分かる時だけ取り消す．確認中（recovery-cancel-check，medium）．中継と Swift は，公開前の検査の後に親が流す
 
 2026-12-28: 確認で止める 1 件（運用者の退役の通知のハッシュが null か不一致だと取り消せない）．recovery-retired（Codex medium）が直している
+
+2026-12-28: 署名つきの退役の通知があれば，参加していない復旧を必ず取り消せる形にした（9e3bfc0b6．core 1,395，ffi 217 合格．確認の案どおりで，親が差分を読んだ）．0.0.15 の束に入れた．残り: 中継の試験（moved_cancel_* ほか），Swift，全 VM
 <!-- SECTION:NOTES:END -->
