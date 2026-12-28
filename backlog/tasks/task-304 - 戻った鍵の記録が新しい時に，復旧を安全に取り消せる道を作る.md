@@ -1,9 +1,10 @@
 ---
 id: TASK-304
 title: 戻った鍵の記録が新しい時に，復旧を安全に取り消せる道を作る
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-28T11:52:19Z'
+updated_date: '2026-12-28T16:03:05Z'
 labels: []
 dependencies: []
 priority: low
@@ -21,3 +22,9 @@ TASK-301 のレビュー（reports/recovery-newer-pin-review-final.txt）から�
 - [ ] #1 条件を満たす時，画面から復旧を取り消して，次の手順に進める
 - [ ] #2 条件を示せない時は，今と同じく取り消さず，鍵とデータを失わない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-29: owner の「Low のものについても取り組み始めて良い」に基づき，Codex（recovery-last-exits，medium）に出した．0.0.16 には入れない
+<!-- SECTION:NOTES:END -->

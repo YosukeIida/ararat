@@ -1,9 +1,10 @@
 ---
 id: TASK-310
 title: タブを復元しても，サイトの sessionStorage がつながらない
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-28T15:49:34Z'
+updated_date: '2026-12-28T16:03:04Z'
 labels: []
 dependencies: []
 priority: low
@@ -21,3 +22,9 @@ TASK-307 のレビュー（reports/session-cookies-review-final.txt）から．�
 - [ ] #1 Restore windows and tabs で開き直したタブで，sessionStorage が前のまま読める
 - [ ] #2 別のタブと混ざらない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-29: owner の「Low のものについても取り組み始めて良い」に基づき，Codex（session-storage，medium）に出した．0.0.16 には入れない
+<!-- SECTION:NOTES:END -->

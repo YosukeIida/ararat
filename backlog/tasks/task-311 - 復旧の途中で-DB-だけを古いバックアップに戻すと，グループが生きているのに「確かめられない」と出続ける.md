@@ -1,9 +1,10 @@
 ---
 id: TASK-311
 title: 復旧の途中で DB だけを古いバックアップに戻すと，グループが生きているのに「確かめられない」と出続ける
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-28T16:01:32Z'
+updated_date: '2026-12-28T16:03:05Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,3 +21,9 @@ TASK-306 のレビュー（reports/recovery-approval-review-final.txt）から�
 <!-- AC:BEGIN -->
 - [ ] #1 この状態で，続けるか取り消すかができる，または次にする事が画面で分かる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-29: owner の「Low のものについても取り組み始めて良い」に基づき，Codex（recovery-last-exits，medium）に出した．0.0.16 には入れない
+<!-- SECTION:NOTES:END -->
