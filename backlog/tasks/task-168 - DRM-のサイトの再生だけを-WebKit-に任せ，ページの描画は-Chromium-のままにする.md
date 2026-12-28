@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-28T10:45:11Z'
+updated_date: '2026-12-28T12:18:25Z'
 labels: []
 dependencies: []
 priority: medium
@@ -102,4 +102,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-28: 直しと記録を入れた確認用アプリ（159.0.8154.113 (ararat 4861f3c407ce)，CDHash e7dd4c2b…，公証済み）を /Users/Shared/ararat-trial に置き，t27t に 2 回目（前半）を頼んだ
 
 2026-12-28: 2 回目（前半）は (b)．クリックの後に WebKitMediaKeys を作り，source blob を設定して止まる（key-system，source-buffer，play，error は 0 件）．1 回目の後の見立ては支持されなかった．blob の正体（HLS の入った Blob か，MediaSource か）を手元の偽のサイトで切り分け，blob も扱う時の試作と規模を protected-media-blob2（Claude xhigh）が調べている．3 回目は owner に相談してから
+
+2026-12-28: blob の切り分けが終わった（protected-media-blob2，33d922485．docs/protected-media.ja.md 5.4 節）．偽のページ 18 種類で，2 回目の記録と合う有力な形は『HLS のプレイリストを入れた Blob を <source> で渡す』（Ararat は data: だけを読むので止まる．推測）．MSE の可能性も残る．Spotify が変えた (A) の方が，見せ方の差 (B) より可能性が高い（見せ方が大きく違う Compass と Ardia がどちらも data: を記録）．公開の資料だけでは決まらない．直し: HLS の Blob も data: と同じ検査を通して読む（renderer に約 80 行，patch に 3 行）．Blob の中身の種類を記録に足し，記録つきの起動では前のタブを復元しない．browser と unit の 181 件が合格．MSE だった時の見積もりは，製品 約 1,250 行と patch 2 個．3 回目は owner に相談してから
 <!-- SECTION:NOTES:END -->
