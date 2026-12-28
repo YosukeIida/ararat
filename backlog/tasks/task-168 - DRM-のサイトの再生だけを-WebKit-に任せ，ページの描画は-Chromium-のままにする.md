@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-28T19:42:39Z'
+updated_date: '2026-12-28T19:47:04Z'
 labels: []
 dependencies: []
 priority: medium
@@ -116,4 +116,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-29: owner が後半（3 分より長い曲を 1 回，40 秒）を了解．t27t が確認用アプリを開き，owner が再生する
 
 2026-12-29: **段階 3 合格**．Spotify の曲が Ararat のタブの中で 10 秒を過ぎても途切れず再生できた（鍵 usable=1，約 124 秒，拒否なし，owner が音を確認）．記録: reports/protected-media-trial-4-record.txt．次は段階 4（消し方）と 5（設定と通知）．進めるかと，owner が決める 5 つを聞いている
+
+2026-12-29: **owner が案を承認（「進めてok」）**: 段階 4（保存と消し方），5（設定，通知，Site controls）へ進む．最初は無効で出す．Safari を名乗るのは再生のページだけ．プライベートウィンドウとプロキシのプロファイルでは再生しない．期間つきの消去でも再生用のデータは全部消す．Stable に出すのは段階 6 を Preview で合格した後．段階 6 の再生は，その時に改めて聞く．段階 4 を protected-media-store（Codex xhigh）に出した．branch は pstack/protected-media/work
 <!-- SECTION:NOTES:END -->
