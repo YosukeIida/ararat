@@ -1,9 +1,10 @@
 ---
 id: TASK-299
 title: ほかの Mac で消されたタブを，知らずに編集すると，通知なしで消える
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-28T02:51:04Z'
+updated_date: '2026-12-28T02:54:07Z'
 labels: []
 dependencies:
   - TASK-287
@@ -22,3 +23,9 @@ TASK-287 の確認（reports/include-rebase-check-final.txt）で見つかった
 - [ ] #1 1 で，編集した内容が知らせか Archive から取り戻せる，または知らせが出る
 - [ ] #2 2 で，タブがどこへ移ったかが分かる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-28: Codex（lost-edit-notice，medium）に出した．0.0.15 向け．受信の動きに触るのでレビューを通す
+<!-- SECTION:NOTES:END -->

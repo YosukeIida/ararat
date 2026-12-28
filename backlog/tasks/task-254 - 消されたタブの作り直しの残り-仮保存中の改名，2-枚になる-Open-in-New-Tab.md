@@ -1,10 +1,10 @@
 ---
 id: TASK-254
 title: '消されたタブの作り直しの残り: 仮保存中の改名，2 枚になる Open in New Tab'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T07:27:13Z'
-updated_date: '2026-12-28T02:47:05Z'
+updated_date: '2026-12-28T02:54:04Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,7 +20,7 @@ TASK-250 のレビュー（reports/open-window-review-final.txt の (b)1，2，4
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 1 で，ページが開いたまま 1 枚残る
-- [ ] #2 3 で，既に作り直した時は，2 枚目を作らずそのタブへ移る
+- [x] #2 3 で，既に作り直した時は，2 枚目を作らずそのタブへ移る
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -31,4 +31,6 @@ TASK-250 のレビュー（reports/open-window-review-final.txt の (b)1，2，4
 2026-12-27: 残りは #2（知らせから，もう開いているページへ移る操作）．根拠: reports/board-triage-final.txt
 
 2026-12-28: owner が Low にも取り組む方針を示した．0.0.15 向けに Codex（notice-opens-tab，medium）に出した
+
+2026-12-28: 今の版では起きない．同じページが開いている間は，知らせのボタンが出ず，もう開いていると表示する．再起動の後も同じことを，中継を使う試験で確かめた（0.0.15 の束）．開いているタブへ移る操作は作らない（知らせに名前と URL があり，2 枚になる害が無くなったため）
 <!-- SECTION:NOTES:END -->
