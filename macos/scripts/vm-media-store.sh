@@ -19,7 +19,7 @@ run_case() {
     "$app" --ararat-check=media-store "--ararat-media-case=$step" \
         "--user-data-dir=$root/$profile" "--ararat-db=$root/workspace.sqlite" \
         --use-mock-keychain --disable-background-networking "${features[@]}" 2>&1 |
-        grep -E '^\{"check":"media-store","case":"[a-z]+","ok":(true|false)\}$|^ararat-trace: media-store checkpoint=[a-z]+$' > "$root/$step.out"
+        grep -E '^\{"check":"media-store","case":"[a-z]+","ok":(true|false)\}$|^ararat-trace: media-store (checkpoint=[a-z]+|stage=(open|playing|clearall|reset|stores|records))$' > "$root/$step.out"
     status=${PIPESTATUS[0]}
     set -e
     case "$step" in
@@ -27,8 +27,11 @@ run_case() {
             [[ $status == 137 ]]
             grep -Fxq "ararat-trace: media-store checkpoint=$step" "$root/$step.out" ;;
         *)
-            [[ $status == 0 ]]
-            grep -Fxq "{\"check\":\"media-store\",\"case\":\"$step\",\"ok\":true}" "$root/$step.out" ;;
+            if [[ $status != 0 ]] || ! grep -Fxq "{\"check\":\"media-store\",\"case\":\"$step\",\"ok\":true}" "$root/$step.out"; then
+                echo "media-store $step failed (exit $status)" >&2
+                cat "$root/$step.out" >&2
+                return 1
+            fi ;;
     esac
     echo "media-store $step passed"
 }
@@ -40,7 +43,7 @@ fixture() {
 
 fixture
 run_case unused
-for scenario in clear immediate failure live reuse legacy lost disabled stalled timeout intent pending marked removed; do
+for scenario in clear immediate clearall failure live reuse legacy lost disabled stalled timeout intent pending marked removed; do
     fixture
     run_case seed
     cp "$root/profile/Local State" "$root/Local State"

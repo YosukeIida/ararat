@@ -21,13 +21,18 @@ enum MediaStoreCheck {
     private static func exercise(_ scenario: String, _ deletion: ProfileDeletion,
                                  _ engine: any ARMediaStoreCheckAPI) async throws -> Bool {
         let target = "Profile 1"
+        func stage(_ name: String) {
+            FileHandle.standardError.write(Data("ararat-trace: media-store stage=\(name)\n".utf8))
+        }
         func check(_ step: String) async -> Bool {
-            await withCheckedContinuation { done in
+            stage(step)
+            return await withCheckedContinuation { done in
                 engine.checkMediaStore(step) { done.resume(returning: $0) }
             }
         }
         func clearPlayback() async -> Bool {
-            await withCheckedContinuation { done in
+            stage("clearall")
+            return await withCheckedContinuation { done in
                 EngineSiteSettingsHost.shared.clearPlaybackData { done.resume(returning: $0) }
             }
         }
@@ -41,6 +46,10 @@ enum MediaStoreCheck {
         }
         guard await check("open"), let store = deletion.session.store else { return false }
         if scenario == "legacy" || scenario == "cache" { return true }
+        if scenario == "clearall" {
+            guard await check("playing"), await clearPlayback() else { return false }
+            return await check("reset")
+        }
         if scenario == "immediate" {
             guard await clear(target) == 0 else { return false }
             return await check("removed")

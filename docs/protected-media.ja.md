@@ -581,7 +581,11 @@ Settings › Websitesの「Play Spotify with the macOS player」は既定で無�
 | `--ararat-screen=toasts` | `toasts-playback` |
 | `--ararat-screen=site-controls` | `site-controls-spotify`，`site-controls-spotify-failure` |
 
-画面の検査では検査用のタブに理由を渡し，WebKitのデータの消去を拒否する．実際の消去は使い捨てのVMの`vm-media-store.sh`で検査する．`failure`では2プロファイルで再生中に一部の削除を失敗させ，再試行で全件消える事を確認する．`lost`では所有の記録を失った後に全件を消去し，保留中のプロファイルの削除を完了できる事を確認する．
+画面の検査では検査用のタブに理由を渡し，WebKitのデータの消去を拒否する．実際の消去は使い捨てのVMの`vm-media-store.sh`で検査する．
+
+`clearall`では2つのプロファイルで合成音声を再生し，1回の「Clear All」で両方の再生ページが閉じ，WebKitの一覧とメモリ上およびディスク上の所有記録に対象が残らないことを確認する．失敗した場合は，最後の`stage`で失敗箇所を確認する．順に，初期データの確認（`open`），再生開始（`playing`），消去（`clearall`），両ページの終了確認（`reset`），WebKitの一覧の確認（`stores`），所有記録の確認（`records`）である．
+
+`failure`では2プロファイルで再生中に一部の削除を失敗させ，再試行で全件消える事を確認する．`lost`では所有の記録を失った後に全件を消去し，保留中のプロファイルの削除を完了できる事を確認する．
 
 ### 3.10 段階1と段階2の実装で変えた所
 

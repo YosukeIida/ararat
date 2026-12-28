@@ -314,7 +314,7 @@ void CheckMediaStoreArguments(int argc, const char** argv, const std::string& te
   if (argc != static_cast<int>(expected.size()) + 1 || args != expected ||
       !std::set<std::string>{"seed", "copy", "clear", "intent", "pending", "marked", "removed",
                              "lost", "disabled", "failure", "verify", "unused", "reuse", "legacy",
-                             "live", "timeout", "stalled", "cache", "immediate"}
+                             "live", "timeout", "stalled", "cache", "immediate", "clearall"}
            .contains(scenario) ||
       !root.BaseName().value().starts_with("ararat-media-store.") ||
       root.DirName() != base::MakeAbsoluteFilePath(base::FilePath(temp_dir)) ||
@@ -408,7 +408,9 @@ bool CheckMediaStore(NSString* step) {
   if ([step isEqual:@"playing"]) {
     auto* first = manager->GetProfileByPath(root.Append("Default"));
     auto* second = manager->GetProfileByPath(root.Append("Profile 1"));
-    return first && second && other->Start(first) && active->Start(second) && holdOpen(kept);
+    if (!first || !second || !other->Start(first) || !active->Start(second)) return false;
+    if (scenario == "failure") return holdOpen(kept);
+    return !other->closed() && [target() isEqual:original] && [survivor() isEqual:kept];
   }
   if ([step isEqual:@"retry"]) {
     busy = nil;
@@ -417,16 +419,19 @@ bool CheckMediaStore(NSString* step) {
   }
   if ([step isEqual:@"lost"]) return records().FindBool("lost").value_or(false);
   if ([step isEqual:@"reset"]) {
+    if (!active->closed() || !other->closed()) return false;
+    std::fprintf(stderr, "ararat-trace: media-store stage=stores\n");
+    auto* existing = Existing();
+    if (!existing) return false;
+    for (NSUUID* uuid in existing) {
+      if ([uuid.UUIDString characterAtIndex:14] == '8') return false;
+    }
+    std::fprintf(stderr, "ararat-trace: media-store stage=records\n");
     auto disk = [&] {
       base::ScopedAllowBlockingForTesting allow;
       return AraratReadLocalState(root);
     }();
-    auto* existing = Existing();
-    for (NSUUID* uuid in existing) {
-      if ([uuid.UUIDString characterAtIndex:14] == '8') return false;
-    }
-    return existing && records().empty() && disk && !disk->FindByDottedPath(kMediaStores) &&
-           active->closed() && other->closed();
+    return records().empty() && disk && !disk->FindByDottedPath(kMediaStores);
   }
   if ([step isEqual:@"empty"]) {
     if (target() || survivor() || !active->closed()) return false;
@@ -452,6 +457,7 @@ bool CheckMediaStore(NSString* step) {
   }
   if (scenario == "lost" || scenario == "disabled" || scenario == "stalled")
     return original && kept && CheckMediaStore(@"lost");
+  if (scenario == "clearall") return original && kept && CheckMediaStore(@"unchanged");
   if (scenario == "cache") {
     if (!original || !kept || !active->ReadFixture(root.DirName().Append("hls")) ||
         !active->Start(second, PlayingPage::Audio::kHls) || ![target() isEqual:original])
