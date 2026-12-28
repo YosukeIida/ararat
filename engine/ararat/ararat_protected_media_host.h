@@ -86,6 +86,7 @@ class ProtectedMediaDocument
 
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override;
+  void WebContentsDestroyed() override;
   void ResourceLoadComplete(
       content::RenderFrameHost* frame,
       const content::GlobalRequestID& id,

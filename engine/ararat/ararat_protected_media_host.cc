@@ -509,6 +509,10 @@ void ProtectedMediaDocument::PrimaryMainFrameRenderProcessGone(
   }
 }
 
+void ProtectedMediaDocument::WebContentsDestroyed() {
+  DeleteForCurrentDocument(&render_frame_host());
+}
+
 void ProtectedMediaDocument::ResourceLoadComplete(
     content::RenderFrameHost* frame,
     const content::GlobalRequestID& id,
