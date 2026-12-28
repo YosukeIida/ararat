@@ -179,12 +179,13 @@ fn include_all_reaches_nested_panes() {
 
 #[test]
 fn settings_and_routes_require_separate_selection_after_sharing_a_space() {
-    use ararat_core::routing::{Destination, SpaceTarget};
+    use ararat_core::routing::{Destination, MatchStyle, SpaceTarget, UrlCondition};
     let (mut world, _) = World::with_shared_tab();
     private_space(&mut world);
     let mac = &mut world.macs[0];
     let to = Destination::Space(SpaceTarget::Space("private".into()));
-    let ru = rule(&mac.workspace, "secret-rule".into(), &to);
+    let mut ru = rule(&mac.workspace, "secret-rule".into(), &to);
+    ru.conditions.push(UrlCondition { style: MatchStyle::Equals, text: "second.test".into() });
     mac.edit(|w| w.add_rule(ru).unwrap());
     mac.edit(|w| w.set_default_destination(to).unwrap());
     mac.edit(|w| w.set_little_window_open_in(LittleWindowOpenIn::Space("private".into())));
@@ -200,7 +201,12 @@ fn settings_and_routes_require_separate_selection_after_sharing_a_space() {
     for key in &s {
         assert_ne!(world.macs[0].local().get(key), world.macs[1].shared().get(key));
     }
-    include(&mut world.macs[0], s.clone());
+    let list = rows(&world.macs[0]);
+    let review = include(&mut world.macs[0], s.clone());
+    for entries in [&list, review["rows"].as_array().unwrap()] {
+        let rule = entries.iter().find(|row| row["kind"] == "Link rule").unwrap();
+        assert!(rule["name"].as_str().unwrap().starts_with("Contains x.test, Equals second.test → "));
+    }
     world.settle().unwrap();
     for key in &s {
         assert_eq!(world.macs[0].local().get(key), world.macs[1].shared().get(key));
@@ -279,4 +285,73 @@ fn a_profile_deleted_before_delivery_keeps_the_space_local() {
     assert!(all(&world.macs[0]).contains(&Key::v1("space", "private")));
     assert!(!world.macs[1].workspace.items.contains_key(&tab));
     world.assert_both_still_send();
+}
+
+fn with_held_edit(count: usize) -> (World, Vec<Id>) {
+    let mut world = World::new(2);
+    let tabs: Vec<_> = (0..count)
+        .map(|i| world.macs[0].open_tab(&format!("https://t{i}.test/")))
+        .collect();
+    let big = world.macs[0].open_tab("https://big.test/");
+    world.settle().unwrap();
+    let mac = &mut world.macs[0];
+    for tab in &tabs {
+        hide(mac, "item", tab);
+        mac.edit(|w| w.rename_tab(tab, "Kept here").unwrap());
+    }
+    world.settle().unwrap();
+    world.macs[0].edit(|w| w.set_tab_url(&big, &oversized_url()).unwrap());
+    world.settle().unwrap();
+    world.clock += 3_600_000;
+    world.set_clocks();
+    let keys = all(&world.macs[0]);
+    include(&mut world.macs[0], keys);
+    (world, tabs)
+}
+
+fn oversized_url() -> String {
+    format!("https://big.test/{}", "x".repeat(1_049_000))
+}
+
+#[test]
+fn held_edit_then_remote_deletion() {
+    let (mut world, tabs) = with_held_edit(1);
+    world.sync_with(0, Delivery::LostRequest).unwrap();
+    world.reopen(0);
+    remove(&mut world, 1, &tabs[0]);
+    world.send(1);
+    world.settle().unwrap();
+    for mac in &world.macs {
+        assert_eq!(mac.workspace.items[&tabs[0]].title.as_deref(), Some("Kept here"));
+    }
+}
+
+#[test]
+fn held_edit_allows_forty_tabs_to_return_in_one_round() {
+    let (mut world, tabs) = with_held_edit(40);
+    let start = world.clock;
+    world.sync(0).unwrap();
+    world.sync(1).unwrap();
+    assert_eq!(world.clock - start, 2_000);
+    for tab in tabs {
+        assert_eq!(world.macs[1].workspace.items[&tab].title.as_deref(), Some("Kept here"));
+    }
+}
+
+#[test]
+fn held_edit_allows_the_other_tabs_to_return_when_one_grows_too_large() {
+    let (mut world, tabs) = with_held_edit(4);
+    world.macs[0].edit(|w| w.set_tab_url(&tabs[0], &oversized_url()).unwrap());
+    world.settle().unwrap();
+    for tab in &tabs[1..] {
+        assert_eq!(world.macs[1].workspace.items[tab].title.as_deref(), Some("Kept here"));
+    }
+}
+
+#[test]
+fn deleting_a_returned_tab_before_sending_still_removes_it_on_both_macs() {
+    let (mut world, tabs) = with_held_edit(1);
+    remove(&mut world, 0, &tabs[0]);
+    world.settle().unwrap();
+    assert!(world.macs.iter().all(|mac| !mac.workspace.items.contains_key(&tabs[0])));
 }

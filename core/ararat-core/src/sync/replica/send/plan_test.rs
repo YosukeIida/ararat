@@ -404,3 +404,41 @@ fn an_approved_folder_move_fits_in_one_send() -> Result<()> {
     assert_ne!(folder_send(8, 339)?, Some(false), "approved a folder that the sender holds");
     Ok(())
 }
+
+#[test]
+fn profile_changes_and_deletions_keep_their_read_dependencies_and_send_order() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let old = Key::v1("profile_name", &hex(&[1; 16]));
+    let new = Key::v1("profile_name", &hex(&[2; 16]));
+    let retired = Key::v1("profile_deletion", &old.id);
+    let name = |key| Operation {
+        key, verb: Verb::Put, body: Some(br#"{"name":"Work","user_renamed":true}"#.to_vec()),
+    };
+    let device = [3; 32];
+    mac.image.state.merge_verified(
+        crate::sync::merge::Dot { epoch: 1, device, incarnation: [4; 16], seq: 1 },
+        &[], Clock { millis: 1, counter: 0, device }, vec![name(old.clone())],
+    )?;
+    let refs = vec![old.clone(), Key::v1("space", "work")];
+    mac.queue(vec![
+        Operation { key: old.clone(), verb: Verb::Delete, body: None },
+        name(new.clone()),
+        Operation { key: retired.clone(), verb: Verb::Put, body: Some(b"true".to_vec()) },
+    ], refs.clone())?;
+    assert_eq!(mac.image.queue[0].part(&[1])?.references, refs);
+    mac.queue(vec![edit("a"), edit("b")], vec![])?;
+    mac.image.rebase_held(&Workspace::default())?;
+    let batches: Vec<_> = mac.image.queue.iter().map(|intent| {
+        (intent.ops.iter().map(|op| op.key.clone()).collect::<Vec<_>>(), intent.references.clone())
+    }).collect();
+    assert_eq!(batches, vec![
+        (vec![new], refs.clone()),
+        (vec![retired], refs.clone()),
+        (vec![edit("a").key, edit("b").key], vec![]),
+        (vec![old], refs),
+    ]);
+    Ok(())
+}
