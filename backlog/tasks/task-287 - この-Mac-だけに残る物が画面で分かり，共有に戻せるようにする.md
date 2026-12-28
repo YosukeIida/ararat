@@ -4,7 +4,7 @@ title: この Mac だけに残る物が画面で分かり，共有に戻せる�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T14:30:38Z'
-updated_date: '2026-12-28T01:50:56Z'
+updated_date: '2026-12-28T02:13:26Z'
 labels: []
 dependencies:
   - TASK-289
@@ -46,4 +46,6 @@ TASK-048 のレビューで見つかった．この Mac だけのフォルダに
 2026-12-28: 止める 1 件と 5 件，プロファイルが消えた Space，設定とルールの除外を直した（7e3632b21．core 1,387，ffi 217 合格）．直した所の確認中（local-only-check，medium）．Swift は親が流す
 
 2026-12-28: 確認で止める 1 件（送れない編集があると，組み直しで戻す操作が弱まり，タブが両方から消える．送信も 2 秒→122 秒に延びる）．include-rebase（Codex medium）が直している
+
+2026-12-28: 組み直しでも戻す操作を保つ直し（8d5a71d58．core 1,392，ffi 217 合格．40 件の送信は 2 秒に戻った）を 0.0.14 の束に合流．短い確認中（include-rebase-check，medium）
 <!-- SECTION:NOTES:END -->
