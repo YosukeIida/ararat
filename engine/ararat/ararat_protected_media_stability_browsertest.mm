@@ -149,6 +149,14 @@ class ProtectedMediaStabilityTest : public ProtectedMediaBlobTest {
     ASSERT_TRUE(csv_.WriteAtCurrentPosAndCheck(base::as_byte_span(row)));
   }
 
+  void FinishPlayback() {
+    ASSERT_NO_FATAL_FAILURE(CheckDrained());
+    sampling_.Stop();
+    ASSERT_NO_FATAL_FAILURE(Sample());
+    Open("about:blank");
+    EXPECT_TRUE(Wait(5, [&] { return !View() && Current() == Counts{}; }));
+  }
+
   int skips_ = 0;
 
  private:
@@ -171,10 +179,11 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, MANUAL_ContinuousPlayback) {
   int pauses = 0;
   double worst = 0;
   base::TimeDelta gap;
+  base::TimeDelta including_controls;
   wire_.stops = 0;
   wire_.longest_silence = base::TimeDelta();
   const base::ElapsedTimer clock;
-  for (int i = 0; i < seconds; ++i) {
+  for (int i = 0; i < seconds && !HasFatalFailure(); ++i) {
     @autoreleasepool {
       SCOPED_TRACE(i);
       if (i % interval == 0) {
@@ -213,6 +222,8 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, MANUAL_ContinuousPlayback) {
             break;
         }
         if (action >= 1 && action <= 4) {
+          including_controls =
+              std::max(including_controls, wire_.longest_silence);
           wire_.stops = 0;
           wire_.longest_silence = base::TimeDelta();
         }
@@ -235,14 +246,15 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, MANUAL_ContinuousPlayback) {
     }
   }
   GTEST_LOG_(INFO) << "Playback " << clock.Elapsed() << " stops " << stops
-                   << " max gap " << gap << " max difference " << worst << " s";
+                   << " max gap " << gap << " including controls "
+                   << std::max(including_controls, gap) << " max difference "
+                   << worst << " s";
   EXPECT_EQ(Run("return element.seen.filter(e => e === 'pause').length"),
             pauses);
   EXPECT_FALSE(wire_.reported.contains("paused"));
   EXPECT_FALSE(wire_.reported.contains("ended"));
   EXPECT_FALSE(wire_.reported.contains("error"));
-  CheckDrained();
-  Sample();
+  FinishPlayback();
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, MANUAL_RepeatedSkips) {
@@ -251,6 +263,9 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, MANUAL_RepeatedSkips) {
   ASSERT_LE(skips, 1000);
   for (int i = 0; i <= skips; ++i) {
     @autoreleasepool {
+      if (HasFatalFailure()) {
+        return;
+      }
       SCOPED_TRACE(i);
       const int phase = i == skips ? 0 : i % 5;
       const int segments = i == skips ? 4 : 6 + i % 3;
@@ -286,11 +301,16 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, MANUAL_RepeatedSkips) {
       }
       if (i) {
         ++skips_;
-        EXPECT_EQ(InPage(R"(Number(previous !== video && previous.paused &&
-                                    !previous.hasAttribute('src')))"),
+        EXPECT_EQ(InPage(R"((() => {
+          const old = window.previous;
+          delete window.previous;
+          return Number(old !== video && old.paused && !old.hasAttribute('src'));
+        })())"),
                   1);
-        ASSERT_TRUE(
-            content::ExecJs(tab(), "URL.revokeObjectURL(previous.blob)"));
+        ASSERT_TRUE(content::ExecJs(tab(), R"(
+          URL.revokeObjectURL(previous.blob);
+          delete window.previous;
+        )"));
         GTEST_LOG_(INFO) << "Skip " << i << " phase " << phase
                          << " ready after " << clock.Elapsed();
       }
@@ -307,8 +327,7 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, MANUAL_RepeatedSkips) {
   EXPECT_LE(Difference(), 1);
   EXPECT_NEAR(InPage("video.duration"), 4 * kSegmentSeconds, 0.1);
   EXPECT_EQ(Seen(), "");
-  CheckDrained();
-  Sample();
+  FinishPlayback();
 }
 
 class ProtectedMediaRecoveryTest : public ProtectedMediaStabilityTest {
