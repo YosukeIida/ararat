@@ -4,7 +4,7 @@ title: 実行ファイルなどのダウンロードの情報を Google に送�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T13:30:09Z'
-updated_date: '2026-12-28T00:34:14Z'
+updated_date: '2026-12-28T01:23:18Z'
 labels: []
 dependencies: []
 priority: high
@@ -19,7 +19,7 @@ TASK-171 の調査で見つかった．キーが無いのに Safe Browsing の�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 キーが無い時，ダウンロード，パスワードの再利用，フィッシングの判定の照会を Google に送らない
+- [x] #1 キーが無い時，ダウンロード，パスワードの再利用，フィッシングの判定の照会を Google に送らない
 - [ ] #2 ダウンロードが普段どおり終わり，macOS の隔離の印が付く
 - [ ] #3 手元のサーバーか通信の記録で，送られないことを確かめている
 <!-- AC:END -->
@@ -34,4 +34,6 @@ TASK-171 の調査で見つかった．キーが無いのに Safe Browsing の�
 2026-12-28: engine-013（b9309247，Chromium 159.0.8154.113）の build と試験が終わった（reports/engine-013-final.txt）．0.0.13 の候補として全試験と全 VM を流している（gate048）
 
 ��Done にする前に，受け入れ条件ごとの証拠を確かめる
+
+2026-12-28: #1 の証拠は KeylessDownloadBrowserTest 2 件と DownloadProtectionServiceBrowserTest 6 件の合格（reports/engine-013-final.txt）．#2 の隔離の印と，#3 の通信の記録は，まだ直接の証拠を見ていない
 <!-- SECTION:NOTES:END -->
