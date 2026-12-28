@@ -9358,10 +9358,27 @@ fn moved_workspace(case: &str) {
                 let reopened = open(&path, mac.clone());
                 assert!(matches!(reopened.replica_installed(kb.clone()),
                     Err(CoreError::Store { message }) if message == ararat_core::sync::replica::RecoveryPlan::KEY_MISMATCH));
+                assert_eq!(reopened.newer_recovery_writer(mac.clone()).unwrap(), Some(prior.clone()));
+                assert!(reopened.can_cancel_replica_recovery(mac.clone()).unwrap());
+                assert!(reopened.cancel_replica_recovery(Some(kb.clone()), mac.clone()).is_err());
                 assert_eq!(mac.recovery_read().unwrap().as_ref(), Some(&pending));
                 assert_eq!(*mac.pins.lock().unwrap(), pin);
                 assert!(tabs(&reopened).contains(&edit));
             }
+            advance(1_900_000);
+            let (extra, other) = second(&dir, "extra");
+            let _peer = admit(&a, &owner, &now, &extra, &other, backup("extra"));
+            let cancel = || open(&path, mac.clone()).cancel_replica_recovery(Some(kb.clone()), mac.clone());
+            mac.refuse_clear.store(true, SeqCst);
+            assert!(cancel().is_err());
+            assert!(!mac.refuse_clear.load(SeqCst));
+            assert_eq!(mac.recovery_read().unwrap().as_ref(), Some(&pending));
+            assert!(matches!(cancel().unwrap(), SyncReplicaRecoveryStep::Cancelled));
+            assert!(mac.recovery_read().unwrap().is_none());
+            assert_eq!(*mac.pins.lock().unwrap(), pin);
+            let reopened = open(&path, mac.clone());
+            assert!(tabs(&reopened).contains(&edit));
+            reopened.review_replica_replacement(kb.clone(), mac.clone()).unwrap();
             return;
         }
         if matches!(case, "changed_phrase" | "retired_phrase" | "resume_retired_phrase") {

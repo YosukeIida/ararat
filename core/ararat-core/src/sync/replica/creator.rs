@@ -373,6 +373,23 @@ fn installed_image(db: &Connection) -> Result<(Image, Vec<u8>)> {
     Ok((image, anchor))
 }
 
+pub(super) fn newer_recovery_pin(db: &Connection, pins: &dyn PinStorage) -> Result<Option<(Image, Digest)>> {
+    let Some(raw) = pins.read()? else { return Ok(None) };
+    let (mut image, anchor) = installed_image(db)?;
+    if raw == anchor || image.removed || image.replaced_by.is_some() || retirement_roster(db, &image)?.is_some() {
+        return Ok(None);
+    }
+    let (_, pin, _): (Digest, crate::sync::pins::StoredPin, Option<Value>) = unpack(&raw)?;
+    if pin.local != image.pin.stored.local || pin.generation <= image.pin.generation() {
+        return Ok(None);
+    }
+    let scope = image.retirement_scope()?;
+    image.pin.stored = pin;
+    image.pin.member(scope.device)?;
+    if image.retirement_scope()? != scope { return Ok(None); }
+    Ok(Some((image, digest(&raw))))
+}
+
 fn retirement_roster(db: &Connection, image: &Image) -> Result<Option<Roster>> {
     let local = image.pin.stored.local;
     let proof: Option<Vec<u8>> = db.query_row("SELECT proof FROM sync_retirement WHERE slot=1 AND device=?1", [local], |r| r.get(0)).optional()?;

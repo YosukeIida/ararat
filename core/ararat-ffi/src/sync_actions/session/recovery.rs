@@ -322,6 +322,14 @@ impl SyncReplicaRecovery {
 
 #[uniffi::export]
 impl WorkspaceStore {
+    pub fn newer_recovery_writer(&self, platform: Arc<dyn SyncPlatform>) -> Result<Option<Vec<u8>>, CoreError> {
+        self.admit(true)?;
+        let Some(bytes) = platform.recovery_read()?.map(Zeroizing::new) else { return Ok(None) };
+        let p = decode(&bytes)?;
+        if p.credentials.is_some() { return Ok(None); }
+        Ok(p.plan.newer_writer(&self.store, &p.keys()).map(|id| id.to_vec()))
+    }
+
     pub fn can_cancel_replica_recovery(&self, platform: Arc<dyn SyncPlatform>) -> Result<bool, CoreError> {
         self.admit(true)?;
         let Some(bytes) = platform.recovery_read()?.map(Zeroizing::new) else { return Ok(false) };
@@ -373,7 +381,11 @@ impl WorkspaceStore {
             if p.credentials.is_some() || !p.plan.can_cancel(&self.store, &p.keys()) {
                 return Err(invalid("Confirm recovery status before cancelling"));
             }
-            if !p.cancelling {
+            if let Some(writer) = p.plan.newer_writer(&self.store, &p.keys()) {
+                if let Some(raw) = &previous && sync_credential_device(raw.clone())? != writer {
+                    return Err(invalid("Sync credentials changed."));
+                }
+            } else if !p.cancelling {
                 bytes = update(&bytes, platform.as_ref(), |saved| saved.cancelling = true)?;
                 p.cancelling = true;
             }
@@ -404,7 +416,7 @@ impl WorkspaceStore {
                 platform.recovery_clear(bytes.to_vec())?;
                 return Ok(SyncReplicaRecoveryStep::Review);
             }
-            let cancelling = p.cancelling;
+            let cancelling = cancel || p.cancelling;
             let mut discard = cancelling;
             let retry_error = |mut error: StoreError| {
                 if matches!(error.1, StoreFailure::Http(409, None))
