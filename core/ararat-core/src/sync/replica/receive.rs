@@ -1,5 +1,10 @@
 use super::*;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static REPLACEMENT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Default)]
 pub(super) struct Pages {
     pub(super) proofs: Vec<Vec<u8>>,
@@ -551,7 +556,11 @@ impl Replica<'_> {
         if pages.proofs.is_empty() && authorities.is_empty() {
             return Ok(());
         }
-        let mut changed = BTreeSet::new();
+
+        #[cfg(test)]
+        let mut sequential = state.clone();
+        let mut prior_entries = std::mem::take(&mut state.entries);
+        let mut replaced = BTreeMap::<String, BTreeSet<String>>::new();
         for (id, (rev, raw)) in pages.rows {
             let (expected, desc, key, dot, operation) = latest
                 .remove(&id)
@@ -624,9 +633,23 @@ impl Replica<'_> {
             if kind == "item" && written.contains(&id) {
                 foreign.insert(name.to_owned());
             }
-            changed.insert(name.to_owned());
-            state.replace_verified(entries, kind, name)?;
+            #[cfg(test)]
+            sequential.replace_verified(entries.clone(), kind, name)?;
+            if replaced.entry(name.to_owned()).or_default().insert(kind.to_owned()) {
+                state.insert_verified(entries, kind, name)?;
+            } else {
+                state.replace_verified(entries, kind, name)?;
+            }
         }
+        prior_entries.retain(|key, _| {
+            #[cfg(test)]
+            REPLACEMENT_VISITS.set(REPLACEMENT_VISITS.get() + 1);
+            !replaced.get(&key.id).is_some_and(|kinds| kinds.contains(family(key)))
+        });
+        state.entries.append(&mut prior_entries);
+        #[cfg(test)]
+        assert_eq!(state.entries, sequential.entries);
+        let changed = replaced.into_keys().collect();
         state.finish_verified(self.state(), &changed)?;
         state.check_received_changes(
             &self.image.state,

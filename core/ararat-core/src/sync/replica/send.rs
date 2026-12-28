@@ -2147,9 +2147,12 @@ fn receiving_successive_tab_edits_reuses_verified_references() -> Result<()> {
             _ => local.set_tab_url(&tab.id, &format!("https://edited.test/{step}")).unwrap(),
         };
         let (keys, commit) = tab_receipt(&mut mac, &prior, &local)?;
+        let previous = mac.state().entries.len();
+        receive::REPLACEMENT_VISITS.set(0);
         merge::REFERENCE_BUILDS.set(0);
         mac.apply_receipt(&keys, &commit)?;
         builds += merge::REFERENCE_BUILDS.get();
+        assert!(receive::REPLACEMENT_VISITS.get() <= previous);
         let reopened = Replica::open(&db, &pins)?;
         assert_eq!(reopened.state().frontiers(), mac.state().frontiers());
         assert_eq!(reopened.image.map.items, mac.image.map.items);
