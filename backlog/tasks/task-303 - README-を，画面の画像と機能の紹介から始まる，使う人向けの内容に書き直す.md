@@ -1,10 +1,10 @@
 ---
 id: TASK-303
 title: README を，画面の画像と機能の紹介から始まる，使う人向けの内容に書き直す
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-28T10:34:54Z'
-updated_date: '2026-12-28T10:35:38Z'
+updated_date: '2026-12-28T11:10:04Z'
 labels:
   - docs
 dependencies: []
@@ -48,12 +48,12 @@ byearc.com に載る 8 個の README を比べた（2026-12-28）．Cra，Ardia�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 README.md を GitHub で開くと，最初の画面にアイコン，一言の説明，ダウンロードのリンクがあり，続いてウィンドウの画像が見える
-- [ ] #2 画像は公開中の Stable を合成データで撮った物で，個人のデータと，他社のロゴや素材を写した物が無い
+- [x] #1 README.md を GitHub で開くと，最初の画面にアイコン，一言の説明，ダウンロードのリンクがあり，続いてウィンドウの画像が見える
+- [x] #2 画像は公開中の Stable を合成データで撮った物で，個人のデータと，他社のロゴや素材を写した物が無い
 - [ ] #3 書いた機能と Arc との対応表のすべての行を，公開中の Stable で動くと確かめた．一部だけ動く物は，そう書く
-- [ ] #4 危険なサイトとダウンロードを警告しないという説明が残っている
-- [ ] #5 開発者向けの説明は docs/development.md に移り，docs/architecture.md と docs/architecture.ja.md から README の開発の節へのリンクも直っている
-- [ ] #6 README.ja.md が同じ構成と内容になっている
+- [x] #4 危険なサイトとダウンロードを警告しないという説明が残っている
+- [x] #5 開発者向けの説明は docs/development.md に移り，docs/architecture.md と docs/architecture.ja.md から README の開発の節へのリンクも直っている
+- [x] #6 README.ja.md が同じ構成と内容になっている
 - [ ] #7 公開の前に，GitHub での表示の画像を owner に見せて了解を得る
 <!-- AC:END -->
 
@@ -61,4 +61,6 @@ byearc.com に載る 8 個の README を比べた（2026-12-28）．Cra，Ardia�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-28: readme-303（Claude medium）に出した．仕上がりの画像は t27t に送り，owner の了解の後に develop へ入れる
+
+2026-12-28: 仕上がり（branch pstack/readme-303/work，2ff2705a7）を owner に見せた．了解待ち．#3 は一部だけ: 同期の中身と Preview の並行の起動は，設計書が根拠で，公開版では直接確かめていない．push の後に，GitHub でダークの画像に切り替わるかを見る
 <!-- SECTION:NOTES:END -->
