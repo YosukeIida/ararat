@@ -664,10 +664,8 @@ private func keptProfile(_ label: String, spaces: Int = 0, tabs: Int = 0, folder
     for file in files {
         let source = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
         for match in source.matches(of: /(?:invalid|StoreError(?:::new)?|Self|\.Store)\s*\(\s*(?:message: )?"([^"\n]+)"/) {
-            let reason = String(match.1)
-            if reason.firstMatch(of: terms) != nil {
-                #expect(diagnostics.contains(reason), "Review the new sync message in \(file) and add it to the table: \(reason)")
-            }
+            let shown = try #require(CoreError.Store(message: String(match.1)).storeMessage)
+            #expect(shown.firstMatch(of: terms) == nil, "\(file): \(shown)")
         }
     }
     for (reason, advice) in [
