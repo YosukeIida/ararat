@@ -1379,8 +1379,9 @@ records `matched_uptime`. All times are in seconds.
 The check then brings TextEdit forward, clicks the exposed Little Window
 to activate it
 (`click_activation`), and invokes New Little Window (`in_app_window_order`).
-Both windows must stay above TextEdit. Inspect `details` for the window
-numbers in front-to-back order. Check that TextEdit exits and the temporary
+Both windows must stay above TextEdit, with the new one in front, within the
+same two-second interval as above. Inspect `details` for the window numbers in
+front-to-back order. Check that TextEdit exits and the temporary
 `little-window-*.txt` file is gone after the run.
 
 ## Fullscreen window buttons
