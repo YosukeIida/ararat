@@ -226,7 +226,7 @@ Compassの側の確認として，2026-12-01の手での確認の記録がある
 
 | 事 | 確認する最短の方法 | 成り立たなかった時の影響 |
 | --- | --- | --- |
-| Spotifyが今もSafari向けに`data:`のHLSと旧式のEMEを使い，FairPlayの鍵を出す | 7節の段階3．ownerのアカウントで1曲を30秒再生する | この方式は成り立たない．止める |
+| Spotifyが今もSafari向けにHLS（`data:`か`blob:`）と旧式のEMEを使い，FairPlayの鍵を出す | 7節の段階3．ownerのアカウントで1曲を30秒再生する | この方式は成り立たない．止める |
 | Araratの署名（Developer ID，hardened runtime）でFairPlayの鍵が取得できる | 同じ段階3．Compassの配布版が同じ種類の署名で出荷されているので，成り立つ見込みである | 止める |
 | 独自のschemeで渡した区間を，WebKitがFairPlayで復号して再生する | 同じ段階3．鍵が届いた後に10秒を超えて音が続くかで分かる | 4.1節の代わりの手段（data storeのプロキシ）に替える |
 | 非永続のdata storeでFairPlayの鍵が取得できる | 同じ段階3 | 段階4（永続のdata storeと消し方）を先に実装してから，段階3を再実行する |
@@ -239,7 +239,7 @@ Compassの側の確認として，2026-12-01の手での確認の記録がある
 | `removeDataStoreForIdentifier:`が，使用中，未作成，削除済みの識別子に返す結果 | 段階4の最初に，Araratのアプリの中で確認する | 3.7節は，エラーの後に識別子の一覧で不在を確認する形なので，一覧が取得できれば成り立つ．一覧も取得できなければ止める |
 | WebKitがmacOSのNow Playingに自分を登録し，メディアキーがWebKitに直接届く | 登録する事は，段階2の検査の間のWebKitの記録で確認した．メディアキーでの動きは，段階3の後半と段階6で，再生中にメディアキーとコントロールセンターを操作して確認する．段階2のbrowser testでは，ownerのMacのほかのアプリの再生に影響するので，操作していない | ページの表示と音が食い違う．3.8節の同期は段階2で入れた |
 | スリープからの復帰後に，要素の状態と音が一致する | 段階6．再生中に1分スリープさせる | 同じく3.8節の同期を加える |
-| SpotifyのページがHLSとMSEのどちらを選ぶかの条件 | 段階3の前半．公開の資料には無かった．ページが何を尋ね，何を設定したかを，決めた語だけで記録する | 5.3節の差のうち，記録に出た問い合わせに関わる物から直す |
+| SpotifyのページがHLSとMSEのどちらを選ぶかの条件と，`blob:`のURLの中身 | 段階3の前半．公開の資料には無かった（5.4節）．ページが何を尋ね，何を設定し，Blobに何が入っていたかを，決めた語だけで記録する | MSEなら，6節の中継が必要になる |
 | Spotifyが`ManagedMediaSource`，`navigator.vendor`，`window.chrome`を見るか | 段階7．5.2節の「不明」の項目を1つずつ外して再生する | 外せない項目はSafariの層に残す |
 | Chromiumのrendererの選択を，patchなしの条件付きfactoryに替えられる | 段階1．呼び出しの順は3.4節のとおり成り立つ．動作は偽の再生ページで分かる | Compassと同じpatch 3個に戻す |
 | ログイン，Service Worker，設定を有効にする前のキャッシュがある状態で，Spotifyのページが再生の経路を選ぶ | 段階3．空のデータのディレクトリで行う．設定を無効にしてSpotifyを一度使った後の状態と，普段のプロファイルでは，段階6まで行わない | 5.1節に，サイトデータの消去を案内する文を加える |
@@ -274,7 +274,7 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | `ararat_protected_media_page.{h,mm}` | 再生ページのinterface（ヘッダー．段階1で作成した）と，その本物．非表示の窓，WKWebView，メッセージの往復，scheme handler，content rule list，WebKitのprocessの終了の検出 | `media/webkit/browser/webkit_player_page.{h,mm}` | 380行 |
 | `ararat_protected_media_page.inc` | 再生ページのHTMLとJavaScript．C++の文字列として読み込む．読み込みごとの`<video>`と旧式の鍵のsessionだけを持つ | `media/webkit/browser/webkit_player.html` | 240行 |
 | `ararat_protected_media_data.{h,mm}` | プロファイルごとのWebKitのdata storeと，その所有の記録．作成，削除待ち，削除（3.7節） | 新規 | 260行 |
-| `ararat_protected_media_renderer.{h,cc}` | renderer processの側の登録．文書の判定の問い合わせ，Safariの層の実行，鍵の方式の差し替え（`com.apple.fps`の定義を含む．受け付ける問い合わせはCompassと同じ），記録の時だけのページの観察，rendererとdemuxerとCDMのfactoryの登録 | `media/webkit/renderer/webkit_renderer_hooks.{h,cc}`，`safari_page.{h,cc}`，`webkit_cdm_factory.{h,cc}`，`fairplay_key_system_info.{h,cc}` | 380行 |
+| `ararat_protected_media_renderer.{h,cc}` | renderer processの側の登録．文書の判定の問い合わせ，Safariの層の実行，鍵の方式の差し替え（`com.apple.fps`の定義を含む．受け付ける問い合わせはCompassと同じ），記録の時だけのページの観察，rendererとdemuxerとCDMのfactoryの登録，HLSのBlobの読み取り | `media/webkit/renderer/webkit_renderer_hooks.{h,cc}`，`safari_page.{h,cc}`，`webkit_cdm_factory.{h,cc}`，`fairplay_key_system_info.{h,cc}` | 380行 |
 | `ararat_protected_media_demuxer.{h,cc}` | 読まないdemuxer．メタデータが届くまで初期化を待つ．browserへの接続を持ち，エラーをpipelineに報告する | `media/webkit/renderer/webkit_url_demuxer.{h,cc}`，`webkit_mse_relay.{h,cc}`の`Connection` | 300行 |
 | `ararat_protected_media_audio_renderer.{h,cc}` | `media::Renderer`．時刻の外挿（上限あり），シーク，buffering state | `media/webkit/renderer/webkit_renderer.{h,cc}` | 300行 |
 | `ararat_safari_page.inc` | Safariの層．5.2節の表のとおり．既存の`ararat_translation_script.inc`と同じく，C++の文字列として読み込む | `media/webkit/renderer/safari_page.js` | 420行 |
@@ -309,7 +309,7 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | patch | 触るファイル | 目的 | 追加の目標 | 159での適用 |
 | --- | --- | --- | --- | --- |
 | `protected-media-skd-init-data.patch` | `media/base/eme_constants.{h,cc}`，`media/cdm/cdm_type_conversion.cc`，`components/cdm/renderer/external_clear_key_key_system_info.cc`，`third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc`，`third_party/blink/renderer/modules/encryptedmedia/media_key_session.cc` | 初期化データの種類に`skd`と`sinf`を加える．`skd`は，ページに届く`encrypted`イベントの種類を，Compassと同じ`skd`にするためである．ページが渡す文字列の`skd`は，`generateRequest`で，hookが受け入れた時だけ認識する（5.1節）．`sinf`は，`com.apple.fps`についての問い合わせに答えるための名前だけで，`generateRequest`では，どの文書でも拒否する | 29行 | Compassの5個は適用できた．158と159でファイルは一致する．`media_key_session.cc`はCompassが触らないファイルで，Araratのhunkを159で書いた |
-| `protected-media-hls-demuxer-hook.patch` | `media/filters/demuxer_manager.{h,cc}` | Chromium自身のHLS demuxerの前に，埋め込み側のdemuxerを試す | 35行 | Compassの2個は適用できた．158と159でファイルは一致する |
+| `protected-media-hls-demuxer-hook.patch` | `media/filters/demuxer_manager.{h,cc}` | Chromium自身のHLS demuxerの前に，埋め込み側のdemuxerを試す．Blobのプレイリストを読むために，Chromium自身のHLS demuxerの読み取りを渡す | 37行 | Compassの2個は適用できた．158と159でファイルは一致する |
 | `protected-media-renderer-hooks.patch` | `content/renderer/media/media_factory.cc`，`chrome/renderer/chrome_content_renderer_client.cc`，`chrome/renderer/BUILD.gn`，`media/mojo/clients/BUILD.gn` | rendererとCDMのfactoryを差し込むhook，鍵の方式の差し替え，Safariの層の実行 | 26行 | Compassの4個は適用できた．Araratのhunkは書き直すので，実装の時に確認する |
 | `protected-media-browser-hooks.patch` | `chrome/browser/chrome_browser_interface_binders.cc`，`chrome/browser/universal_web_contents_observers.cc`．段階4で`chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc`を加える | frameのMojoの窓口の登録，WebContentsの作成の通知．段階4で，メディアのライセンスの消去への参加 | 12行 | 1個目はCompassのpatchが適用できた．残りの2個はCompassが触らないファイルで，未確認である |
 
@@ -320,7 +320,7 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | Compassが同じ経路のために変更するChromiumのファイル | 21個 | 数えた |
 | その追加の行 | 空白行を除いて289行，空白行を含めて314行．削除は2行 | 数えた．`git apply --numstat`の値は314と2である |
 | Araratが触るファイル | 14個（Compassの21個から9個を外し，2個を加える）．段階4で1個を加えて15個になる | 段階2の実装で数えた |
-| Araratの追加の行 | 108行（削除は4行） | 5.3節の修正の後に数えた（`git apply --numstat`） |
+| Araratの追加の行 | 110行（削除は4行） | HLSのBlobを読む変更の後に数えた（`git apply --numstat`） |
 | 下の「戻し方」を全部使った時のファイル | 20個 | 上限の見込み |
 
 Compassの21個から外す9個は次のとおりである．
@@ -553,6 +553,8 @@ Compassには，WebKitが自分で止まった時の処理が無い．メディ�
 | `com.apple.fps`の問い合わせに，`skd`とAACだけを受け付ける | `cenc`，`sinf`，`skd`と，AVC，HEVC，AACを受け付ける．鍵のsessionは`skd`だけのままである | 本物のWebKitもCompassも，`cenc`か`sinf`だけの問い合わせと，映像を含む問い合わせを受け付ける．Araratだけが拒否すると，ページが「FairPlayは使えない」と判断する可能性がある（5.3節） |
 | `skd`の文字列を，どの文書でも初期化データの種類として認識する | `generateRequest`が，対象の文書のmain worldのスクリプトから，同じ文書のsessionに対して呼ばれた時だけ認識する．Blinkの`media_key_session.cc`のhookを，rendererが設定する．最初は`media/base/eme_constants.cc`の文字列の変換にhookを置いた．そこから分かるのは，呼び出し元ではなく，呼び出された関数の文書である．同じoriginの子のframeや，拡張機能のisolated worldが，対象の文書のsessionを呼ぶ場合を区別できなかったので，触るファイルを1個増やして移した | `generateRequest('skd', …)`の，拒否する場所，文言，Promiseの順，入力のコピー，利用の記録を，変更前と同じにするため |
 | タブの消音と音量0を，再生ページの`muted`と`volume`にそのまま反映する | 音量を1e-9（−180 dB）にする．`muted`は使わない | WebKitは，画面に出ないページで音の出ない要素を再生しない（2.1節）．消音中に曲が進まなくなる．−180 dBは，24ビットの出力の最小の段階（約−144 dB）より小さいので，音にならない |
+| `data:`のHLSだけを読む | HLSのBlobも，同じ経路で読む（4.1節の1） | 段階3の記録で，Spotifyが`blob:`のURLを設定した（5.4節） |
+| 記録を付けた起動でも，前の窓とタブを復元する | 記録を付けた起動では，設定に関係なく，新しい窓を1つ開く | 2回目の時に，前のタブが復元され，ownerが操作する前にSpotifyへ接続した |
 | 再生ページをWebKitにリンクして作成する | 最初の再生ページを作成する時に，WebKitを`dlopen`し，classを名前で取得する | リンクすると，機能が無効の起動でもWebKitが読み込まれる |
 | `inactiveSchedulingPolicy`に頼らない | `WKInactiveSchedulingPolicyNone`にする | 既定の設定では，一時停止の約10秒後にページのscriptが止まり，browserの操作に答えるまで状態が分からなくなる．公開のAPIである |
 | 再生ページへの操作の呼び出しは，すぐに終わる | 要素が再生できる状態になるか，エラーになるか，`<video>`を空にするまで，`callAsyncJavaScript`の呼び出しを1つだけ終わらせない．失敗，プレイヤーの切断，曲の交替の時は，`stop`か次の`load`が`<video>`を空にするので，待機は残らない | WebKitは，呼び出しが続く間と，音が出ている間だけ，画面に出ないページのprocessを，表示中のページと同じ優先度で動かす．それ以外はbackgroundの優先度に下げる．WebKitは区間の応答を10秒しか待たないので，検査を多数同時に流したMacでは，曲が始まらない事があった（19回の検査で3回．記録を取れた1回では，ページのprocessが応答を10秒受け取れていなかった） |
@@ -628,7 +630,7 @@ sequenceDiagram
     B-->>W: 区間のバイト列
 ```
 
-1. browserは，`data:`のHLSプレイリストだけを受け取る．httpとhttpsのURLの直接の指定は拒否する．
+1. browserは，`data:`のHLSプレイリストだけを受け取る．httpとhttpsのURLの直接の指定は拒否する．ページが`blob:`のURLを設定した時は，Chromiumがその中身をHLSと判定した後に，rendererがその中身を読み，`data:`のURLにしてbrowserに渡す．browserは`blob:`のURLを受け取らず，2からの検査は，どちらの渡し方でも同じである．読む方法の比較は，この節の最後に書く．
 2. browserは，プレイリストを構文で検査する．受け入れるのは，区間を1本に並べたVODのメディアプレイリストだけで，使えるタグを列挙する．列挙に無いタグ，別のプレイリストへの参照，`skd:`以外の鍵のURLが1つでもあれば拒否し，理由を表示する．最初の列挙は，Compassの記録（fMP4，バイト範囲，SAMPLE-AES，`skd`）から，`EXTM3U`，`EXT-X-VERSION`，`EXT-X-TARGETDURATION`，`EXT-X-MEDIA-SEQUENCE`，`EXT-X-PLAYLIST-TYPE`（VODだけ），`EXT-X-INDEPENDENT-SEGMENTS`，`EXT-X-MAP`，`EXT-X-KEY`，`EXTINF`，`EXT-X-BYTERANGE`，`EXT-X-ENDLIST`とする．Spotifyが実際に使うタグは段階3の前半で記録し，列挙を確定する．
 3. 区間と初期化のURLは，httpsで，許可するホストの一覧にあり，既定のポートで，利用者情報を含まない物だけを受け入れる．IPアドレスの直接の指定は一覧に入らない．許可するホストの一覧は，段階3の前半の記録から作成する．一覧ができるまで，Spotifyのプレイリストは再生しない．ページから受け取ったホストを自動で一覧に加える事はしない．
 4. browserは，検査した値だけから，WebKitに渡すプレイリストを再構成する．区間と初期化の区間を，元のURLとバイト範囲の組として，表に入れる．開始位置を省略した範囲は，同じURLの直前の区間の終わりから決め，決められない物は拒否する（Chromium自身の実装と同じ決まり．`media/formats/hls/media_playlist.cc` 159:404-423）．範囲の無い物は，資源の全体として表に入れる．WebKitに渡すプレイリストでは，表の1行を，`ararat-media:`のschemeと，世代と表の番号だけの1つのURLに置き換え，範囲は書かない．区間ごとに別のURLにすると，元のプレイリストの「直前の区間と同じ資源」の関係がWebKitの側で失われるので，範囲はbrowserだけが持つ．タグの順と，`EXT-X-KEY`の属性（`METHOD=NONE`を含む）は変えない．WebKitは元のURLを受け取らない．`skd:`の鍵のURLは，WebKitが鍵の要求に使うので，そのまま残す．
@@ -657,6 +659,19 @@ sequenceDiagram
 | Chromiumのプロキシを通らない | プロキシを使うプロファイルでは再生しない | 設定には従うが，プロキシを経由する接続では区間を取得しない．プロキシの先の接続先を確認できないためである．プロキシを使うプロファイルでは，最初は再生できない |
 | 拡張機能の遮断が適用されない | 塞げない | 拡張機能が遮断できる．`declarativeNetRequest`で区間のホストのメディアの要求を遮断すると，要求は1件も届かず，要素が`error`になった（段階2の検査） |
 | Cookieとキャッシュ | Cookieを保存しない設定にする | WebKitは通信しないので，CDNのCookieとキャッシュはできない．Chromiumの側も，Cookieを送らず，HTTPキャッシュを使わない |
+
+HLSのBlobを読む場所は，次の4つを比べた．行数は，1つ目だけが実装の値で，残りは見積もりである．
+
+| 読む場所 | 別のoriginのBlob | URLの取り消しと，読む間の競合 | 増える行 | 採否 |
+| --- | --- | --- | --- | --- |
+| rendererで，Chromium自身のHLS demuxerが使う読み取り（`HlsDataSourceProvider`）を使う | Blinkがその要素のために読み込んだ物だけを，同じ検査で読む | HLSと判定した直後に読む．その前に`revokeObjectURL`を呼ばれると失敗する．本物のWebKitも，`loadstart`の直後までに呼ばれると失敗するので，Safariで動くページは`loadedmetadata`より前に呼ばない | patchに3行，`ararat_protected_media_renderer.cc`に約80行 | 採る |
+| Safariの層のスクリプトで`URL.createObjectURL`を包み，中身を保存する | ページが作成したBlobだけになる | 読み終わる前に要素が読み込みを始めるので，待つ処理が要る．ページから見える差が増える | 約60行．ほかに，browserへの受け渡し | 採らない |
+| rendererで，URLをもう一度取得する（`WebAssociatedURLLoader`） | Blinkが検査する | 1つ目と同じ | 約70行．Chromiumにある読み取りを書き直す事になる | 採らない |
+| browserが`BlobURLToken`からBlobを得る | browserが検査を書く必要がある．ほかのoriginのBlobに届く可能性がある | 読み込みの通知とURLの登録が別のMojoの経路なので，順が決まらない．取り消しでも失敗する | 約120行と，Blinkのpatch 1個 | 採らない |
+
+rendererは信頼しないので，この読み取りは安全の検査ではない．browserは，受け取った`data:`のURLに2からの検査を行う．悪いrendererができる事は，自分で`data:`のURLを作成して渡す事と同じである．
+
+この変更の前は，対象の文書でHLSのBlobが設定されると，Chromium自身のHLS demuxerが読み，許可するホストの一覧に無いホストにも区間を要求していた（変更の前のbrowser testで確認した）．変更の後は，一覧に無いホストには要求を出さない．
 
 この形が成り立たないと分かるのは，段階3で，鍵は届くのに10秒を超えて音が続かず，記録の結果の番号が，区間の取得，鍵，世代の交替のどの失敗でもない場合である．その時は，表の「代わりの手段」に替える．代わりの手段では，WebKitが区間を直接取得し，browserのプロキシが，接続のたびにホスト名の一覧とアドレスを検査する．content rule listは，許可するホストだけを通す形に替える．この組み合わせで動かして確認したのは，区間の取得がプロキシを通る事だけである．替えた時は，7節の「段階3の前に満たす条件」を，その形で満たし直す．
 
@@ -706,7 +721,7 @@ rendererは信頼しない．Blinkの上限（`media/base/limits.h` 159:67-75）
 
 | 対象 | 上限 | 超えた時 |
 | --- | --- | --- |
-| プレイリストの`data:`のURL | 1 MiB | 読み込みを拒否する |
+| プレイリストの`data:`のURL．Blobのプレイリストは，Base64の`data:`のURLに変えた後の長さ | 1 MiB | 読み込みを拒否する．rendererは，Blobの中身が1 MiBを超えた所で読むのをやめる |
 | プレイリストの区間の数 | 4,096 | 読み込みを拒否する |
 | 初期化データ（Safariの層が包んだ後の全体．中に入る証明書を含む） | 64 KiB | sessionの作成を拒否する |
 | 鍵の応答 | 64 KiB | `update`を拒否する |
@@ -801,7 +816,7 @@ Compassは，Safariのページで，Blinkの`AudioVideoTracks`をprocess全体�
 
 ### 5.3 本物のWebKitとCompassとの差（2026-12-28）
 
-段階3の1回目の前半では，`data:`のHLSではなく`blob:`（MSE）が設定された．ページがどちらを選ぶ条件は，公開の資料に無く，不明である．そこで，対象の文書がページに見せる値を，同じMacのWebKit（macOS 27.2のWKWebView）と比べた．AraratとWebKitの列は，手元の偽のページで152項目を読んだ結果である．Compassの列は，commit 647cb87eのコードを読んだ結果で，動かしていない．Safariのアプリそのものでは計測していない．「直した」と書いた項目は，直した後にもう一度読み，WebKitと同じ答えになった事を確認した．Araratの起動の形は，段階3と同じ（2つの機能，`--use-mock-keychain`，空の`CFFIXED_USER_HOME`）である．
+段階3の1回目と2回目の前半では，どちらも，`data:`のHLSではなく`blob:`のURLが設定された．`blob:`のURLが指す物には，MediaSourceと，ファイルの入ったBlobの両方がありうる．どちらかは，2回の記録からは決まらない（5.4節）．1回目の後に，対象の文書がページに見せる値を，同じMacのWebKit（macOS 27.2のWKWebView）と比べた．AraratとWebKitの列は，手元の偽のページで152項目を読んだ結果である．Compassの列は，commit 647cb87eのコードを読んだ結果で，動かしていない．Safariのアプリそのものでは計測していない．「直した」と書いた項目は，直した後にもう一度読み，WebKitと同じ答えになった事を確認した．Araratの起動の形は，段階3と同じ（2つの機能，`--use-mock-keychain`，空の`CFFIXED_USER_HOME`）である．
 
 | 見せる物 | WebKit | Ararat | Compass | hlsの選択を外しうるか |
 | --- | --- | --- | --- | --- |
@@ -834,11 +849,13 @@ Compassは，Safariのページで，Blinkの`AudioVideoTracks`をprocess全体�
 
 DevToolsの接続の前後で，152項目の値は変わらなかった．`--use-mock-keychain`は，ChromiumのCookieなどの暗号化の鍵だけを変え，WebKitには渡らない．空の`CFFIXED_USER_HOME`でも，非永続のdata storeのWKWebViewは動き，段階2の再生の検査も通る．永続のdata storeとの組み合わせは確認していない（2.1節の6）．
 
-Compassとの差を，1回目の結果の原因になりうる順に並べる．
+Compassとの差のうち，ページから見える物を，扱いと一緒に並べる．どれが方式の選択に関わるかは，5.4節で比べる．
+
+1回目の後は，1行目の差が原因だと考えて直した．この見立ては外れた．2回目の記録では，直した後も`blob:`が設定され，`key-system`の行は0件だった．Spotifyのページは`com.apple.fps`を標準のEMEで尋ねず，旧式の`WebKitMediaKeys`を使ったので，この差はページの動きに関わっていない．1回目の記録にはページの問い合わせの行が無く，見立てを確認できないまま原因の候補の1番にしていた．直した内容は，本物のWebKitと同じ答えなので残す．
 
 | 順 | 差 | 扱い |
 | --- | --- | --- |
-| 1 | `com.apple.fps`の問い合わせで，`cenc`か`sinf`だけの物と，映像を含む物を，Araratだけが拒否した | 直した．WebKitとCompassの両方と違い，拒否の側の差だからである．Spotifyがこの形で尋ねるかは不明で，`key-system`の行で分かる |
+| 1 | `com.apple.fps`の問い合わせで，`cenc`か`sinf`だけの物と，映像を含む物を，Araratだけが拒否した | 直した．WebKitとCompassの両方と違い，拒否の側の差だからである．Spotifyは，2回目の記録ではこの形で尋ねていない |
 | 2 | `AudioVideoTracks`を，Compassは有効にし，Araratは有効にしない | 直さない．5.1節の理由で，ownerが決める |
 | 3 | Safariを名乗る範囲が，Compassは`spotify.com`全部，Araratは`open.spotify.com`だけである．ログインの画面をChromiumとして使った後に，プレイヤーをSafariとして使う | 直さない．ownerが決めた範囲である |
 | 4 | 同じprocessのiframeに，CompassはSafariの層を入れ，Araratは入れない | 直さない．iframeの再生は`frame-source`の行で分かる |
@@ -848,6 +865,62 @@ Compassとの差を，1回目の結果の原因になりうる順に並べる．
 | 8 | Prime Videoとdiscovery+が保存した値を消す処理，内部のMediaKeysの構成，Blinkの`setMediaKeys`の呼び出し | 直さない．方式の選択の前に，Spotifyのページからは見えない |
 
 記録に無い事が2つ残る．ページがこのほかの値（`userAgentData`など）を読んだ事と，サーバーが方式を決めている事は，記録からは分からない．
+
+### 5.4 `blob:`の中身の切り分け（2026-12-28）
+
+Spotifyに接続せずに，手元の偽のページと，公開されているコードだけで調べた．
+
+2回目の記録では，再生ボタンを押した約0.4秒後に，次の4行がこの順で出て，その後は何も出なかった．2回の操作で同じだった．
+
+```text
+can-play probably audio/mp4 mp4a.40.2
+webkit-keys made com.apple.fps.1_0
+source blob while-playing=0
+create-keys made com.apple.fps
+```
+
+同じ順でAPIを呼ぶ偽のページを18種類作成し，2回目と同じ版のAraratの部品（browser test）と，本物のWebKit（macOS 27.2のWKWebView）で，8秒ずつ動かした．「行が一致」は，4行が同じ順で出て，ほかの行（`element-error`，`source-buffer`など）が出ない事を表す．Araratの列は，HLSのBlobを読む変更の前の値である．変更の後は，型の付いた`<source>`と`src`のどちらで渡しても再生できる事を，browser testで確認した．
+
+| 偽のページ | 行が一致 | Araratの要素 | 本物のWebKitの要素 |
+| --- | --- | --- | --- |
+| HLSのBlobを，`<source type="application/x-mpegURL">`で渡す | する | `<source>`で`error`．`readyState` 0，`networkState` 3，`error`は`null` | メタデータを読み，`webkitneedkey`が発火する |
+| 同じBlobを，`type`の無い`<source>`で渡す | する | 同上 | `<source>`で`error`．再生できない |
+| 同じBlobを，`setAttribute('src', …)`で渡す | する | `error`の`code`が4 | `error`の`code`が4 |
+| 同じBlobを，`src`に代入する | しない（`element-error 4`が出る） | 同上 | 同上 |
+| 同じBlobを，`srcObject`に渡す | しない（`source`の行が出ない） | `TypeError` | メタデータを読み，`webkitneedkey`が発火する |
+| `MediaSource`．`sourceopen`の後にSourceBufferを加える | しない（`source-buffer`が出る） | `sourceopen`が届く | 同じ |
+| `MediaSource`か`ManagedMediaSource`．`sourceopen`の後に何もしない | する | `sourceopen`が届く．`readyState` 0，`networkState` 2 | `ManagedMediaSource`は，`disableRemotePlayback`が真か，AirPlay用の別の`<source>`がある時だけ`sourceopen`が届く |
+| 暗号化していないMP4のBlobを，`src`に代入する | する | 再生できる | 再生できる |
+| workerの`MediaSourceHandle` | しない（順が変わる） | `sourceopen`がworkerに届く | 同じ |
+| `data:`のHLSを，`src`に代入する | しない（`source hls-data`になる） | `webkitneedkey`が発火する | 同じ |
+
+行が一致する形は複数あり，2回目の記録だけでは1つに決まらない．分かる事は次のとおりである．
+
+- 確かな事．`element-error`も`play called`も出ない事は，`<source>`で渡したHLSのBlobをAraratが読めなかった時の動作と一致する．`<source>`の失敗は`<source>`の`error`イベントになり，要素の`error`は`null`のままなので，2回目の時の記録には出なかった．
+- 確かな事．`ManagedMediaSource`で`sourceopen`が来ない事は，原因ではない．Araratの`ManagedMediaSource`では，`disableRemotePlayback`が無くても`sourceopen`が届く．
+- 推測．有力なのは，HLSのプレイリストのBlobを`<source>`で渡す形である．WebKitが`blob:`のHLSを再生できるのは，型の付いた`<source>`か`srcObject`の時だけで，Safari向けのページは前者を選ぶと考えられる．MSEのプレイヤーが普通は行う`isTypeSupported`と`addSourceBuffer`の行が0件だった事とも合う．
+- 未確定．MSEを用意したまま，ページが別の物（サーバーの応答など）を待っていた可能性は残る．
+
+ページの読み込みの時の`can-play probably other`は，型が`audio/mp3`か`audio/x-mp3`だったと考えられる．記録の語に無く，コーデックの指定が無くても`probably`になる音の型は，Chromiumではこの2つだけだった．本物のWebKitは，コーデックの指定が無い型には`maybe`と答える．CompassもChromiumの値のままなので，`data:`と`blob:`の選択には関わらない見込みである．
+
+次に，Spotifyが最近`blob:`に変えたのか（A），Araratの見せ方がCompassと違うので`blob:`を選んだのか（B）を，公開されているコードで比べた．`data:`のHLSを受け取ったという公開の記録は2つある．Compass（2026-12-01，commit 5e4182ce）と，Ardia（2026-11-14，commit 6069ff66）である．OpenArch（MIT，commit e9041a33）は，Ardiaのスクリプトを元にしていて，ログインした再生は確認していないと書いているので，3つ目の記録には数えない．Ardia，OpenArchのコードは読んだだけで，写していない．
+
+| ページから見える物 | Compass（`data:`） | Ardia（`data:`） | OpenArch（未確認） | Ararat（`blob:`） | (B)の原因になりうるか |
+| --- | --- | --- | --- | --- | --- |
+| User-Agent | Safari | Chromium | Chromium | Safari | 低い．どちらでも`data:`だった |
+| 鍵のAPI | 旧式の`WebKitMediaKeys`と，標準の`com.apple.fps` | 標準の`com.apple.fps.1_0`だけ | Ardiaと同じ | Compassと同じ | 低い．どちらでも`data:`だった |
+| Safariを名乗る範囲 | `spotify.com`全部と，その中のiframe | 無し | 無し | `open.spotify.com`だけ | 低い．Ardiaは名乗らずに`data:`だった |
+| `audioTracks`，`videoTracks` | ある | 加える処理は無い | 加える処理は無い | 無い | 低い．Ardiaは無しで`data:`だった |
+| `setServerCertificate` | 受け付ける | 受け付ける | 受け付ける | 偽を返す | 低い．Spotifyは，2回目の記録では呼んでいない |
+| `webkitSetMediaKeys`の後の`video.mediaKeys` | MediaKeysが入る | 標準の`setMediaKeys`で入る | 同じ | `null`のまま | 低い．2回目の記録では，`source blob`が`create-keys`より先である |
+| E-AC-3とAC-3の対応 | OSが対応すれば真 | Chromiumの値 | Chromiumの値 | 偽 | 低い．Spotifyは尋ねていない |
+| Global Privacy Control | 読んだ範囲（patchと`media/`）に加える処理は無い | 確認していない | 確認していない | 既定で送る | 不明．ページから見えるが，方式の選択に使う理由は見つからない |
+
+ページから見えない差は，区間の取得をWebKitが行うかChromiumが行うか，rendererの選び方，MSEの中継の有無である．Araratの起動の形（空のデータのディレクトリ）も違うが，Compassの確認の時の条件は公開されていない．
+
+見せ方が大きく違う2つのブラウザが，どちらも`data:`を受け取っている．Araratの見せ方はそのうちのCompassに近い．したがって(A)の方が可能性が高いが，公開の資料だけでは決まらない．直接確認する方法は，Compassの配布版で今のSpotifyを1回再生する事だけで，アカウントを使うのでownerが決める．(B)を強く支持する差は無いので，Compassに合わせる変更はしない．
+
+再生できるかどうかは，(A)と(B)のどちらかには依存しない．`data:`と`blob:`のどちらのHLSも読めれば，ページがどちらを選んでも同じ経路で再生できる．そこで，HLSのBlobも読む形にした（4.1節の1）．
 
 ## 6. 映像を加える時の追加
 
@@ -862,6 +935,22 @@ Compassとの差を，1回目の結果の原因になりうる順に並べる．
 | 非公開のAPI | `CAContext`と`CALayerHost`（Chromiumが既に使っている），`_setWindowOcclusionDetectionEnabled:`．映像は，画面に出ている窓と描画が必要なので，音だけの構成では足りない見込みである | 未確認 |
 
 patchは22ファイル，追加は約500行増える．映像の合成のpatchは159向けに書かれており，vizの3個，`ui/accelerated_widget_mac`の2個，`ui/gl`の1個が158に適用できなかった（2026-12-27の先行のレビューの結果で，この文書では再実行していない）．メジャーバージョンが1つ違うだけで該当箇所に上流の変更が入るので，Chromiumの更新のたびに手作業で修正する前提になる．
+
+Spotifyの`blob:`がMSEだった場合は，音だけのMSEの中継が必要になる．映像の合成は要らない．試作はしていない．Compassのcommit 647cb87eの行数から見積もった値は次のとおりである．
+
+| 加える物 | Compassの行数 | Araratの見積もり |
+| --- | --- | --- |
+| `chunk_demuxer.{h,cc}`のpatch（全部のMSEの操作を観察者に渡す） | 追加129行 | 新しいpatch 1個，約130行 |
+| rendererの選択とCDMの識別（`cdm_context.{h,cc}`，`pipeline_impl.cc`，`demuxer.{h,cc}`，`web_media_player_impl.cc`） | 追加74行 | 新しいpatch 1個，6ファイル，約60行．既にある条件付きのfactoryで足りれば減る |
+| `webkit_mse_relay.{h,cc}`（操作の保存と中継） | 591行 | 約450行 |
+| 再生ページのMSEの操作 | `webkit_player.html`の約130行 | 約120行 |
+| browserの側の受け渡し（mojom，プレイヤー，バイト列のscheme handler，操作ごとの検査と上限） | 約200行．検査と上限は無い | 約350行 |
+| 鍵の要求（`cenc`，`sinf`と，標準のEMEのsession） | `webkit_cdm.*`と`safari_page.js`の一部 | 約150行 |
+| 試験 | `webkit_mse_relay_unittest.cc`の118行ほか | 約400行 |
+
+製品の行は約1,250行，patchは2個で8ファイル増える．プレイリストの検査と再構成，区間の取得は，MSEでは使わない．
+
+MSEでは，成り立つかを確認できていない事が3つある．Spotifyが使う音の形式とコーデックが，WebKitのMSEで再生できるか（FLACとOpusのMP4には，WebKitは偽を答える）．Spotifyの鍵の要求の形（`skd`でない場合）に，再生ページの旧式か標準のsessionで応えられるか．ページのSourceBufferの状態とWebKitの状態のずれ（退避，時刻，エラー）を，音だけで長時間保てるか．どれも，方式がMSEだと分かった後に，段階3と同じ形の記録を先に取らないと決まらない．
 
 音だけの設計のうち，映像でもそのまま使う物は，対象の判定，User-Agentの観察者，data storeとその消去，通知，上限である．書き直す物は，再生ページとその窓，プレイヤー，renderer，CDMである．MSEのバイト列はrendererからbrowserに届くので，4.1節の区間の取得は映像では使わない．映像を加える時に，今は使わない抽象を先に入れておく所は無い．
 
@@ -1035,6 +1124,8 @@ agentが，普段のAraratとデータの場所を分けた，確認用のArarat
 - 追加の確認，画像の確認，制限の通知が出たら，そこで止める．同じアカウントで試し直さない．
 - DevToolsを開かず，拡張機能を入れない．拡張機能が遮断した通信も，ライセンスの拒否と数えて止まるためである．DevToolsを開くと，記録に`devtools`の行が出る．
 
+記録を付けた起動は，前の窓とタブを復元せず，空の窓を1つ開く．前のタブはサイドバーに残るが，押すまで読み込まれない．
+
 確認用のAraratは，次の命令で開く．`T`は，この確認だけに使う空のディレクトリである．
 
 ```sh
@@ -1053,7 +1144,7 @@ CFFIXED_USER_HOME="$T/home" "<確認用のArarat.app>/Contents/MacOS/Ararat" \
 | 順 | する人 | する事 | 確認する事 |
 | --- | --- | --- | --- |
 | 1 | agent | `scutil --proxy`を実行し，確認用のAraratを開く | プロキシが無い．記録に`started engine=`が1行だけあり，buildした版と同じである |
-| 2 | owner | `https://open.spotify.com/`を開き，ログインする．プレイヤーが出たら，曲を1つ選べる画面まで進み，10秒間，何も押さない | 追加の確認が出ない |
+| 2 | owner | `https://open.spotify.com/`を開く．ログインしていなければ，ログインする．プレイヤーが出たら，曲を1つ選べる画面まで進み，10秒間，何も押さない | 追加の確認が出ない |
 | 3 | owner | 再生ボタンを1回押し，10秒待って，agentに「押した」と伝える | 音は出ない見込みである |
 | 4 | agent | 記録を読み，「前半の判定」で決める | (a)から(e)のどれか1つに決まる |
 
@@ -1088,16 +1179,25 @@ CFFIXED_USER_HOME="$T/home" "<確認用のArarat.app>/Contents/MacOS/Ararat" \
 | --- | --- | --- |
 | 1 | `document`があるのに，`layer`の行が無い | 決められない．ページの動きを記録しない古いbuildである |
 | 2 | `document`の行が1つも無い．または`layer missing`がある | (a) 機能が働いていない |
-| 3 | `source hls-data`があり，その後に`playlist-host`の行がある | (e) 形を記録できた．下の「形を記録できた後に見る事」に進む |
-| 4 | `source hls-data`があるのに，`playlist-host`の行が無い．`page-full`がある．または`stopped session`のほかの`stopped`がある | 決められない．プレイリストを読めていないか，記録が途中で終わっている |
+| 3 | `source hls-data`か`source blob`があり，その後に`playlist-host`の行がある | (e) 形を記録できた．下の「形を記録できた後に見る事」に進む |
+| 4 | `source hls-data`か`blob-is-playlist yes`があるのに，`playlist-host`の行が無い．`page-full`がある．または`stopped session`のほかの`stopped`がある | 決められない．プレイリストを読めていないか，記録が途中で終わっている |
 | 5 | 手順2の10秒の後に，`click`，`key`，`play called`のどれも無い | (d) 再生の操作が届いていない |
 | 6 | `com.apple.fps`についての`key-system`が，全部エラーの名前で，`granted`が1つも無い．`com.apple.fps`についての`webkit-keys`か`create-keys`，または`certificate`，`generate-request`の行に，エラーの名前か`no`がある．または`stopped session`がある | (c) 鍵の問い合わせで断られた．どの問い合わせかは，その行の語で分かる |
 | 7 | `source`の行（`hls-data`のほか），`source-buffer`，`play called`，`frame-source`のどれかがある | (b) hls以外の方式を選んだ．方式は`source`と`source-buffer`の語で，iframeの中の再生は`frame-source`で分かる |
 | 8 | 上のどれでもない | (d) 再生の操作は文書に届いたが，ページが再生を始めていない |
 
-`com.widevine.alpha`と`com.microsoft.playready`のエラーは，本物のWebKitと同じなので，6に数えない．(b)では，`click`より前の行が読み込みの時の準備，後の行が再生の操作の結果である．
+`com.widevine.alpha`と`com.microsoft.playready`のエラーは，本物のWebKitと同じなので，6に数えない．(b)では，`click`より前の行が読み込みの時の準備，後の行が再生の操作の結果である．`source blob`の中身は，次の行で決まる．
 
-1回目の記録（2026-12-28）は，`document`はあるが`layer`が無いので，1の「決められない」になる．
+| 記録 | 中身 | 次にする事 |
+| --- | --- | --- |
+| `plays blob …`と`blob-is-playlist no` | プレイリストでないファイル | 型の語と，`element`，`element-error`の行から，音のファイルかを見る |
+| `plays media-source`か`plays managed-media-source` | MSE | `sourceopen`と`source-buffer`の行で，どこまで進んだかを見る．再生には，6節のMSEの中継が必要である |
+| `plays media-source-handle` | workerの中のMSE | 同上．workerの中の操作は記録に出ない |
+| `plays other` | ページのほかの場所（iframeなど）が作成したURL | 記録を増やさないと決まらない |
+
+1回目の記録（2026-12-28）は，`document`はあるが`layer`が無いので，1の「決められない」になる．2回目の記録（同日）は(b)で，`blob:`の中身を記録する行がまだ無かった（5.4節）．
+
+`document`の行が増えた時は，その前の`load`の行を見る．`by-page=1`はページが自分で読み込んだ事，`by-page=0`はページの外（読み込み直しのボタン，⌘R，アドレスの入力）で始まった事を表す．
 
 形を記録できた後に見る事は次のとおりである．
 
@@ -1160,25 +1260,34 @@ CFFIXED_USER_HOME="$T/home" "<確認用のArarat.app>/Contents/MacOS/Ararat" \
 
 この一覧は記録のためだけに使い，区間の取得を許可する一覧とは別である．名前は，2026-12-28に，公開されている一覧（`abba23/spotify-adblock`の`config.toml`，`v2fly/domain-list-community`の`data/spotify`，`Isaaker/Spotify-AdsList`，`devgianlu/go-librespot`のissue 188など）から集めた．今のSpotifyが使うかは確認していない．
 
-行は1回の起動で2,000行までである．ページの動きの行（`layer`から`frame-source`まで）は，1つの文書で300行までで，同じ行は1秒に1回だけ書く．1行の語は24個までである．ページが同じ問い合わせを繰り返しても，2,000行を使い切って止まる事を防ぐためである．2,000行に達するか，書き込みに失敗すると，失敗として止まる．2,000行目は`stopped record-full`になる．Spotifyのプレイヤーが「This page crashed」に変わったのに記録に`stopped`の行が無い時は，記録を書けなかった時である．`AraratProtectedMediaRecord`を付けない起動では，記録する部分は作成されず，rendererからの通知も送られず，上の「最初の失敗で止まる仕組み」も働かない．ページから見える値は，どちらでも変わらない．
+行は1回の起動で2,000行までである．ページの動きの行（`layer`から`webkitneedkey`までと`frame-source`）は，1つの文書で300行までで，同じ行は1秒に1回だけ書く．1行の語は24個までである．ページが同じ問い合わせを繰り返しても，2,000行を使い切って止まる事を防ぐためである．2,000行に達するか，書き込みに失敗すると，失敗として止まる．2,000行目は`stopped record-full`になる．Spotifyのプレイヤーが「This page crashed」に変わったのに記録に`stopped`の行が無い時は，記録を書けなかった時である．`AraratProtectedMediaRecord`を付けない起動では，記録する部分は作成されず，rendererからの通知も送られず，上の「最初の失敗で止まる仕組み」も働かない．ページから見える値は，どちらでも変わらない．
 
 ページの動きを観察するために，記録の時だけ，再生と鍵のAPIの関数を，元の関数を呼ぶnativeの関数で包む．名前，引数の数，文字列にした時の形，例外は元と同じである．違いは2つある．`play()`などが返したPromiseの失敗をページが処理しない時に，`unhandledrejection`のイベントが出ない．`WebKitMediaKeys`のclassは，文字列にするとclassのソースではなく`function () { [native code] }`になる．
 
 | 行 | 意味 |
 | --- | --- |
 | `started engine=…` | 記録を始めた．エンジンの版 |
+| `load reload= by-page=` | プレイヤーのページを読み込んだ．読み込み直しか．ページが始めたか，ページの外で始まったか．Safariとして扱うためにAraratが読み込み直した時は，元の読み込みの値を書く |
 | `document` | プレイヤーのページを，Safariとして扱う文書と判定した |
 | `layer ready`，`layer missing` | その文書で，SafariのUser-Agentと`navigator.vendor`，`WebKitMediaKeys`，`ManagedMediaSource`があり，`window.chrome`が無いか |
 | `devtools` | DevToolsか，同じ接続を使う道具が，その文書のページに付いている．文書ごとに1行だけである |
 | `click`，`key` | 利用者の操作による，文書の中のクリックとキー．スクリプトが作ったイベントは数えない．押した物とキーの種類は書かない．iframeの中の操作は出ない |
 | `play called`，`play started`，`play <エラーの名前>` | ページが`play()`を呼んだ事と，その結果 |
-| `element-error <1から4>` | 要素の`error`の`code` |
+| `element-error <1から4>`，`source-error` | 要素の`error`の`code`．`<source>`の読み込みの失敗 |
+| `element ready-<0から4> network-<0から3>` | 要素の`readyState`と`networkState`．変わった時だけ書く |
+| `plays …` | 要素が読み込みを始めたURLの中身．`media-source`，`managed-media-source`，`media-source-handle`，または`blob`と型．知らない型は`other`，型の無いBlobは`none`になる |
+| `blob-is-playlist yes`，`no` | 要素が読み込んだBlobが，`#EXTM3U`で始まるか．中身は書かない |
+| `source-object set`，`source-object <エラーの名前>`と，物の種類 | `srcObject`への代入の結果 |
+| `media-source sourceopen`，`sourceended`，`sourceclose`（`managed-media-source`も同じ） | MediaSourceに届いたイベント |
+| `encrypted <種類>`，`webkitneedkey` | 要素に届いた鍵の要求のイベント |
 | `can-play <答え> <型>`，`type-supported <yes，no> <型> <コーデック>` | `canPlayType`と，`MediaSource.isTypeSupported`への問い合わせ |
 | `source-buffer added`，`source-buffer <エラーの名前>`と型 | `addSourceBuffer`の結果 |
 | `key-system granted`，`key-system <エラーの名前>`と，鍵の方式，初期化データの種類，型 | `requestMediaKeySystemAccess`の答え．`none`は，ページが種類を書かなかった事を表す |
 | `decoding-info yes`，`no`と，鍵の方式，初期化データの種類，型 | 鍵の方式を付けた`mediaCapabilities.decodingInfo`の答え |
 | `create-keys`，`certificate`，`generate-request` | 標準のEMEの，MediaKeysの作成，証明書の設定，鍵の要求の結果．旧式のAPIも内部で標準のEMEを使うので，`webkit-keys made`の後に`create-keys made`が，`createSession`の後に`generate-request`が出る |
-| `webkit-keys made`，`webkit-keys-type` | 旧式の`WebKitMediaKeys`の作成と，`isTypeSupported`の答え |
+| `webkit-keys made`，`webkit-keys-type`，`webkit-session made` | 旧式の`WebKitMediaKeys`の作成，`isTypeSupported`の答え，`createSession`の結果 |
+| `webkit-set-keys set`，`set-keys set` | 要素への，旧式と標準のMediaKeysの設定の結果．`none`は，外した事を表す |
+| `session made` | 標準のEMEの`createSession`の結果．旧式のAPIも内部で使う |
 | `frame-source …` | iframeの中の要素に設定されたURLの種類．語は`source`と同じである |
 | `page-full` | この文書のページの行が300行に達した．後の行は書かれない |
 | `source hls-data`，`other-data`，`blob`，`http`，`other` | トップの文書のページが要素に設定したURLの種類．`while-playing=1`は，そのページの曲が鳴っている間に設定された事を表す．ownerが曲を送っていなければ，サイトの先読みである（2.2節） |
