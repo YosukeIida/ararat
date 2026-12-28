@@ -4,7 +4,7 @@ title: Ararat を開き直すたびに，期限の無い Cookie が消えて，�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T15:33:46Z'
-updated_date: '2026-12-28T15:54:23Z'
+updated_date: '2026-12-28T17:42:14Z'
 labels: []
 dependencies: []
 priority: medium
@@ -36,4 +36,6 @@ TASK-168 の調査（reports/protected-media-second-final.txt と docs/protected
 2026-12-29: レビューの止める指摘 1 件: Open a new window で終えたプロファイルを，後で Restore に変えてから読み込むと，消えるはずのログインが戻る（設定が全体で 1 つのため）．前回の終了の時の設定で決める形に直す（session-cookies-2，Codex medium）．前の版に戻した時の限界も塞がる．起動の停止と，Restore でログインが続かない道は見つからず．sessionStorage は TASK-310
 
 2026-12-29: 直しが届いた（session-cookies-2，c4ee6d207）．前回の終了の時と今の両方が Restore の時だけ残す（profile.exit_type に記録）．親が差分を読んだ．エンジンの build と browser test 12 件（25 段階）を流している
+
+2026-12-29: browser test 12 件（25 段階）が合格（c4ee6d207，Chromium 159）．0.0.16 の束に入れた．残り: settings-general と，VM での確認
 <!-- SECTION:NOTES:END -->
