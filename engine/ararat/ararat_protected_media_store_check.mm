@@ -22,12 +22,40 @@
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/threading/thread_restrictions.h"
+#include "base/time/time.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/browsing_data_filter_builder.h"
 #include "content/public/browser/browsing_data_remover.h"
+
+namespace {
+dispatch_block_t delayed;
+base::TimeTicks started;
+bool retried;
+
+void Delay(dispatch_block_t success) {
+  started = base::TimeTicks::Now();
+  delayed = [success copy];
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 45 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    if (delayed) exit(1);
+  });
+}
+}
+
+@interface ARDelayedMediaStore : NSObject
+@end
+
+@implementation ARDelayedMediaStore
++ (void)fetchAllDataStoreIdentifiers:(void (^)(NSArray<NSUUID*>*))reply {
+  Delay(^{ reply(@[]); });
+}
+
++ (void)removeDataStoreForIdentifier:(NSUUID*)uuid completionHandler:(void (^)(NSError*))reply {
+  Delay(^{ reply(nil); });
+}
+@end
 
 namespace ararat {
 namespace {
@@ -154,6 +182,20 @@ bool MediaStoreCheckEnabled() {
   return enabled;
 }
 
+Class MediaStoreCheckWebKit() {
+  const auto scenario =
+      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-media-case");
+  if (delayed) {
+    retried = true;
+    auto success = delayed;
+    delayed = nil;
+    success();
+  }
+  if (!retried && (scenario == "timeout" || scenario == "stalled"))
+    return ARDelayedMediaStore.class;
+  return NSClassFromString(@"WKWebsiteDataStore");
+}
+
 void CheckMediaStoreArguments(int argc, const char** argv, const std::string& temp_dir) {
   bool request = false;
   bool check = false;
@@ -204,7 +246,8 @@ void CheckMediaStoreArguments(int argc, const char** argv, const std::string& te
   }
   if (argc != static_cast<int>(expected.size()) + 1 || args != expected ||
       !std::set<std::string>{"seed", "copy", "clear", "intent", "pending", "marked", "removed",
-                             "lost", "disabled", "failure", "verify", "unused", "reuse", "legacy", "live"}
+                             "lost", "disabled", "failure", "verify", "unused", "reuse", "legacy",
+                             "live", "timeout", "stalled"}
            .contains(scenario) ||
       !root.BaseName().value().starts_with("ararat-media-store.") ||
       root.DirName() != base::MakeAbsoluteFilePath(base::FilePath(temp_dir)) ||
@@ -251,7 +294,13 @@ bool CheckMediaStore(NSString* step) {
   const auto* seed = saved ? saved->FindDictByDottedPath(kMediaStores) : nullptr;
   NSUUID* original = seed ? Identifier(*seed, "Profile 1", {}) : nil;
   NSUUID* kept = seed ? Identifier(*seed, "Default", {}) : nil;
+  if ([step isEqual:@"timedout"]) {
+    const auto elapsed = base::TimeTicks::Now() - started;
+    const auto limit = base::Seconds(scenario == "stalled" ? 5 : 30);
+    return delayed && elapsed >= limit - base::Seconds(1) && elapsed < limit + base::Seconds(8);
+  }
   if ([step isEqual:@"removed"]) {
+    if (scenario == "timeout" && !retried) return false;
     auto* existing = Existing();
     return existing && active->closed() && !target() && ![existing containsObject:original] &&
            [existing containsObject:kept] && [survivor() isEqual:kept];
@@ -275,6 +324,7 @@ bool CheckMediaStore(NSString* step) {
     return false;
   }
   if ([step isEqual:@"unchanged"]) {
+    if (scenario == "stalled" && !retried) return false;
     auto* existing = Existing();
     return [existing containsObject:original] && [existing containsObject:kept];
   }
@@ -301,7 +351,7 @@ bool CheckMediaStore(NSString* step) {
     before = [NSSet setWithArray:existing];
     return records().empty();
   }
-  if (scenario == "lost" || scenario == "disabled")
+  if (scenario == "lost" || scenario == "disabled" || scenario == "stalled")
     return original && kept && CheckMediaStore(@"lost");
   if (scenario == "clear") {
     if (!original || !kept) return false;

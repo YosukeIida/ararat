@@ -40,7 +40,7 @@ fixture() {
 
 fixture
 run_case unused
-for scenario in clear failure live reuse legacy lost disabled intent pending marked removed; do
+for scenario in clear failure live reuse legacy lost disabled stalled timeout intent pending marked removed; do
     fixture
     run_case seed
     cp "$root/profile/Local State" "$root/Local State"
@@ -62,7 +62,7 @@ ararat["profile_deletions"] = { "Profile 1" => deletion, "Default" => deletion }
 File.write(path, JSON.generate(state))
 RUBY
             ;;
-        lost|disabled)
+        lost|disabled|stalled)
             printf '{' > "$root/profile/Local State" ;;
     esac
     run_case "$scenario"

@@ -44,6 +44,16 @@ enum MediaStoreCheck {
             return store.snapshot(windowId: "w")
         }
         if scenario == "seed" { return true }
+        if scenario == "stalled" {
+            guard await check("timedout"), await clear(target) & (1 << 10) != 0,
+                  await check("lost") else { return false }
+            return await check("unchanged")
+        }
+        if scenario == "timeout" {
+            guard await clear(target) & (1 << 10) != 0, await check("timedout"),
+                  await check("retained"), await clear(target) == 0 else { return false }
+            return await check("removed")
+        }
         if scenario == "unused", await clear(target) != 0 { return false }
         if scenario == "copy" || scenario == "reuse" {
             guard await clear(target) == 0 else { return false }

@@ -92,7 +92,9 @@ bool Owned(const Records& record, const std::string& root) {
 }
 
 Class WebKit() {
-  return LoadProtectedMediaWebKit() ? NSClassFromString(@"WKWebsiteDataStore") : Nil;
+  if (!LoadProtectedMediaWebKit()) return Nil;
+  return MediaStoreCheckEnabled() ? MediaStoreCheckWebKit()
+                                  : NSClassFromString(@"WKWebsiteDataStore");
 }
 
 auto& Operations() {
@@ -145,17 +147,34 @@ void Save(Records records, Result done) {
   }));
 }
 
-void CheckLost(Result done) {
+auto WaitForWebKit(dispatch_time_t deadline, Result done) {
+  __block Result pending = done;
+  auto reply = ^Result(bool last) {
+    if (!pending || !g_browser_process || g_browser_process->IsShuttingDown()) return nil;
+    Result result = pending;
+    if (last) pending = nil;
+    return result;
+  };
+  dispatch_after(deadline, dispatch_get_main_queue(), ^{
+    if (auto timeout = reply(true)) timeout(false);
+  });
+  return reply;
+}
+
+void CheckLost(dispatch_time_t deadline, Result done) {
   if (!Stores().FindBool("lost").value_or(false)) return done(true);
   if (@available(macOS 14.0, *)) {
-    if (!WebKit()) return done(false);
-    [WebKit() fetchAllDataStoreIdentifiers:^(NSArray<NSUUID*>* identifiers) {
-      if (!g_browser_process || g_browser_process->IsShuttingDown()) return;
-      if (!identifiers) return done(false);
+    Class stores = WebKit();
+    if (!stores) return done(false);
+    auto reply = WaitForWebKit(deadline, done);
+    [stores fetchAllDataStoreIdentifiers:^(NSArray<NSUUID*>* identifiers) {
+      auto complete = reply(true);
+      if (!complete) return;
+      if (!identifiers) return complete(false);
       for (NSUUID* uuid in identifiers) {
         const auto key = base::SysNSStringToUTF8(uuid.UUIDString.lowercaseString);
         const auto* entry = Stores().Find(key);
-        if (!entry || !Valid(key, *entry)) return done(false);
+        if (!entry || !Valid(key, *entry)) return complete(false);
       }
       Records repaired;
       for (auto [key, value] : Stores()) {
@@ -166,7 +185,7 @@ void CheckLost(Result done) {
           ScopedDictPrefUpdate state(State(), kMediaStores);
           state->Set("lost", true);
         }
-        done(saved);
+        complete(saved);
       });
     }];
   } else {
@@ -275,17 +294,20 @@ class StoredPage final : public ProtectedMediaPage {
   base::WeakPtrFactory<StoredPage> weak_{this};
 };
 
-void Remove(NSArray<NSUUID*>* identifiers, Result done) {
+void Remove(NSArray<NSUUID*>* identifiers, dispatch_time_t deadline, Result done) {
   if (!identifiers.count) return done(true);
   if (@available(macOS 14.0, *)) {
-    if (!WebKit()) return done(false);
+    Class stores = WebKit();
+    if (!stores) return done(false);
+    auto reply = WaitForWebKit(deadline, done);
     auto removed = [NSMutableSet<NSUUID*> set];
     __block NSUInteger remaining = identifiers.count;
     auto finish = ^(NSUUID* uuid, bool success) {
-      if (!g_browser_process || g_browser_process->IsShuttingDown()) return;
+      auto complete = reply(--remaining == 0);
+      if (!complete) return;
       if (success) [removed addObject:uuid];
-      if (--remaining) return;
-      if (!removed.count) return done(false);
+      if (remaining) return;
+      if (!removed.count) return complete(false);
       MediaStoreCheckpoint("removed");
       auto records = Stores().Clone();
       for (NSUUID* item in removed)
@@ -293,17 +315,18 @@ void Remove(NSArray<NSUUID*>* identifiers, Result done) {
       auto before = std::make_shared<Records>(Stores().Clone());
       Save(std::move(records), ^(bool saved) {
         if (!saved) State()->SetDict(kMediaStores, std::move(*before));
-        done(saved && removed.count == identifiers.count);
+        complete(saved && removed.count == identifiers.count);
       });
     };
     for (NSUUID* uuid in identifiers) {
-      [WebKit() removeDataStoreForIdentifier:uuid
-                           completionHandler:^(NSError* error) {
-                             if (!error) return finish(uuid, true);
-                             [WebKit() fetchAllDataStoreIdentifiers:^(NSArray<NSUUID*>* existing) {
-                               finish(uuid, existing && ![existing containsObject:uuid]);
-                             }];
+      [stores removeDataStoreForIdentifier:uuid
+                         completionHandler:^(NSError* error) {
+                           if (!error) return finish(uuid, true);
+                           if (!reply(false)) return;
+                           [stores fetchAllDataStoreIdentifiers:^(NSArray<NSUUID*>* existing) {
+                             finish(uuid, existing && ![existing containsObject:uuid]);
                            }];
+                         }];
     }
   } else {
     done(false);
@@ -326,6 +349,8 @@ void Erase(Removal action,
            base::Time begin,
            base::Time end,
            Result done) {
+  const auto deadline =
+      dispatch_time(DISPATCH_TIME_NOW, (action == Removal::kStartup ? 5 : 30) * NSEC_PER_SEC);
   Enqueue(^{
     auto complete = ^(bool ok) {
       done(ok);
@@ -368,14 +393,14 @@ void Erase(Removal action,
         if (selected.count) MediaStoreCheckpoint("pending");
         return complete(true);
       }
-      if (!selected.count) return CheckLost(complete);
+      if (!selected.count) return CheckLost(deadline, complete);
       if (action == Removal::kFinish) MediaStoreCheckpoint("marked");
       dispatch_async(dispatch_get_main_queue(), ^{
         if (!g_browser_process || g_browser_process->IsShuttingDown()) return;
         if (root != AraratDirectoryIdentity(Root())) return complete(false);
-        Remove(selected, ^(bool removed) {
+        Remove(selected, deadline, ^(bool removed) {
           if (!removed) return complete(false);
-          CheckLost(complete);
+          CheckLost(deadline, complete);
         });
       });
     };
