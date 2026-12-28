@@ -218,28 +218,41 @@ ProtectedMediaRecord::ProtectedMediaRecord(const base::FilePath& file)
 ProtectedMediaRecord::~ProtectedMediaRecord() = default;
 
 void ProtectedMediaRecord::Add(std::string_view event, Values values) {
-  if (++lines_ > kMaxLines) {
+  if (lines_ == kMaxLines) {
+    Fail("record-full");
     return;
   }
-  std::string line = base::StrCat(
-      {base::NumberToString(
-           (base::TimeTicks::Now() - started_).InMilliseconds()),
-       " ", event});
+  ++lines_;
+  std::string line(event);
   for (const auto& [name, value] : values) {
     base::StrAppend(&line, {" ", name, "=", base::NumberToString(value)});
   }
-  writer_->PostTask(
+  Write(line);
+}
+
+void ProtectedMediaRecord::Write(std::string_view line) {
+  writer_->PostTaskAndReplyWithResult(
       FROM_HERE,
       base::BindOnce(
           [](const std::string& path, const std::string& text) {
             base::File file(base::FilePath(path),
                             base::File::FLAG_OPEN_ALWAYS |
                                 base::File::FLAG_APPEND);
-            if (file.IsValid()) {
-              file.WriteAtCurrentPos(base::as_byte_span(text));
+            return file.IsValid() &&
+                   file.WriteAtCurrentPosAndCheck(base::as_byte_span(text));
+          },
+          file_,
+          base::StrCat(
+              {base::NumberToString(
+                   (base::TimeTicks::Now() - started_).InMilliseconds()),
+               " ", line, "\n"})),
+      base::BindOnce(
+          [](base::WeakPtr<ProtectedMediaRecord> record, bool written) {
+            if (record && !written) {
+              record->Fail("record-unwritten");
             }
           },
-          file_, line + "\n"));
+          weak_factory_.GetWeakPtr()));
 }
 
 void ProtectedMediaRecord::AddPlaylist(const GURL& data_url) {
@@ -248,14 +261,22 @@ void ProtectedMediaRecord::AddPlaylist(const GURL& data_url) {
   }
 }
 
-void ProtectedMediaRecord::AddEnd(std::string_view why) {
+void ProtectedMediaRecord::AddEnd(std::string_view why, bool waits_for_key) {
   constexpr auto kExpected = base::MakeFixedFlatSet<std::string_view>(
-      {"closed", "left", "replaced"});
-  if (kExpected.contains(why)) {
-    Add(base::StrCat({"ended ", why}));
+      {"closed", "left", "off", "replaced"});
+  if (!kExpected.contains(why)) {
+    Fail(why);
+  } else if (waits_for_key) {
+    Fail("key-abandoned");
   } else {
-    failed_ = true;
-    Add(base::StrCat({"stopped ", why}));
+    Add(base::StrCat({"ended ", why}));
+  }
+}
+
+void ProtectedMediaRecord::Fail(std::string_view why) {
+  if (!std::exchange(failed_, true)) {
+    Write(base::StrCat({"stopped ", why}));
+    SetProtectedMediaPageFactory({});
   }
 }
 

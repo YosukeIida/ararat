@@ -76,6 +76,7 @@
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/no_renderer_crashes_assertion.h"
 #include "extensions/common/extension.h"
 #include "extensions/test/test_extension_dir.h"
 #include "net/http/http_byte_range.h"
@@ -1496,15 +1497,44 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, SaysHowThePagePlays) {
   EXPECT_TRUE(WaitForTime(Time()));
 }
 
-IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, StopsAtTheFirstRefusal) {
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest,
+                       LeavingWhileASegmentIsAwaitedIsNotAFailure) {
+  constexpr char kNever[] = "https://media.example/never.mp4";
+  Start(Playlist(3, kNever));
+  ASSERT_TRUE(Wait(5, [&] { return !For(kNever).empty(); }));
+  Open("https://media.example/page");
+  EXPECT_TRUE(WaitForRecord(" ended "));
+  Open(kPlayer);
+
+  ASSERT_TRUE(AddTabAtIndex(1, GURL(kPlayer), ui::PAGE_TRANSITION_TYPED));
+  const size_t before = For(kNever).size();
+  Start(Playlist(3, kNever));
+  ASSERT_TRUE(Wait(5, [&] { return For(kNever).size() > before; }));
+  tab()->Close();
+  EXPECT_TRUE(WaitForRecord(" ended left\n"));
+  Start(Playlist(2));
+  EXPECT_TRUE(WaitForTime(1));
+  EXPECT_FALSE(Recorded().contains("stopped")) << Recorded();
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest,
+                       TheFirstFailureClosesEveryPlayer) {
+  Start(Playlist(60));
+  ASSERT_TRUE(WaitForTime(1));
+  content::WebContents* playing = tab();
+  ASSERT_TRUE(AddTabAtIndex(1, GURL(kPlayer), ui::PAGE_TRANSITION_TYPED));
+  content::WebContents* failing = tab();
+  ASSERT_NE(playing, failing);
+  content::ScopedAllowRendererCrashes allow;
   Start(Playlist(2, "https://media.example/no-cors.mp4"));
-  ASSERT_TRUE(WaitForError());
+  EXPECT_TRUE(
+      Wait(10, [&] { return playing->IsCrashed() && failing->IsCrashed(); }));
+  EXPECT_FALSE(View());
   EXPECT_TRUE(WaitForRecord(" segment whole=0 net="));
   EXPECT_TRUE(WaitForRecord(" stopped segment\n"));
-  const size_t before = AskedOutsideThePlayer();
-  Start(Playlist(2));
-  EXPECT_TRUE(WaitForError());
-  EXPECT_EQ(AskedOutsideThePlayer(), before);
+  Open(kPlayer);
+  EXPECT_FALSE(ProtectedMediaDocument::GetForCurrentDocument(
+      tab()->GetPrimaryMainFrame()));
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, LogsNoContents) {
@@ -1524,20 +1554,24 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, LogsNoContents) {
       "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://ARARAT-MARKER\"\n";
   Start(Playlist(2, kNamed));
   ASSERT_TRUE(WaitForTime(1));
-  Start(Playlist(2, kNamed, kNamedKey));
-  ASSERT_TRUE(Wait(10, [&] { return Seen().contains("webkitneedkey"); }));
-  EXPECT_TRUE(content::ExecJs(tab(), R"((async () => {
-    const keys = new WebKitMediaKeys('com.apple.fps.1_0');
-    const session = keys.createSession(
-        'video/mp4', new Uint8Array(element.request));
-    session.update(new TextEncoder().encode('ARARAT-MARKER'));
-    await new Promise((done) => session.addEventListener('webkitkeyerror', done));
-  })())"));
+  GetProtectedMediaSources().hosts = {};
   Start(Playlist(2, kNamed, "#EXT-X-ARARAT-MARKER\n"));
   ASSERT_TRUE(WaitForError());
   EXPECT_FALSE(
       Run("return element.error.message").ExtractString().contains(kMarker));
   EXPECT_TRUE(WaitForRecord("unknown-tag"));
+  GetProtectedMediaSources().hosts = {"media.example"};
+  Start(Playlist(2, kNamed, kNamedKey));
+  ASSERT_TRUE(Wait(10, [&] { return Seen().contains("webkitneedkey"); }));
+  content::ScopedAllowRendererCrashes allow;
+  content::ExecuteScriptAsync(tab(), R"(
+    const keys = new WebKitMediaKeys('com.apple.fps.1_0');
+    const session = keys.createSession(
+        'video/mp4', new Uint8Array(element.request));
+    session.update(new TextEncoder().encode('ARARAT-MARKER'));
+  )");
+  EXPECT_TRUE(WaitForRecord(" stopped "));
+  EXPECT_TRUE(Wait(10, [&] { return tab()->IsCrashed(); }));
   stop.RunAndReset();
   std::vector<std::string> lines = {Recorded()};
   EXPECT_TRUE(lines[0].contains(" key key-request=1 usable=0 code="));

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
 
 class GURL;
@@ -36,17 +37,21 @@ class ProtectedMediaRecord {
 
   void Add(std::string_view event, Values values = {});
   void AddPlaylist(const GURL& data_url);
-  void AddEnd(std::string_view why);
+  void AddEnd(std::string_view why, bool waits_for_key);
+  void Fail(std::string_view why);
   bool TakeSession();
   bool failed() const { return failed_; }
 
  private:
+  void Write(std::string_view line);
+
   const std::string file_;
   const scoped_refptr<base::SequencedTaskRunner> writer_;
   const base::TimeTicks started_ = base::TimeTicks::Now();
   int lines_ = 0;
   int sessions_ = 0;
   bool failed_ = false;
+  base::WeakPtrFactory<ProtectedMediaRecord> weak_factory_{this};
 };
 
 }  // namespace ararat

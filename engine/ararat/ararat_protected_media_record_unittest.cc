@@ -203,26 +203,43 @@ TEST_F(ProtectedMediaRecordFileTest, AddsOneLineForEachEvent) {
   EXPECT_TRUE(Read(file).ends_with("net=-20\n0 started engine=1.2.3\n"));
 }
 
-TEST_F(ProtectedMediaRecordFileTest, StopsAtTwoThousandLines) {
+TEST_F(ProtectedMediaRecordFileTest, AFullRecordIsAFailureItsLastLineNames) {
   const base::FilePath file = folder_.GetPath().Append("record.txt");
   ProtectedMediaRecord record(file);
-  for (int i = 0; i < 2100; ++i) {
+  for (int i = 0; i < 2000; ++i) {
     record.Add("x");
   }
-  EXPECT_EQ(std::ranges::count(Read(file), '\n'), 2000);
+  EXPECT_FALSE(record.failed());
+  for (int i = 0; i < 100; ++i) {
+    record.Add("x");
+  }
+  EXPECT_TRUE(record.failed());
+  EXPECT_EQ(std::ranges::count(Read(file), '\n'), 2001);
+  EXPECT_TRUE(Read(file).ends_with("0 x\n0 stopped record-full\n"));
 }
 
-TEST_F(ProtectedMediaRecordFileTest, GoesOnWithoutAFile) {
+TEST_F(ProtectedMediaRecordFileTest, ARecordThatCannotBeWrittenIsAFailure) {
   const base::FilePath nowhere = folder_.GetPath().Append("no/record.txt");
   ProtectedMediaRecord record(nowhere);
   record.Add("document");
-  record.AddPlaylist(GURL("data:,%"));
-  record.AddEnd("replaced");
   EXPECT_FALSE(record.failed());
-  record.AddEnd("segment");
-  EXPECT_TRUE(record.failed());
   environment_.RunUntilIdle();
+  EXPECT_TRUE(record.failed());
   EXPECT_FALSE(base::PathExists(nowhere));
+}
+
+TEST_F(ProtectedMediaRecordFileTest, KeepsOnlyTheFirstFailure) {
+  const base::FilePath file = folder_.GetPath().Append("record.txt");
+  ProtectedMediaRecord record(file);
+  record.AddEnd("replaced", false);
+  EXPECT_FALSE(record.failed());
+  record.AddEnd("replaced", true);
+  EXPECT_TRUE(record.failed());
+  record.AddEnd("segment", false);
+  record.Fail("session");
+  record.AddEnd("left", false);
+  EXPECT_EQ(Read(file),
+            "0 ended replaced\n0 stopped key-abandoned\n0 ended left\n");
 }
 
 }  // namespace

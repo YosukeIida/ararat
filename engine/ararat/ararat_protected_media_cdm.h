@@ -2,7 +2,8 @@
 // Derived from Compass 647cb87e, media/webkit/browser/webkit_cdm.{h,cc}.
 // Changes: the CDM never holds the page; the browser names the sessions; a session
 // names the key request it answers, which must be of the current load; only "skd", and
-// no server certificate; sizes, counts and the order of calls are checked.
+// no server certificate; sizes, counts and the order of calls are checked; in a recorded
+// run, a call that fails ends every document.
 
 #ifndef ARARAT_ARARAT_PROTECTED_MEDIA_CDM_H_
 #define ARARAT_ARARAT_PROTECTED_MEDIA_CDM_H_

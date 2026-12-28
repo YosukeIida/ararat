@@ -78,6 +78,12 @@ std::optional<SessionRequest> Unpack(base::span<const uint8_t> bytes) {
                         reader.remaining_span());
 }
 
+void StopUnless(bool done, std::string_view why) {
+  if (auto* record = ProtectedMediaRecord::Get(); record && !done) {
+    record->Fail(why);
+  }
+}
+
 }  // namespace
 
 ProtectedMediaCdm::ProtectedMediaCdm(
@@ -164,7 +170,15 @@ void ProtectedMediaCdm::CreateSessionAndGenerateRequest(
     media::CdmSessionType session_type,
     media::EmeInitDataType init_data_type,
     const std::vector<uint8_t>& init_data,
-    CreateSessionAndGenerateRequestCallback callback) {
+    CreateSessionAndGenerateRequestCallback answer) {
+  auto callback = base::BindOnce(
+      [](CreateSessionAndGenerateRequestCallback answer,
+         media::mojom::CdmPromiseResultPtr result, const std::string& session) {
+        const bool done = result->success;
+        std::move(answer).Run(std::move(result), session);
+        StopUnless(done, "session");
+      },
+      std::move(answer));
   if (session_type != media::CdmSessionType::kTemporary ||
       init_data_type != media::EmeInitDataType::SKD) {
     std::move(callback).Run(Failure(Exception::NOT_SUPPORTED_ERROR), "");
@@ -200,7 +214,7 @@ void ProtectedMediaCdm::CreateSessionAndGenerateRequest(
     return;
   }
   if (record && !record->TakeSession()) {
-    record->Add("session-refused");
+    record->Fail("session-limit");
     std::move(callback).Run(Failure(Exception::QUOTA_EXCEEDED_ERROR), "");
     return;
   }
@@ -240,7 +254,15 @@ void ProtectedMediaCdm::LoadSession(media::CdmSessionType session_type,
 
 void ProtectedMediaCdm::UpdateSession(const std::string& session_id,
                                       const std::vector<uint8_t>& response,
-                                      UpdateSessionCallback callback) {
+                                      UpdateSessionCallback answer) {
+  auto callback = base::BindOnce(
+      [](UpdateSessionCallback answer,
+         media::mojom::CdmPromiseResultPtr result) {
+        const bool done = result->success;
+        std::move(answer).Run(std::move(result));
+        StopUnless(done, "update");
+      },
+      std::move(answer));
   if (!HasSession(session_id)) {
     std::move(callback).Run(Failure(Exception::INVALID_STATE_ERROR));
     return;

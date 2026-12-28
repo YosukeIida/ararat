@@ -19,12 +19,15 @@
 #include "base/numerics/byte_conversions.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
+#include "content/public/browser/global_request_id.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/back_forward_cache_util.h"
 #include "content/public/test/mock_render_process_host.h"
+#include "content/public/test/navigation_simulator.h"
 #include "content/public/test/test_renderer_host.h"
 #include "media/base/cdm_promise.h"
 #include "media/base/content_decryption_module.h"
@@ -32,7 +35,9 @@
 #include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "net/base/net_errors.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/mojom/loader/resource_load_info.mojom.h"
 #include "third_party/re2/src/re2/re2.h"
 #include "url/gurl.h"
 
@@ -1015,8 +1020,54 @@ class ProtectedMediaRecordedTest : public ProtectedMediaBrowserTest {
     ProtectedMediaBrowserTest::TearDown();
   }
 
- protected:
+  void Pass(base::TimeDelta time) { task_environment()->FastForwardBy(time); }
+
   base::FilePath File() { return folder_.GetPath().Append("record.txt"); }
+
+  void Restart() {
+    ProtectedMediaRecord::Stop();
+    ASSERT_TRUE(base::DeleteFile(File()));
+    ProtectedMediaRecord::Start(File(), "engine");
+    pages_.silent = {};
+    pages_.Install();
+    NavigateAndCommit(GURL("https://elsewhere.example/"));
+    static_cast<content::MockRenderProcessHost*>(process())
+        ->SimulateRenderProcessExit(base::TERMINATION_STATUS_NORMAL_TERMINATION,
+                                    0);
+    OpenDocument();
+  }
+
+  std::string MakeUsable(Cdm& cdm, Player& player) {
+    const std::string session =
+        cdm.Create(
+               SessionData(player.key_requests.back(), player.numbers.back()))
+            .second;
+    EXPECT_TRUE(cdm.Update(session, Bytes("ckc"))->success);
+    Settle();
+    return session;
+  }
+
+  void AnswerWithFailure(std::string op) {
+    pages_.silent = {op};
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, base::BindLambdaForTesting([this, op] {
+          pages_.Send(base::DictValue()
+                          .Set("op", "reply")
+                          .Set("seq", pages_.Last(op).FindInt("seq").value())
+                          .Set("ok", false));
+        }),
+        base::Seconds(1));
+  }
+
+  int Stops() {
+    const std::string text = Recorded();
+    int found = 0;
+    for (size_t at = 0; (at = text.find("stopped ", at)) != std::string::npos;
+         ++at) {
+      ++found;
+    }
+    return found;
+  }
 
   std::string Recorded() {
     Settle();
@@ -1077,50 +1128,234 @@ TEST_F(ProtectedMediaRecordedTest, FollowsATrackFromItsPlaylistToItsSound) {
                 "ended closed\n");
 }
 
-TEST_F(ProtectedMediaRecordedTest, TheFirstKeyErrorIsTheLastTrack) {
+TEST_F(ProtectedMediaRecordedTest, TheFirstFailureEndsEveryDocument) {
+  std::unique_ptr<content::WebContents> other_tab = CreateTestWebContents();
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      other_tab.get(), GURL("https://open.spotify.com/"));
+  content::RenderFrameHost* other = other_tab->GetPrimaryMainFrame();
+  ProtectedMediaDocument::CreateForCurrentDocument(other);
+  mojo::Remote<mojom::ProtectedMediaHost> mine = std::move(host_);
+  ProtectedMediaDocument::GetForCurrentDocument(other)->Bind(
+      host_.BindNewPipeAndPassReceiver());
+  auto other_cdm = CreateCdm();
+  auto other_player = Load();
+  const std::string other_session = MakeUsable(*other_cdm, *other_player);
+  std::swap(mine, host_);
+
   auto cdm = CreateCdm();
   auto player = Load();
   const std::string session = cdm->Create(SessionData("skd://key-1")).second;
+  AskForKey("skd://second");
+  pages_.silent = {"create", "update"};
+  std::vector<bool> answers;
+  const auto answer = [&](CdmPromiseResultPtr result) {
+    answers.push_back(result->success);
+  };
+  cdm->remote->UpdateSession(session, Bytes("ckc"),
+                             base::BindLambdaForTesting(answer));
+  cdm->remote->CreateSessionAndGenerateRequest(
+      media::CdmSessionType::kTemporary, media::EmeInitDataType::SKD,
+      SessionData("skd://second", 2),
+      base::BindLambdaForTesting(
+          [&](CdmPromiseResultPtr result, const std::string&) {
+            answers.push_back(result->success);
+          }));
+  Settle();
+  EXPECT_TRUE(answers.empty());
+  EXPECT_FALSE(process()->ShutdownRequested());
+
+  const int creates = pages_.Count("create");
+  const int updates = pages_.Count("update");
+  const size_t messages = cdm->messages.size();
   pages_.Send(base::DictValue()
                   .Set("op", "keys")
                   .Set("session", session)
                   .Set("usable", false)
                   .Set("code", 6)
                   .Set("system", -42656));
+  pages_.Send(base::DictValue()
+                  .Set("op", "message")
+                  .Set("session", session)
+                  .Set("data", base::Base64Encode("late")));
   Settle();
+  EXPECT_EQ(answers, (std::vector<bool>{false, false}));
+  EXPECT_EQ(cdm->messages.size(), messages);
   EXPECT_EQ(player->errors, 1);
+  EXPECT_EQ(other_player->errors, 1);
+  EXPECT_EQ(cdm->closed, std::vector<std::string>{session});
+  EXPECT_EQ(other_cdm->closed, std::vector<std::string>{other_session});
+  EXPECT_FALSE(pages_.alive());
+  EXPECT_TRUE(process()->ShutdownRequested());
+  EXPECT_TRUE(other->GetProcess()->ShutdownRequested());
+
   EXPECT_FALSE(Load()->remote.is_connected());
-  EXPECT_EQ(pages_.Count("load"), 1);
+  EXPECT_FALSE(CreateCdm());
+  for (Cdm* keys : {cdm.get(), other_cdm.get()}) {
+    EXPECT_FALSE(keys->Create(SessionData("skd://second", 2)).first->success);
+  }
+  EXPECT_FALSE(cdm->Update(session, Bytes("ckc"))->success);
+  EXPECT_FALSE(other_cdm->Update(other_session, Bytes("ckc"))->success);
+  NavigateAndCommit(GURL("https://elsewhere.example/"));
+  OpenDocument();
+  EXPECT_FALSE(Load()->remote.is_connected());
+  EXPECT_EQ(pages_.Count("create"), creates);
+  EXPECT_EQ(pages_.Count("update"), updates);
+  EXPECT_EQ(pages_.created(), 2);
   EXPECT_TRUE(Recorded().contains(
       "key key-request=1 usable=0 code=6 system=-42656\nstopped key-error\n"));
+  EXPECT_EQ(Stops(), 1);
 }
 
-TEST_F(ProtectedMediaRecordedTest, AKeyThatIsLateIsTheLastTrack) {
+TEST_F(ProtectedMediaRecordedTest, EveryWayAKeyFailsIsAFailure) {
+  using Fail =
+      void (*)(ProtectedMediaRecordedTest&, Cdm&, std::unique_ptr<Player>&);
+  constexpr std::pair<const char*, Fail> kWays[] = {
+      {"key-late",
+       [](ProtectedMediaRecordedTest& test, Cdm&, std::unique_ptr<Player>&) {
+         test.Pass(base::Seconds(16));
+       }},
+      {"key-abandoned",
+       [](ProtectedMediaRecordedTest& test, Cdm&,
+          std::unique_ptr<Player>& player) { player = test.Load(); }},
+      {"key-abandoned",
+       [](ProtectedMediaRecordedTest&, Cdm&, std::unique_ptr<Player>& player) {
+         player.reset();
+       }},
+      {"session",
+       [](ProtectedMediaRecordedTest&, Cdm& cdm, std::unique_ptr<Player>&) {
+         cdm.Create(SessionData("skd://another"));
+       }},
+      {"session",
+       [](ProtectedMediaRecordedTest&, Cdm& cdm, std::unique_ptr<Player>&) {
+         cdm.Create(Bytes("skd://key-1"));
+       }},
+      {"session",
+       [](ProtectedMediaRecordedTest& test, Cdm& cdm,
+          std::unique_ptr<Player>&) {
+         test.AnswerWithFailure("create");
+         cdm.Create(SessionData("skd://key-1"));
+       }},
+      {"update",
+       [](ProtectedMediaRecordedTest& test, Cdm& cdm,
+          std::unique_ptr<Player>&) {
+         const std::string session =
+             cdm.Create(SessionData("skd://key-1")).second;
+         test.AnswerWithFailure("update");
+         cdm.Update(session, Bytes("ckc"));
+       }},
+      {"update",
+       [](ProtectedMediaRecordedTest&, Cdm& cdm, std::unique_ptr<Player>&) {
+         cdm.Update("ararat-9", Bytes("ckc"));
+       }},
+      {"playlist",
+       [](ProtectedMediaRecordedTest& test, Cdm&, std::unique_ptr<Player>&) {
+         test.Load("data:application/vnd.apple.mpegurl,%23EXTM3U");
+       }},
+  };
+  for (const auto& [why, fail] : kWays) {
+    SCOPED_TRACE(why);
+    Restart();
+    auto cdm = CreateCdm();
+    auto player = Load();
+    EXPECT_EQ(Stops(), 0);
+    fail(*this, *cdm, player);
+    Settle();
+    EXPECT_TRUE(Recorded().contains(base::StrCat({"stopped ", why, "\n"})))
+        << Recorded();
+    EXPECT_EQ(Stops(), 1);
+    EXPECT_FALSE(pages_.alive());
+    EXPECT_TRUE(process()->ShutdownRequested());
+    EXPECT_FALSE(Load()->remote.is_connected());
+    EXPECT_FALSE(CreateCdm());
+  }
+}
+
+TEST_F(ProtectedMediaRecordedTest, ARefusedPostIsAFailureWhileAKeyIsAwaited) {
+  const auto post = [&](std::string method, int http, int net) {
+    blink::mojom::ResourceLoadInfo info;
+    info.method = std::move(method);
+    info.http_status_code = http;
+    info.net_error = net;
+    document()->ResourceLoadComplete(main_rfh(), content::GlobalRequestID(),
+                                     GURL(), info);
+    Settle();
+  };
+  auto cdm = CreateCdm();
+  post("POST", 403, net::OK);
   auto player = Load();
-  task_environment()->FastForwardBy(base::Seconds(16));
+  post("POST", 200, net::OK);
+  post("GET", 404, net::OK);
+  post("POST", 0, net::ERR_ABORTED);
+  EXPECT_EQ(Stops(), 0);
+  MakeUsable(*cdm, *player);
+  post("POST", 403, net::OK);
+  EXPECT_EQ(Stops(), 0);
+
+  AskForKey("skd://second");
+  post("POST", 403, net::OK);
+  EXPECT_TRUE(Recorded().ends_with("refused net=0 http=403\nstopped refused\n"))
+      << Recorded();
+  EXPECT_FALSE(pages_.alive());
+
+  Restart();
+  player = Load();
+  post("POST", 0, net::ERR_CONNECTION_RESET);
+  EXPECT_TRUE(
+      Recorded().contains("refused net=-101 http=0\nstopped refused\n"));
+}
+
+TEST_F(ProtectedMediaRecordedTest, OnlyARendererThatCrashesIsAFailure) {
+  auto* renderer = static_cast<content::MockRenderProcessHost*>(process());
+  auto player = Load();
+  auto cdm = CreateCdm();
+  MakeUsable(*cdm, *player);
+  renderer->SimulateRenderProcessExit(
+      base::TERMINATION_STATUS_NORMAL_TERMINATION, 0);
+  EXPECT_TRUE(Recorded().ends_with("ended left\n")) << Recorded();
+  EXPECT_FALSE(pages_.alive());
+
+  Restart();
+  player = Load();
+  cdm = CreateCdm();
+  MakeUsable(*cdm, *player);
+  static_cast<content::MockRenderProcessHost*>(process())
+      ->SimulateRenderProcessExit(base::TERMINATION_STATUS_PROCESS_CRASHED, 1);
+  EXPECT_TRUE(Recorded().ends_with("stopped renderer-ended\n")) << Recorded();
+}
+
+TEST_F(ProtectedMediaRecordedTest, ARefusalBeforeTheHostsAreKnownIsPlanned) {
+  GetProtectedMediaSources().hosts = {};
   EXPECT_FALSE(Load()->remote.is_connected());
-  EXPECT_TRUE(Recorded().contains("stopped key-late\n"));
+  EXPECT_FALSE(Load()->remote.is_connected());
+  EXPECT_TRUE(Recorded().contains("playlist accepted=0\n"));
+  EXPECT_EQ(Stops(), 0);
+  EXPECT_FALSE(process()->ShutdownRequested());
+  EXPECT_TRUE(CreateCdm());
 }
 
 TEST_F(ProtectedMediaRecordedTest, AnotherTrackIsNotAFailure) {
+  auto cdm = CreateCdm();
   auto player = Load();
+  MakeUsable(*cdm, *player);
   player = Load();
   EXPECT_TRUE(player->remote.is_connected());
   EXPECT_TRUE(Recorded().contains("ended replaced\n"));
-  EXPECT_FALSE(Recorded().contains("stopped"));
+  EXPECT_EQ(Stops(), 0);
 }
 
 TEST_F(ProtectedMediaRecordedTest, AsksForThreeKeysAtMost) {
   auto cdm = CreateCdm();
   std::unique_ptr<Player> player;
-  for (uint32_t track = 1; track <= 5; ++track) {
+  for (uint32_t track = 1; track <= 3; ++track) {
     player = Load();
-    EXPECT_EQ(cdm->Create(SessionData(player->key_requests[0], track))
-                  .first->success,
-              track <= 3);
+    MakeUsable(*cdm, *player);
   }
+  player = Load();
+  EXPECT_FALSE(
+      cdm->Create(SessionData(player->key_requests[0], 4)).first->success);
   EXPECT_EQ(pages_.Count("create"), 3);
-  EXPECT_TRUE(Recorded().contains("session-refused\n"));
+  EXPECT_TRUE(Recorded().contains("stopped session-limit\n"));
+  EXPECT_FALSE(Load()->remote.is_connected());
 }
 
 TEST_F(ProtectedMediaBrowserTest, APageComesBackThreeTimesAMinute) {

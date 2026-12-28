@@ -26,8 +26,13 @@
 #include "base/strings/string_number_conversions.h"
 #include "content/public/browser/back_forward_cache.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/result_codes.h"
 #include "media/base/limits.h"
+#include "net/base/net_errors.h"
+#include "net/http/http_request_headers.h"
+#include "third_party/blink/public/mojom/loader/resource_load_info.mojom.h"
 #include "url/gurl.h"
 
 namespace ararat {
@@ -74,13 +79,20 @@ ProtectedMediaDocument::ProtectedMediaDocument(content::RenderFrameHost* rfh)
           content::WebContents::FromRenderFrameHost(rfh)),
       availability_(AvailabilityCallbacks().Add(base::BindRepeating(
           [](ProtectedMediaDocument* document) {
-            if (!IsProtectedMediaAvailable()) {
-              document->DestroyPage("off");
+            if (IsProtectedMediaAvailable()) {
+              return;
+            }
+            document->DestroyPage("off");
+            if (auto* record = ProtectedMediaRecord::Get();
+                record && record->failed()) {
+              document->render_frame_host().GetProcess()->Shutdown(
+                  content::RESULT_CODE_KILLED);
             }
           },
           base::Unretained(this)))) {}
 
 ProtectedMediaDocument::~ProtectedMediaDocument() {
+  availability_ = {};
   DestroyPage("left");
 }
 
@@ -234,6 +246,9 @@ void ProtectedMediaDocument::CreatePlayer(
     record->Add("playlist", {{"accepted", rebuilt.has_value()}});
   }
   if (!rebuilt) {
+    if (record && !GetProtectedMediaSources().hosts.empty()) {
+      record->Fail("playlist");
+    }
     return;
   }
   if (player_) {
@@ -241,7 +256,7 @@ void ProtectedMediaDocument::CreatePlayer(
   }
   EndGeneration();
   player_.reset();
-  if ((record && record->failed()) || !EnsurePage()) {
+  if (!IsUsable() || !EnsurePage()) {
     return;
   }
   player_ = std::make_unique<ProtectedMediaPlayer>(
@@ -307,10 +322,10 @@ void ProtectedMediaDocument::DestroyPage(std::string_view why) {
   page_timer_.Stop();
   page_ready_ = false;
   page_.reset();
-  EndGeneration();
   if (player_) {
     player_->End(why);
   }
+  EndGeneration();
 }
 
 void ProtectedMediaDocument::EndGeneration() {
@@ -427,7 +442,25 @@ void ProtectedMediaDocument::OnSegmentCancelled(int task) {
 
 void ProtectedMediaDocument::PrimaryMainFrameRenderProcessGone(
     base::TerminationStatus status) {
-  DestroyPage("renderer-ended");
+  DestroyPage(status == base::TERMINATION_STATUS_NORMAL_TERMINATION
+                  ? "left"
+                  : "renderer-ended");
+}
+
+void ProtectedMediaDocument::ResourceLoadComplete(
+    content::RenderFrameHost* frame,
+    const content::GlobalRequestID& id,
+    const GURL& original_url,
+    const blink::mojom::ResourceLoadInfo& info) {
+  auto* record = ProtectedMediaRecord::Get();
+  if (record && player_ && player_->waits_for_key() &&
+      info.method == net::HttpRequestHeaders::kPostMethod &&
+      (info.http_status_code >= 400 ||
+       (info.net_error != net::OK && info.net_error != net::ERR_ABORTED))) {
+    record->Add("refused",
+                {{"net", info.net_error}, {"http", info.http_status_code}});
+    player_->End("refused");
+  }
 }
 
 void ProtectedMediaDocument::DidUpdateAudioMutingState(bool muted) {

@@ -1,8 +1,9 @@
 // Copyright 2026 The Compass Authors. BSD-3-Clause; see third_party/compass/LICENSE.
 // Derived from Compass 647cb87e, media/webkit/browser/webkit_player_factory_impl.{h,cc}.
 // Changes: the document, not a CDM, owns the page; every load is a generation; key
-// requests, requests and the page have limits; it can be recorded; no GPU plane, no
-// MediaSource players.
+// requests, requests and the page have limits; it can be recorded, and a recorded run
+// ends at its first failure, a refused POST while a key is awaited included; no GPU
+// plane, no MediaSource players.
 
 #ifndef ARARAT_ARARAT_PROTECTED_MEDIA_HOST_H_
 #define ARARAT_ARARAT_PROTECTED_MEDIA_HOST_H_
@@ -79,6 +80,11 @@ class ProtectedMediaDocument
 
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override;
+  void ResourceLoadComplete(
+      content::RenderFrameHost* frame,
+      const content::GlobalRequestID& id,
+      const GURL& original_url,
+      const blink::mojom::ResourceLoadInfo& info) override;
   void DidUpdateAudioMutingState(bool muted) override;
 
  private:

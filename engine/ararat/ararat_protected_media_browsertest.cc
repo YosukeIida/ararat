@@ -9,13 +9,16 @@
 #include "ararat/core/ararat_hooks.h"
 #include "ararat/core/ararat_protected_media_fake_page.h"
 #include "ararat/core/ararat_protected_media_host.h"
+#include "ararat/core/ararat_protected_media_record.h"
 #include "ararat/core/ararat_protected_media_sites.h"
 #include "ararat/core/ararat_protected_media_user_agent.h"
 #include "base/base64.h"
 #include "base/files/file_util.h"
+#include "base/files/scoped_temp_dir.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/path_service.h"
+#include "base/run_loop.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
@@ -105,6 +108,14 @@ const start = (keys, request) => {
   return session;
 };
 </script>)HTML";
+
+constexpr char kAsk[] = R"JS((async () => {
+  const source = self.document ? document.currentScript.src : location.href;
+  const wait = Number(new URL(source).search.slice(1));
+  while (!(await fetch('/to?403&', {method: 'POST', body: 'spc'})).ok) {
+    if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+  }
+})())JS";
 
 constexpr char kFingerprint[] = R"JS((async () => {
   const out = {
@@ -346,7 +357,9 @@ class ProtectedMediaBrowserTestBase : public InProcessBrowserTest {
 
   static std::unique_ptr<net::test_server::HttpResponse> Respond(
       const net::test_server::HttpRequest& request) {
-    auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+    const bool posted = request.method == net::test_server::METHOD_POST;
+    auto response = std::make_unique<net::test_server::DelayedHttpResponse>(
+        base::Milliseconds(posted ? 20 : 0));
     const GURL url = request.GetURL();
     if (url.path() == "/to") {
       const std::string query(url.query());
@@ -355,6 +368,11 @@ class ProtectedMediaBrowserTestBase : public InProcessBrowserTest {
       base::StringToInt(query.substr(0, split), &code);
       response->set_code(static_cast<net::HttpStatusCode>(code));
       response->AddCustomHeader("Location", query.substr(split + 1));
+      return response;
+    }
+    if (url.path() == "/ask.js") {
+      response->set_content_type("text/javascript");
+      response->set_content(kAsk);
       return response;
     }
     response->set_content_type("text/html");
@@ -699,6 +717,85 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, TwoProfilesPlayApart) {
   EXPECT_EQ(others.Count("update"), 0);
   CloseBrowserSynchronously(window);
 }
+
+struct Retry {
+  const char* name;
+  int wait;
+  bool in_worker;
+};
+
+class ProtectedMediaTrialTest : public ProtectedMediaBrowserTestBase,
+                                public testing::WithParamInterface<Retry> {
+ public:
+  void SetUpOnMainThread() override {
+    {
+      base::ScopedAllowBlockingForTesting allow;
+      ASSERT_TRUE(folder_.CreateUniqueTempDir());
+    }
+    ProtectedMediaRecord::Start(folder_.GetPath().Append("record.txt"),
+                                "engine");
+    ProtectedMediaBrowserTestBase::SetUpOnMainThread();
+  }
+  void TearDownOnMainThread() override {
+    ProtectedMediaRecord::Stop();
+    ProtectedMediaBrowserTestBase::TearDownOnMainThread();
+  }
+
+ protected:
+  size_t Licenses() { return To("https://open.spotify.com/to").size(); }
+
+  void Rest(base::TimeDelta time) {
+    base::RunLoop loop;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, loop.QuitClosure(), time);
+    loop.Run();
+  }
+
+  void AskUntilAnswered() {
+    content::ExecuteScriptAsync(
+        tab(), content::JsReplace(R"((async () => {
+      const element = video(true);
+      const session = start(new WebKitMediaKeys('com.apple.fps.1_0'),
+                            await load(element));
+      await next(session, 'webkitkeymessage');
+      const src = '/ask.js?' + $1;
+      if ($2) {
+        window.worker = new Worker(src);
+      } else {
+        document.body.append(
+            Object.assign(document.createElement('script'), {src}));
+      }
+    })())",
+                                  GetParam().wait, GetParam().in_worker));
+  }
+
+ private:
+  base::ScopedTempDir folder_;
+};
+
+IN_PROC_BROWSER_TEST_P(ProtectedMediaTrialTest,
+                       ASiteThatAsksAgainIsClosedAtTheFirstRefusal) {
+  content::ScopedAllowRendererCrashes allow;
+  Open(kPlayer);
+  AskUntilAnswered();
+  EXPECT_TRUE(base::test::RunUntil([&] { return tab()->IsCrashed(); }));
+  const size_t asked = Licenses();
+  Rest(base::Seconds(2));
+  EXPECT_EQ(Licenses(), asked);
+  GTEST_LOG_(INFO) << "The server saw " << asked << " license requests";
+  EXPECT_GE(asked, 1u);
+  EXPECT_LE(asked, GetParam().wait > 0 ? 1u : 2u);
+  EXPECT_FALSE(pages_.alive());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    ProtectedMediaTrialTest,
+    testing::Values(Retry("AtOnce", 0, false),
+                    Retry("After50Milliseconds", 50, false),
+                    Retry("AtOnceInAWorker", 0, true),
+                    Retry("After50MillisecondsInAWorker", 50, true)),
+    [](const testing::TestParamInfo<Retry>& info) { return info.param.name; });
 
 using ProtectedMediaRedirectTest = ProtectedMediaBrowserTestBase;
 

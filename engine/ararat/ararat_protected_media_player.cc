@@ -98,15 +98,16 @@ void ProtectedMediaPlayer::End(std::string_view why) {
   if (!client_) {
     return;
   }
-  if (auto* record = ProtectedMediaRecord::Get()) {
-    record->AddEnd(why);
-  }
+  const bool waited_for_key = waits_for_key();
   client_->OnError();
   client_.reset();
   page_rate_ = 0;
   key_timers_.clear();
   audible_.RunAndReset();
   document_->Post(base::DictValue().Set("op", "stop"));
+  if (auto* record = ProtectedMediaRecord::Get()) {
+    record->AddEnd(why, waited_for_key);
+  }
 }
 
 void ProtectedMediaPlayer::OnKeyRequest(uint32_t number,
