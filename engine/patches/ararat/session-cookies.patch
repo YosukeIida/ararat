@@ -207,7 +207,7 @@
        profile_, delete_only_by_session_only_policy, std::move(callback));
 --- a/chrome/browser/sessions/better_session_restore_browsertest.cc
 +++ b/chrome/browser/sessions/better_session_restore_browsertest.cc
-@@ -6,7 +6,13 @@
+@@ -6,7 +6,14 @@
 
  #include <string>
 
@@ -215,13 +215,14 @@
  #include "base/command_line.h"
 +#include "base/test/run_until.h"
 +#include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
++#include "chrome/browser/profiles/profile_test_util.h"
 +#include "chrome/browser/sessions/exit_type_service.h"
 +#include "content/public/browser/browsing_data_remover.h"
 +#include "content/public/test/browsing_data_remover_test_util.h"
  #include "base/files/file_path.h"
  #include "base/lazy_instance.h"
  #include "base/path_service.h"
-@@ -867,7 +873,153 @@
+@@ -867,7 +874,211 @@
    }
  };
 
@@ -273,6 +274,60 @@
 +
 +IN_PROC_BROWSER_TEST_F(AraratNewWindowTest, NewWindow) {
 +  EXPECT_EQ("keep=yes", content::GetCookies(profile(), site));
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, PRE_RestoreAfterNewWindow) {
++  g_ararat_restore_session_data = [] { return false; };
++  ASSERT_TRUE(content::SetCookie(profile(), site, "login=yes"));
++  content::EnsureCookiesFlushed(profile());
++  SessionDataServiceFactory::GetForProfile(profile())->SetForceKeepSessionState();
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, RestoreAfterNewWindow) {
++  EXPECT_TRUE(content::GetCookies(profile(), site).empty());
++}
++
++IN_PROC_BROWSER_TEST_F(AraratNewWindowTest, PRE_LateProfile) {
++  auto* manager = g_browser_process->profile_manager();
++  auto path = manager->user_data_dir().AppendASCII("Profile 1");
++  auto* late = &profiles::testing::CreateProfileSync(manager, path);
++  ASSERT_TRUE(content::SetCookie(late, site, "login=yes"));
++  ASSERT_TRUE(content::SetCookie(late, site, "keep=yes; Max-Age=3600"));
++  content::EnsureCookiesFlushed(late);
++}
++
++IN_PROC_BROWSER_TEST_F(AraratNewWindowTest, LateProfile) {
++  auto* manager = g_browser_process->profile_manager();
++  auto path = manager->user_data_dir().AppendASCII("Profile 1");
++  ASSERT_FALSE(manager->GetProfileByPath(path));
++  g_ararat_restore_session_data = [] { return true; };
++  auto* late = &profiles::testing::CreateProfileSync(manager, path);
++  EXPECT_EQ("keep=yes", content::GetCookies(late, site));
++}
++
++IN_PROC_BROWSER_TEST_F(AraratNewWindowTest, PRE_Restart) {
++  ASSERT_TRUE(content::SetCookie(profile(), site, "login=yes"));
++  content::EnsureCookiesFlushed(profile());
++  profile()->SaveSessionState();
++  SessionDataServiceFactory::GetForProfile(profile())->SetForceKeepSessionState();
++  g_browser_process->local_state()->SetBoolean(prefs::kWasRestarted, true);
++}
++
++IN_PROC_BROWSER_TEST_F(AraratNewWindowTest, Restart) {
++  EXPECT_EQ("login=yes", content::GetCookies(profile(), site));
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, PRE_ForcedShutdown) {
++  ASSERT_TRUE(content::SetCookie(profile(), site, "login=yes"));
++  content::EnsureCookiesFlushed(profile());
++  ExitTypeService::GetInstanceForProfile(profile())
++      ->SetCurrentSessionExitType(ExitType::kForcedShutdown);
++}
++
++IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, ForcedShutdown) {
++  EXPECT_EQ(ExitType::kForcedShutdown,
++            ExitTypeService::GetLastSessionExitType(profile()));
++  EXPECT_EQ("login=yes", content::GetCookies(profile(), site));
 +}
 +
 +IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, PRE_ClearOnExit) {
@@ -356,7 +411,11 @@
 +IN_PROC_BROWSER_TEST_F(AraratSessionCookiesTest, PRE_PRE_Upgrade) {
 +  ASSERT_TRUE(content::SetCookie(profile(), site, "login=old"));
 +  ASSERT_TRUE(WaitForMigration());
-+  profile()->GetPrefs()->ClearPref("ararat.session_data_ready");
++  SessionDataServiceFactory::GetForProfile(profile())->SetForceKeepSessionState();
++  g_ararat_restore_session_data = nullptr;
++  ExitTypeService::GetInstanceForProfile(profile())
++      ->SetCurrentSessionExitType(ExitType::kClean);
++  ASSERT_EQ("Normal", profile()->GetPrefs()->GetString(prefs::kSessionExitType));
 +  content::EnsureCookiesFlushed(profile());
 +}
 +
