@@ -9222,6 +9222,10 @@ fn moved_newer_pin_phrase() { moved_workspace("newer_pin_phrase"); }
 
 #[test]
 #[ignore]
+fn moved_newer_pin_interrupted_cancel() { moved_workspace("interrupted_pin_phrase"); }
+
+#[test]
+#[ignore]
 fn moved_resume_phrase() { moved_workspace("resume_phrase"); }
 
 #[test]
@@ -9348,31 +9352,32 @@ fn moved_workspace(case: &str) {
         let lost = if matches!(case, "full" | "resume_retired_phrase") { vec![prior.clone()] } else { vec![] };
         stage_recovery(&copy, &mac, &now, backup("new"), lost).unwrap();
         drop(copy);
-        if case == "newer_pin_phrase" {
+        if matches!(case, "newer_pin_phrase" | "interrupted_pin_phrase") {
             let pending = mac.recovery_read().unwrap().unwrap();
             b.create_tab("w".into(), "https://later.test".into()).unwrap();
             settle_copy(&b, &old, &mut kb);
             let pin = old.pins.lock().unwrap().clone();
             *mac.pins.lock().unwrap() = pin.clone();
-            for _ in 0..2 {
+            {
                 let reopened = open(&path, mac.clone());
                 assert!(matches!(reopened.replica_installed(kb.clone()),
                     Err(CoreError::Store { message }) if message == ararat_core::sync::replica::RecoveryPlan::KEY_MISMATCH));
                 assert_eq!(reopened.newer_recovery_writer(mac.clone()).unwrap(), Some(prior.clone()));
                 assert!(reopened.can_cancel_replica_recovery(mac.clone()).unwrap());
-                assert!(reopened.cancel_replica_recovery(Some(kb.clone()), mac.clone()).is_err());
+            }
+            let cancel = || open(&path, mac.clone()).cancel_replica_recovery(Some(kb.clone()), mac.clone());
+            if case == "interrupted_pin_phrase" {
+                mac.refuse_clear.store(true, SeqCst);
+                assert!(cancel().is_err());
+                assert!(!mac.refuse_clear.load(SeqCst));
+                assert!(matches!(cancel(), Err(CoreError::Store { message }) if message.contains("another Mac")));
                 assert_eq!(mac.recovery_read().unwrap().as_ref(), Some(&pending));
                 assert_eq!(*mac.pins.lock().unwrap(), pin);
-                assert!(tabs(&reopened).contains(&edit));
+                assert!(tabs(&open(&path, mac.clone())).contains(&edit));
+                advance(1_900_000);
+                let (extra, other) = second(&dir, "extra");
+                let _peer = admit(&a, &owner, &now, &extra, &other, backup("extra"));
             }
-            advance(1_900_000);
-            let (extra, other) = second(&dir, "extra");
-            let _peer = admit(&a, &owner, &now, &extra, &other, backup("extra"));
-            let cancel = || open(&path, mac.clone()).cancel_replica_recovery(Some(kb.clone()), mac.clone());
-            mac.refuse_clear.store(true, SeqCst);
-            assert!(cancel().is_err());
-            assert!(!mac.refuse_clear.load(SeqCst));
-            assert_eq!(mac.recovery_read().unwrap().as_ref(), Some(&pending));
             assert!(matches!(cancel().unwrap(), SyncReplicaRecoveryStep::Cancelled));
             assert!(mac.recovery_read().unwrap().is_none());
             assert_eq!(*mac.pins.lock().unwrap(), pin);
