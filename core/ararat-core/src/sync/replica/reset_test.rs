@@ -4499,6 +4499,30 @@ fn receive_space_change(verb: Verb) -> Result<()> {
 }
 
 #[test]
+fn a_profile_in_another_state_cannot_authorize_a_received_space() -> Result<()> {
+    use crate::sync::{merge::{Dot, State}, wire::Clock};
+    let device = [3; 32];
+    let dot = Dot { epoch: 1, device, incarnation: [4; 16], seq: 1 };
+    let clock = Clock { millis: 1, counter: 0, device };
+    let clocks = BTreeSet::from([clock]);
+    let empty = State::default();
+    let mut rows = records::project(&rejoin_workspace())?;
+    let profile = rows.keys().find(|key| key.kind == "profile_name").unwrap().clone();
+    let name = Operation { body: rows.remove(&profile), key: profile.clone(), verb: Verb::Create };
+    let other = empty.merged_verified(dot, &[], clock, vec![name])?;
+    let mut cache = None;
+    other.check_received_changes(&empty, &clocks, &BTreeSet::from([profile.id]), &mut cache)?;
+
+    let key = Key::v1("space", "home");
+    let space = Operation { body: rows.remove(&key), key, verb: Verb::Create };
+    let received = empty.merged_verified(dot, &[], clock, records::expand(&space, None)?)?;
+    let changed = BTreeSet::from([space.key.id]);
+    let error = received.check_received_changes(&empty, &clocks, &changed, &mut cache).unwrap_err();
+    assert_eq!(error.0, "Unverified item reference");
+    Ok(())
+}
+
+#[test]
 fn movement_clock_needs_history_on_send_and_receive() -> Result<()> {
     use crate::sync::{merge::{Dot, State}, wire::{Clock, hex}};
     let mut ws = Workspace::default();
