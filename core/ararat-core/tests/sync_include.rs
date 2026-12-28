@@ -90,6 +90,8 @@ fn sharing_again_survives_deletion_but_an_ordinary_rename_does_not() {
                     world.send(1);
                 }
                 world.converge().unwrap();
+                let (_, notices) = world.macs[0].store().replica_notices().unwrap();
+                assert_eq!(notices.len(), usize::from(control && order != "received-first"));
                 for mac in &world.macs {
                     assert_eq!(
                         mac.workspace.items.contains_key(&tab),
@@ -272,6 +274,8 @@ fn a_profile_deleted_before_delivery_keeps_the_space_local() {
     mac.edit(|w| w.create_space_in_profile_ops("Private", "private", SECOND).unwrap());
     mac.reload();
     mac.edit(|w| w.show_space("w", "private").unwrap());
+    let archived = mac.open_tab("https://archived.test/");
+    mac.edit(|w| w.archive_item(&archived).unwrap());
     let tab = mac.open_tab("https://private.test/");
     world.settle().unwrap();
     let selected = all(&world.macs[0]);
@@ -284,6 +288,17 @@ fn a_profile_deleted_before_delivery_keeps_the_space_local() {
     assert!(world.macs[0].workspace.items.contains_key(&tab));
     assert!(all(&world.macs[0]).contains(&Key::v1("space", "private")));
     assert!(!world.macs[1].workspace.items.contains_key(&tab));
+    assert!(world.macs[0].workspace.archive().iter().any(|item| item.id == tab));
+    world.receive(0).unwrap();
+    let notices = world.macs[0].store().profile_removals().unwrap();
+    let moved: Vec<_> = notices.iter().filter(|(_, text)| text.contains("“Private”")).collect();
+    assert_eq!(moved.len(), 1, "{notices:?}");
+    assert!(moved[0].1.contains("1 tab") && moved[0].1.contains("Archive"));
+    assert!(world.macs[1].store().profile_removals().unwrap().is_empty());
+    world.macs[0].store().dismiss_profile_removals(notices.last().unwrap().0).unwrap();
+    world.reopen(0);
+    world.receive(0).unwrap();
+    assert!(world.macs[0].store().profile_removals().unwrap().is_empty());
     world.assert_both_still_send();
 }
 
@@ -354,4 +369,5 @@ fn deleting_a_returned_tab_before_sending_still_removes_it_on_both_macs() {
     remove(&mut world, 0, &tabs[0]);
     world.settle().unwrap();
     assert!(world.macs.iter().all(|mac| !mac.workspace.items.contains_key(&tabs[0])));
+    assert!(world.macs[0].store().replica_notices().unwrap().1.is_empty());
 }
