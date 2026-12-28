@@ -2196,7 +2196,7 @@ pub(super) fn review_workspace(
     )
 }
 
-fn replica_batches(
+pub(super) fn replica_batches(
     additions: &Projection,
     previous: &Projection,
     rebinds: &BTreeMap<Key, String>,

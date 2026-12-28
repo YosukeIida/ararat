@@ -82,13 +82,13 @@ fn chord(value: &Value) -> String {
     label
 }
 
-struct Catalog {
+pub(in crate::sync) struct Catalog {
     rows: BTreeMap<Key, Value>,
     owner: BTreeMap<String, String>,
 }
 
 impl Catalog {
-    fn new(records: &[(Key, Vec<u8>)]) -> Result<Self> {
+    pub(in crate::sync) fn new(records: &[(Key, Vec<u8>)]) -> Result<Self> {
         let projection = records.iter().cloned().collect();
         let owner = owners(&spaces(&projection)?, &items(&projection)?);
         let mut rows = BTreeMap::new();
@@ -742,7 +742,33 @@ impl Preview {
             })
             .collect();
         Ok(
-            json!({"saved_local":saved_local,"kept_profiles":self.kept_profiles,"choices":self.choices,"mapping_options":{"local":local.options(),"shared":shared.options()},"profiles":self.mapping.profiles,"missing":missing,"questions":questions,"summary":summary,"oversized":oversized,"blockers":blockers}),
+            json!({"local_rows":local.local_rows(&self.saved_local, &self.original_exclusions, &self.too_large), "saved_local":saved_local,"kept_profiles":self.kept_profiles,"choices":self.choices,"mapping_options":{"local":local.options(),"shared":shared.options()},"profiles":self.mapping.profiles,"missing":missing,"questions":questions,"summary":summary,"oversized":oversized,"blockers":blockers}),
         )
+    }
+}
+
+impl Catalog {
+    pub(in crate::sync) fn local_rows(&self, saved: &BTreeSet<Key>, kept: &BTreeSet<Key>, large: &BTreeSet<Key>) -> Vec<Value> {
+        let mut rows = Vec::new();
+        for key in saved {
+            let Some(row) = self.rows.get(key) else { continue };
+            let kind = match key.kind.as_str() {
+                "space" => "Space",
+                "item" => match row["kind"]["type"].as_str() {
+                    Some("split") => continue,
+                    Some("folder") => "Folder",
+                    _ => "Tab",
+                },
+                _ => continue,
+            };
+            let space = if kind == "Space" { Some(&key.id) } else { self.owner.get(&key.id) };
+            let name = row["title"].as_str().or(row["kind"]["saved_title"].as_str()).unwrap_or(kind);
+            rows.push(json!({
+                "key": key, "kind": kind, "name": name, "url": row["kind"]["url"],
+                "space": space, "group": space.map(|id| &self.get("space", id)["title"]),
+                "kept": kept.contains(key), "oversized": large.contains(key).then(|| self.oversized(key)),
+            }));
+        }
+        rows
     }
 }

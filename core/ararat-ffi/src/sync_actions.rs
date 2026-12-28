@@ -107,6 +107,21 @@ impl WorkspaceStore {
 
 #[uniffi::export]
 impl WorkspaceStore {
+    pub fn sync_kept_here(&self, kind: String, id: String) -> Result<bool, CoreError> {
+        self.admit(true)?;
+        Ok(self.store.replica_active() && self.store.sync_kept_here(kind, id)?)
+    }
+
+    pub fn local_sync_rows(&self) -> Result<String, CoreError> {
+        self.admit(true)?;
+        to_json(&self.store.local_sync_rows()?)
+    }
+
+    pub fn include_local(&self, selected: String, approval: Option<String>) -> Result<String, CoreError> {
+        self.admit(true)?;
+        to_json(&self.store.include_local(parse_json(&selected)?, approval)?)
+    }
+
     pub fn initial_sync_preflight(&self) -> Result<String, CoreError> {
         let preview = self.store.creation_preflight(None, &Choices::default())?;
         to_json(&preview.review()?["oversized"])
