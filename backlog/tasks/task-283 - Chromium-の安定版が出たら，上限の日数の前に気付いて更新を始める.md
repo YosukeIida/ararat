@@ -1,9 +1,10 @@
 ---
 id: TASK-283
 title: Chromium の安定版が出たら，上限の日数の前に気付いて更新を始める
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T12:41:42Z'
+updated_date: '2026-12-28T01:53:42Z'
 labels: []
 dependencies:
   - TASK-282
@@ -22,3 +23,9 @@ ordinal: 289000
 - [ ] #1 新しい安定版と，その中の High と Critical の修正に，1 日以内に気付く
 - [ ] #2 気付いた時に，優先度の高い task ができる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-28: 前提の誤りが分かった．見張りは毎日動き，issue を 5 件作っていたが，誰も読んでいなかった．先行配布の 160 も同じ重さで出る．Codex（stable-watch，medium）に出した
+<!-- SECTION:NOTES:END -->
