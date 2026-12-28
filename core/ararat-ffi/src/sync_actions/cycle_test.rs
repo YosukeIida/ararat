@@ -1706,7 +1706,7 @@ fn retired_approval_resumes_after_the_journal_is_cleared() {
         },
     });
     let resume = || reopen().advance_replica_recovery(None, mac.clone());
-    for case in ["forged", "group", "old", "origin", "foreign_group", "foreign_keys", "retired"] {
+    for case in ["forged", "group", "old", "origin", "foreign_group", "foreign_keys", "cancelling", "retired"] {
         let notice = OperatorStatement {
             kind: OperatorAction::Retire, origin: if case == "origin" { "https://other.example" } else { origin }.into(),
             generation: if case == "old" { [42; 16] } else { GENERATION },
@@ -1721,9 +1721,10 @@ fn retired_approval_resumes_after_the_journal_is_cleared() {
         let mut saved = plan.clone();
         if case == "foreign_group" { saved["credentials"]["group"] = json!(vec![8u8; 16]); }
         if case == "foreign_keys" { saved["credentials"]["sealing"] = json!(hash); }
+        if case == "cancelling" { saved["cancelling"] = json!(true); }
         let raw = serde_json::to_vec(&saved).unwrap();
         *mac.recovery.lock().unwrap() = Some(raw.clone());
-        if case == "retired" { mac.refuse_credentials.store(true, SeqCst); }
+        if matches!(case, "cancelling" | "retired") { mac.refuse_credentials.store(true, SeqCst); }
         assert!(resume().is_err(), "{case}");
         assert_eq!(mac.recovery_read().unwrap(), Some(raw));
         assert!(!reopen().can_cancel_replica_recovery(mac.clone()).unwrap());

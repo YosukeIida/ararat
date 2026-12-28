@@ -417,7 +417,7 @@ impl WorkspaceStore {
                 platform.recovery_clear(bytes.to_vec())?;
                 return Ok(SyncReplicaRecoveryStep::Review);
             }
-            let cancelling = cancel || p.cancelling;
+            let cancelling = p.credentials.is_none() && (cancel || p.cancelling);
             let mut discard = cancelling;
             let retry_error = |mut error: StoreError| {
                 if matches!(error.1, StoreFailure::Http(409, None))
