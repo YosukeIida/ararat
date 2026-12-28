@@ -243,3 +243,35 @@ fn a_width_changed_on_another_mac_asks_nothing_when_rejoining() -> Result<()> {
     assert!(!review_workspace([42; 16], &local, &Choices::default(), &shared, Some(&shared), saved)?.ready());
     Ok(())
 }
+
+#[test]
+fn either_answer_about_split_widths_keeps_the_private_pane_here() -> Result<()> {
+    for choice in [Choice::Local, Choice::Remote] {
+        let mut local = split_workspace();
+        local.set_split_factors("split", vec![("two".into(), 1.0), ("one".into(), 3.0)]).unwrap();
+        let private = add_private(&mut local, "one", SplitSide::Right);
+        let saved = BTreeSet::from([private.clone()]);
+        let base = shared_part(&local, &saved)?;
+        let shared = group_of(&base)?;
+        local.set_split_factors("split", vec![("two".into(), 0.25), ("one".into(), 0.25), (private.id.clone(), 0.5)]).unwrap();
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("a.sqlite");
+        let pins = std::sync::Arc::new(Pins::default());
+        crate::storage::Store::open(&path).unwrap().0.write_confirmed(local.to_ops())?;
+        let db = Connection::open(&path)?;
+        db.execute("INSERT INTO sync_local_key VALUES ('item',?1)", [&private.id])?;
+        let (_, directory, pin) = initial();
+        Replica::install(&db, &*pins, pin, directory, Map::default(), shared.clone())?;
+        let (store, _) = crate::storage::Store::open_pinned(&path, None, pins).unwrap();
+        store.with_replica(|mac| { mac.image.removed = true; mac.save() })?;
+        let choices = Choices { values: vec![Resolution { key: tab("split"), field: "kind".into(), choice }], ..Default::default() };
+        let preview = install_rejoin(&store, dir.path(), Map::default(), shared.clone(), choices)?;
+        let here = store.replica_local()?;
+        let widths = here.split_factors("split").unwrap();
+        assert!(widths.iter().any(|(id, width)| *id == preview.mapping.id(&private.id) && (width - 0.5).abs() < 1e-9), "{choice:?}: {widths:?}");
+        let there = published_join(shared, &base, &preview)?.workspace(&base)?;
+        let there = there.split_factors("split").unwrap();
+        assert!(there.len() == 2, "{choice:?}: {there:?}");
+    }
+    Ok(())
+}
