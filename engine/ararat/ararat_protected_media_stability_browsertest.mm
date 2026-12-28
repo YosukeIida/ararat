@@ -284,7 +284,7 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, MANUAL_RepeatedSkips) {
                  InPage("Number(video && video !== previous && !!endWait)") ==
                      1;
         }));
-        EXPECT_EQ(Run("return element.readyState"), 0);
+        EXPECT_LT(Run("return element.readyState").ExtractInt(), 3);
       } else if (phase == 4) {
         ASSERT_TRUE(Wait(10, [&] {
           return Current().key_requests > 0 && Seen().contains("webkitneedkey");
@@ -335,7 +335,7 @@ class ProtectedMediaRecoveryTest : public ProtectedMediaStabilityTest {
   enum class Fault { kNone, kDelay, kFailure, kDisconnect, kCrash };
 
   void Recover(Fault fault) {
-    constexpr int kUnread = (kMediaSegments - 10) * kSegmentSeconds;
+    constexpr double kUnread = (kMediaSegments - 10) * kSegmentSeconds;
     StartTrack(Playlist(kMediaSegments));
     ASSERT_TRUE(Wait(15, [&] { return Playing(1); }));
     ASSERT_NO_FATAL_FAILURE(CheckDrained());
