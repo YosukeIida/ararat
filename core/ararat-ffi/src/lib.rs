@@ -1114,6 +1114,20 @@ impl WorkspaceStore {
         self.store.flush().map_err(Into::into)
     }
 
+    pub fn session_storage_rows(&self, directory: String) -> HashMap<String, String> {
+        if self.private { return HashMap::new(); }
+        let ws = self.workspace.lock().unwrap();
+        let pending: BTreeSet<_> = ws.history_purges.values()
+            .filter(|(p, _, _)| p.directory() == directory).map(|(_, id, _)| id).collect();
+        ws.items.iter().filter_map(|(id, item)| {
+            let ItemKind::Tab { url, .. } = &item.kind else { return None };
+            if !matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) ||
+                ws.is_archived(id) || pending.contains(id) || ws.item_profile_is_blocked(id) ||
+                ws.item_profile(id)?.directory() != directory { return None; }
+            Some((id.clone(), url.clone()))
+        }).collect()
+    }
+
     pub fn pending_history_purges(&self) -> Result<Vec<HistoryPurge>, CoreError> {
         let workspace = self.workspace.lock().unwrap();
         if workspace.history_purges.is_empty() || !self.sync_page_changes.lock().unwrap().closed.is_empty() {
