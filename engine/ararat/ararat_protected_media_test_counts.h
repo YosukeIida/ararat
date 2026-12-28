@@ -17,6 +17,8 @@ struct Counts {
   size_t key_requests = 0;
   size_t key_timers = 0;
   size_t fetches = 0;
+  size_t hosts = 0;
+  size_t players = 0;
 
   bool operator==(const Counts&) const = default;
 };

@@ -16,6 +16,7 @@
 #include "ararat/core/ararat_protected_media.mojom.h"
 #include "ararat/core/ararat_protected_media_audio_renderer.h"
 #include "ararat/core/ararat_protected_media_demuxer.h"
+#include "ararat/core/ararat_protected_media_instances.h"
 #include "ararat/core/ararat_protected_media_sites.h"
 #include "base/base64.h"
 #include "base/functional/bind.h"
@@ -104,6 +105,8 @@ class PlaylistReader {
                            base::Base64Encode(stream->data())})));
   }
 
+  [[no_unique_address]] CountMediaInstance<&ProtectedMediaInstances::readers>
+      count_;
   base::SequenceBound<media::HlsDataSourceProvider> source_;
   DoneCallback done_;
   base::WeakPtrFactory<PlaylistReader> weak_factory_{this};
@@ -152,7 +155,10 @@ class ProtectedMediaFrame
  private:
   explicit ProtectedMediaFrame(content::RenderFrame* frame)
       : content::RenderFrameObserver(frame),
-        content::RenderFrameObserverTracker<ProtectedMediaFrame>(frame) {}
+        content::RenderFrameObserverTracker<ProtectedMediaFrame>(frame) {
+    if (g_media_instances_for_testing)
+      g_media_instances_for_testing->bind(frame);
+  }
 
   void OnDestruct() override { delete this; }
 
@@ -217,6 +223,8 @@ class OutsideProtectedDocuments : public media::KeySystemInfo {
 
  private:
   const base::WeakPtr<ProtectedMediaFrame> frame_;
+  [[no_unique_address]] CountMediaInstance<
+      &ProtectedMediaInstances::key_systems> count_;
   const std::unique_ptr<media::KeySystemInfo> info_;
 };
 
@@ -267,6 +275,8 @@ class FairPlayInProtectedDocuments : public media::KeySystemInfo {
   }
 
  private:
+  [[no_unique_address]] CountMediaInstance<
+      &ProtectedMediaInstances::key_systems> count_;
   const base::WeakPtr<ProtectedMediaFrame> frame_;
 };
 
@@ -318,6 +328,8 @@ class ProtectedMediaCdmFactory : public media::CdmFactory {
 
  private:
   const base::WeakPtr<ProtectedMediaFrame> frame_;
+  [[no_unique_address]] CountMediaInstance<
+      &ProtectedMediaInstances::cdm_factories> count_;
   const std::unique_ptr<media::CdmFactory> other_;
 };
 
@@ -340,6 +352,8 @@ class ProtectedMediaRendererFactory : public media::RendererFactory {
   }
 
  private:
+  [[no_unique_address]] CountMediaInstance<&ProtectedMediaInstances::factories>
+      count_;
   const scoped_refptr<DemuxerSlot> demuxer_;
 };
 

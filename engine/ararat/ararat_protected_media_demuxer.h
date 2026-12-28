@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "ararat/core/ararat_protected_media.mojom.h"
+#include "ararat/core/ararat_protected_media_instances.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "media/base/demuxer.h"
@@ -76,6 +77,8 @@ class ProtectedMediaDemuxer : public media::Demuxer,
  private:
   class Stream;
 
+  [[no_unique_address]] CountMediaInstance<&ProtectedMediaInstances::demuxers>
+      count_;
   mojo::PendingRemote<mojom::ProtectedMediaPlayer> pending_player_;
   mojo::PendingReceiver<mojom::ProtectedMediaPlayerClient> pending_client_;
   mojo::Remote<mojom::ProtectedMediaPlayer> player_;
