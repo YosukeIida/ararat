@@ -4,7 +4,7 @@ title: タブが多いときの最初の同期を速くする
 status: In Progress
 assignee: []
 created_date: '2026-12-17T12:24:53Z'
-updated_date: '2026-12-28T15:27:25Z'
+updated_date: '2026-12-28T15:45:53Z'
 labels: []
 dependencies: []
 priority: medium
@@ -40,4 +40,6 @@ ordinal: 82000
 2026-12-28: 直しが届いた（first-sync-rows，6ba3ad67c．Rust 1,406 件合格）．20,000 タブの公開は 67.5 → 43.6 秒，作る側の合計は 80.3 → 52.6 秒（負荷のある時の計測）．目標の半減には届かない．残りは State の複製と，commit から有効化までの 12.7 秒．普段の件数では困らないので，ここで区切るかはレビューの後に決める．保存に触るので first-sync-rows-review（Claude medium）
 
 2026-12-29: レビュー（first-sync-rows-review）は統合してよい（止める指摘 0 件．使い回し 8,265 回と乱数 10 本で不一致 0）．要の行を守る試験を reference-reuse-tests（Codex medium）が足している．入れたら 0.0.16 の束へ．目標の半減には届かない（-35%）が，普段の件数では困らないので，ここで区切る
+
+2026-12-29: 要の行を守る試験 3 件が届いた（reference-reuse-tests，85112d288．外すと落ちる事を確認．core 1,409 件合格）．0.0.16 の束の全試験が終わったら合流する．#1 は今の版では不要（各項目を 1 回しか取らない），#2 は docs/sync-speed.ja.md の表，#3 はレビューで確認
 <!-- SECTION:NOTES:END -->
