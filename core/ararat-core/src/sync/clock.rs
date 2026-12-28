@@ -30,10 +30,6 @@ impl Sample {
         self.relay_millis.checked_add(age)
     }
 
-    pub fn captured_minute(&self, reading: Option<&Reading>) -> u64 {
-        self.captured_millis(reading) / 60_000
-    }
-
     pub(super) fn captured_millis(&self, reading: Option<&Reading>) -> u64 {
         let Some(reading) = reading.filter(|r| r.boot == self.reading.boot) else {
             return self.relay_millis;
@@ -48,9 +44,19 @@ impl Sample {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub(super) enum Stamp {
-    Captured(Reading),
-    Recovered(u64),
+#[test]
+fn continuous_relay_time_corrects_captured_millis_and_expires_on_reboot() {
+    let reading = |boot, millis| Reading {
+        boot: String::from(boot),
+        monotonic_millis: millis,
+    };
+    let sample = Sample {
+        reading: reading("new", 100_000),
+        relay_millis: 660_000,
+    };
+    assert_eq!(sample.captured_millis(Some(&reading("new", 99_999))), 659_999);
+    assert_eq!(sample.captured_millis(Some(&reading("old", 1_000_000))), 660_000);
+    assert_eq!(sample.now(&reading("new", 160_000)), Some(720_000));
+    assert_eq!(sample.now(&reading("new", 400_001)), None);
+    assert_eq!(sample.now(&reading("old", 160_000)), None);
 }

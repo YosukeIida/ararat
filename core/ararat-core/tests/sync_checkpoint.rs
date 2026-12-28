@@ -282,8 +282,9 @@ fn version_twelve_resets_old_log_and_accepts_the_first_new_receipt() {
         assert!(!db.sync_enabled());
         assert_eq!(records(&sql), before);
         assert!(pins.legacy.lock().unwrap().is_none());
-        assert!(db.pending_sync_reset().unwrap().is_none());
-        assert_eq!(db.sync_replacement_device().unwrap(), None);
+        assert!(!db.replica_active());
+        assert_eq!(sql.query_row("SELECT count(*) FROM sync_reset", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert!(pins.slot.lock().unwrap().is_none());
         assert!(db.sync_update_notice().unwrap());
         assert_eq!(
             sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))

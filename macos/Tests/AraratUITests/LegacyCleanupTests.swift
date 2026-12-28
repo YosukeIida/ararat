@@ -116,8 +116,10 @@ func legacyResetDoesNotRestartOrRemoveKeys() async throws {
         _ = try WorkspaceStore.openSyncPinsFixture(path: root.appendingPathComponent("live.sqlite").path, platform: pins)
         let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
         _ = try store.createSpaceInProfile(windowId: "w", name: "Kept", spaceId: "kept", directory: "Default")
-        try store.beginSyncResetFixture(pins: #require(try pins.pinRead()), manifest: keys.manifest())
     }
+    let manifest = try keys.manifest()
+    let hex = manifest.map { String(format: "%02x", $0) }.joined()
+    try SyncPinsCheck.execute(path, "INSERT INTO sync_reset VALUES (1, X'\(hex)')")
     for stop in [true, false] {
         let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
         legacy.interrupt = stop ? .group : nil
@@ -128,7 +130,7 @@ func legacyResetDoesNotRestartOrRemoveKeys() async throws {
         await withCheckedContinuation { done in
             sync.perform({ $0.retry() }) { _ in done.resume() }
         }
-        #expect(try store.pendingSyncResetFixture() != nil)
+        #expect(try SyncPinsCheck.query(path, "SELECT manifest FROM sync_reset") == manifest)
         #expect(try pins.pinRead() != nil)
         #expect(store.snapshot(windowId: "w").spaces.contains { $0.id == "kept" })
         #expect(try Data(contentsOf: backups) == Data([7]))

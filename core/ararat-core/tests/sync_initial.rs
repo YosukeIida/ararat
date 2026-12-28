@@ -493,7 +493,7 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
         .create_space("owner", "Same Space", "another-space")
         .unwrap();
 
-    let initial = initial::preview(epoch.group(), &local, &state, &Choices::default()).unwrap();
+    let initial = initial::replica_preview(epoch.group(), &local, &Choices::default(), &state, None).unwrap();
     assert!(initial.added.contains(&Key::v1("space", "another-space")));
     assert!(initial.added.contains(&Key::v1("item", "distinct-arc-id")));
     assert!(
@@ -530,7 +530,7 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
             .collect(),
         ..Default::default()
     };
-    let accepted = initial::preview(epoch.group(), &local, &state, &keep_both).unwrap();
+    let accepted = initial::replica_preview(epoch.group(), &local, &keep_both, &state, None).unwrap();
     assert!(accepted.ready());
     assert_ne!(accepted.mapping.id(&selected), selected);
     assert!(
@@ -550,13 +550,13 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
     });
     assert!(matches!(page.kind, ItemKind::Tab { .. }));
     let split_lifecycle =
-        initial::preview(epoch.group(), &archived, &state, &Choices::default()).unwrap();
+        initial::replica_preview(epoch.group(), &archived, &Choices::default(), &state, None).unwrap();
     assert_ne!(split_lifecycle.mapping.id(&selected), selected);
     let excluded = Choices {
         keep_local: BTreeSet::from([Key::v1("item", &selected)]),
         ..Default::default()
     };
-    let private_copy = initial::preview(epoch.group(), &remote, &state, &excluded).unwrap();
+    let private_copy = initial::replica_preview(epoch.group(), &remote, &excluded, &state, None).unwrap();
     assert_ne!(private_copy.mapping.id(&selected), selected);
     assert!(
         private_copy
@@ -580,7 +580,7 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
         spaces: BTreeMap::from([("distinct-space-id".into(), "arc-space".into())]),
         ..Default::default()
     };
-    let matched = initial::preview(epoch.group(), &distinct, &state, &choices).unwrap();
+    let matched = initial::replica_preview(epoch.group(), &distinct, &choices, &state, None).unwrap();
     assert_eq!(
         matched.matched_spaces,
         [("distinct-space-id".into(), "arc-space".into())]
@@ -609,7 +609,7 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
         }],
         ..Default::default()
     };
-    let rebound = initial::preview(epoch.group(), &renamed_profile, &state, &choices).unwrap();
+    let rebound = initial::replica_preview(epoch.group(), &renamed_profile, &choices, &state, None).unwrap();
     assert!(rebound.ready());
     assert!(rebound.rebound.contains(&Key::v1("space", "arc-space")));
     assert!(rebound.rebound.contains(&Key::v1("item", &selected)));
@@ -628,7 +628,7 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
     );
     apply(&mut changed, &epoch, &deletion, NOW + 1);
     let requires_approval =
-        initial::preview(epoch.group(), &remote, &changed, &Choices::default()).unwrap();
+        initial::replica_preview(epoch.group(), &remote, &Choices::default(), &changed, None).unwrap();
     assert_ne!(
         requires_approval.approved_content,
         private_copy.approved_content
@@ -666,19 +666,21 @@ fn preflight_excludes_an_entire_split_when_individually_small_panes_cannot_fit_t
         .collect();
     for op in &updates { workspace.apply(op); }
     db.write_confirmed(updates).unwrap();
-    let preview = initial::preview([0; 16], &workspace, &LogState::default(), &Choices::default()).unwrap();
+    let preview = initial::creator_preview([0; 16], &workspace, &Choices::default()).unwrap();
     let review = preview.review().unwrap();
     let rows = review["oversized"].as_array().unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 5);
     assert!(rows.iter().all(|row| row["allowed"] == false));
     let oversized = preview.too_large;
     assert_eq!(oversized, BTreeSet::from([
         Key::v1("item", &first),
         Key::v1("item", &second),
         Key::v1("item", &split.split),
+        Key::v1("last_selected", &first),
+        Key::v1("last_selected", &second),
     ]));
-    let excluded = initial::preview([0; 16], &workspace, &LogState::default(), &Choices {
-        keep_local: oversized, ..Default::default()
+    let excluded = initial::creator_preview([0; 16], &workspace, &Choices {
+        keep_local: oversized.into_iter().filter(|key| key.kind == "item").collect(), ..Default::default()
     }).unwrap();
     for id in [&first, &second] {
         assert!(excluded.local_only.contains(&Key::v1("last_selected", &excluded.mapping.id(id))));
@@ -739,7 +741,7 @@ fn matching_arc_order_needs_no_question_or_edit() {
     }
     let state = shared_state(&epoch, &frozen);
     for ws in [&frozen, &local] {
-        let p = initial::preview(epoch.group(), ws, &state, &Choices::default()).unwrap();
+        let p = initial::replica_preview(epoch.group(), ws, &Choices::default(), &state, None).unwrap();
         eprintln!(
             "questions {} batches {} added {:?}",
             p.conflicts.len(),

@@ -1,3 +1,5 @@
+#[cfg(test)]
+use super::merge::LogState;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -11,7 +13,7 @@ use super::{
     Result,
     crypto::digest,
     invalid,
-    merge::{LogState, State},
+    merge::State,
     records::{self, Body, ItemBody, ItemBodyKind, Projection, Target},
     wire::{self, Clock, Digest, Dot, Head, Key, LOG_LIMIT, Log, MAX_MEMBERS, Operation, Verb},
 };
@@ -338,32 +340,6 @@ pub(super) fn remote_records(state: &super::merge::State) -> Projection {
         .collect()
 }
 
-pub fn preview(
-    group: wire::Group,
-    local: &Workspace,
-    remote: &LogState,
-    choices: &Choices,
-) -> Result<Preview> {
-    preview_with_mapping(group, local, remote, choices, None, &HeldKeys::default())
-}
-
-#[derive(Default)]
-pub(super) struct HeldKeys {
-    pub blocked: BTreeSet<Key>,
-    pub review: BTreeSet<Key>,
-}
-
-pub(super) fn preview_with_mapping(
-    group: wire::Group,
-    local: &Workspace,
-    remote: &LogState,
-    choices: &Choices,
-    previous: Option<&Preview>,
-    held: &HeldKeys,
-) -> Result<Preview> {
-    preview_state(group, local, remote, choices, previous, held, Some(remote.heads()), None, BTreeSet::new())
-}
-
 #[derive(Default)]
 pub(super) struct Rejoin {
     remove_or_archive: usize,
@@ -490,9 +466,6 @@ fn preview_state(
     local: &Workspace,
     remote: &super::merge::State,
     choices: &Choices,
-    previous: Option<&Preview>,
-    held: &HeldKeys,
-    heads: Option<Vec<Head>>,
     previous_state: Option<&State>,
     saved_local: BTreeSet<Key>,
 ) -> Result<Preview> {
@@ -514,7 +487,7 @@ fn preview_state(
     }
     for (old, new) in &mut choices.kept {
         let from = ProfileId(wire::unhex(old)?);
-        if heads.is_some() || !remote_refs.retired.contains(old)
+        if !remote_refs.retired.contains(old)
             || !local.bound_directory(from).is_some_and(|dir| local.is_regular_profile(dir))
             || choices.profiles.contains_key(old) || wire::hex(&from.0) != *old
         {
@@ -535,11 +508,7 @@ fn preview_state(
     }
     let remote_spaces = spaces(&shown)?;
     let remote_owners = owners(&remote_spaces, remote_items);
-    let prior = previous.map(|p| &p.mapping);
-    let mut source = match previous {
-        Some(p) => p.source.iter().cloned().collect(),
-        None => records::project(local)?,
-    };
+    let mut source = records::project(local)?;
     choices.keep_local.retain(|key| source.contains_key(key));
     let is_split = |key: &Key| key.kind == "item"
         && local.items.get(&key.id).is_some_and(|item| matches!(item.kind, ItemKind::Split { .. }));
@@ -601,31 +570,6 @@ fn preview_state(
     }
     let review_local = local;
     let mut original = source.clone();
-    let held: BTreeSet<_> = held.blocked.iter().filter(|key| {
-        remote.opaque_key(key)
-            || previous.is_none_or(|preview| preview.held.contains(*key))
-                && remote.winning().contains_key(*key)
-    }).chain(&held.review).cloned().collect();
-    let missing: Vec<_> = held.iter().filter(|key| {
-        matches!(key.kind.as_str(), "item" | "space")
-            && source.contains_key(*key) && !shown.contains_key(*key)
-    }).collect();
-    let mut repaired;
-    let local = if missing.is_empty() {
-        local
-    } else {
-        repaired = local.clone();
-        for key in missing {
-            if let Some(op) = records::deletion(local, key) {
-                repaired.apply(&op);
-            }
-            source.remove(key);
-            source.remove(&Key::v1("last_selected", &key.id));
-        }
-        repaired.repair_tree();
-        source.extend(records::project(&repaired)?);
-        &repaired
-    };
     let mut detached = source.clone();
     adjust_archive(local, &mut detached, &Projection::new(), &BTreeSet::new())?;
     for (key, raw) in &mut source {
@@ -763,7 +707,7 @@ fn preview_state(
         .keys()
         .filter(|key| !original_exclusions.contains(*key))
     {
-        let loses_schema = !held.contains(key) && remote.opaque_key(key);
+        let loses_schema = remote.opaque_key(key);
         let retired_binding = key.kind == "profile_name"
             && shown.contains_key(&Key::v1("profile_deletion", &mapping.profile(&key.id)));
         if retired_binding && !loses_schema
@@ -799,9 +743,6 @@ fn preview_state(
         if original_exclusions.contains(&Key::v1("space", id)) {
             continue;
         }
-        let prior_space = prior
-            .and_then(|map| map.ids.get(id))
-            .filter(|mapped| remote_spaces.contains_key(*mapped));
         let profile = mapping.profile(&space.profile);
         if choices.kept.contains_key(&space.profile) {
             continue;
@@ -820,7 +761,7 @@ fn preview_state(
             && let Some((shared, _)) = remote_spaces
                 .iter()
                 .filter(|(_, candidate)| candidate.profile == profile)
-                .min_by_key(|(key, candidate)| (prior_space != Some(*key), &candidate.order, *key))
+                .min_by_key(|(key, candidate)| (&candidate.order, *key))
             && !local_spaces.contains_key(shared)
         {
             matched.insert(id.clone(), shared.clone());
@@ -830,7 +771,6 @@ fn preview_state(
         let target = choices
             .spaces
             .get(id)
-            .or(prior_space)
             .or_else(|| remote_spaces.contains_key(id).then_some(id));
         if let Some(target) = target {
             let body = remote_spaces
@@ -904,7 +844,7 @@ fn preview_state(
         }
         mapping.ids.insert(id.clone(), mapped);
     }
-    if heads.is_none() && !local.routing_rules.is_empty() {
+    if !local.routing_rules.is_empty() {
         let targets = super::merge::References::new(&source.iter().filter(|(k, _)| k.kind == "space").map(|(k, v)| (k, v.as_slice())).collect())?;
         for (key, raw) in original.iter_mut().filter(|(k, _)| k.kind == "routing_rule") {
             if let Some(Body::RoutingRule(mut rule)) = records::parse(key, raw)?
@@ -919,7 +859,7 @@ fn preview_state(
             }
         }
     }
-    let local_changes = rebind_keys(&local_rebind, &local_owners, if heads.is_none() { &original } else { &source })?;
+    let local_changes = rebind_keys(&local_rebind, &local_owners, &original)?;
     mapping.record_profiles = local_changes
         .into_iter()
         .map(|(key, (_, profile))| (key, profile))
@@ -999,19 +939,12 @@ fn preview_state(
         }
     }
     for (id, item) in &local_items {
-        if held.contains(&Key::v1("item", id)) { continue; }
         if rejoin.verified.contains(id) && !collision_ids.contains(id) { continue; }
         let mut parent = Some(id.as_str());
         let mut seen = BTreeSet::new();
         while let Some(related) = parent.filter(|value| seen.insert(*value)) {
             if collision_ids.contains(related) {
-                let assigned = prior
-                    .and_then(|map| map.ids.get(id))
-                    .filter(|assigned| {
-                        *assigned != id && !deleted.contains(&Key::v1("item", assigned))
-                    })
-                    .cloned()
-                    .unwrap_or_else(|| fresh(id, group, &mut occupied));
+                let assigned = fresh(id, group, &mut occupied);
                 mapping.ids.insert(id.clone(), assigned);
                 break;
             }
@@ -1085,14 +1018,13 @@ fn preview_state(
     let mut remapped = Projection::new();
     let mut local_only = BTreeSet::new();
     for (key, body) in &source {
-        if held.contains(key) { continue; }
         if key.kind == "space" && use_shared.contains(&key.id) {
             continue;
         }
         let new_item = key.kind == "item" && mapping.ids.contains_key(&key.id);
         let body = if new_item {
             &detached[key]
-        } else if heads.is_none() && key.kind == "routing_rule" {
+        } else if key.kind == "routing_rule" {
             &original[key]
         } else {
             body
@@ -1265,11 +1197,7 @@ fn preview_state(
         .iter()
         .map(|(key, (space, _))| (key.clone(), space.clone()))
         .collect();
-    let (batches, mut too_large) = if heads.is_some() {
-        prepare_batches(&additions, &shown, &groups)?
-    } else {
-        replica_batches(&additions, &shown, &groups, (!choices.kept.is_empty()).then_some(remote_items), remote)?
-    };
+    let (batches, mut too_large) = replica_batches(&additions, &shown, &groups, (!choices.kept.is_empty()).then_some(remote_items), remote)?;
     too_large.extend(implicit.difference(&original_exclusions).cloned());
     if !choices.kept.is_empty() {
         for key in &implicit {
@@ -1285,19 +1213,17 @@ fn preview_state(
         super::merge::validate_initial(&shown, &batches)?;
     }
     let mut kept_profiles = BTreeMap::new();
-    if heads.is_none() {
-        for directory in before_rejoin.profile_directories() {
-            let Some(id) = before_rejoin.logical_profile_id(directory) else { continue };
-            let old = wire::hex(&id.0);
-            if remote_refs.retired.contains(&old) && !choices.profiles.contains_key(&old) {
-                let others = before_rejoin.profile_directories().into_iter()
-                    .filter(|d| *d != directory).map(|d| before_rejoin.profile_display_name(d));
-                let name = before_rejoin.profile_display_name(directory);
-                kept_profiles.insert(old, review::KeptProfile {
-                    label: crate::model::profile_label(directory, name, others),
-                    ..Default::default()
-                });
-            }
+    for directory in before_rejoin.profile_directories() {
+        let Some(id) = before_rejoin.logical_profile_id(directory) else { continue };
+        let old = wire::hex(&id.0);
+        if remote_refs.retired.contains(&old) && !choices.profiles.contains_key(&old) {
+            let others = before_rejoin.profile_directories().into_iter()
+                .filter(|d| *d != directory).map(|d| before_rejoin.profile_display_name(d));
+            let name = before_rejoin.profile_display_name(directory);
+            kept_profiles.insert(old, review::KeptProfile {
+                label: crate::model::profile_label(directory, name, others),
+                ..Default::default()
+            });
         }
     }
     if !kept_profiles.is_empty() {
@@ -1376,7 +1302,7 @@ fn preview_state(
         &mapping,
         &choices,
         review_version(&original, Some(review_local))?,
-        &held,
+        BTreeSet::<Key>::new(),
         &rejoin.removed,
         &rejoin.stranded,
         &rejoin.restored,
@@ -1396,7 +1322,7 @@ fn preview_state(
         saved_local,
         rejoin,
         kept_profiles,
-        held,
+        held: BTreeSet::new(),
         empty_spaces: use_shared.into_iter().cloned().collect(),
         choices,
         meet_removed: deleted.contains(&Key::v1(
@@ -1404,7 +1330,7 @@ fn preview_state(
             crate::storage::INITIAL_MEET_RULE_ID,
         )),
         approved_content,
-        heads: heads.unwrap_or_default(),
+        heads: Vec::new(),
         mapping,
         conflicts,
         local_only,
@@ -2195,7 +2121,7 @@ pub fn creator_preview(
     replica_preview(group, local, choices, &super::merge::State::default(), None)
 }
 
-pub(super) fn replica_preview(
+pub fn replica_preview(
     group: wire::Group,
     local: &Workspace,
     choices: &Choices,
@@ -2216,9 +2142,6 @@ pub(super) fn review_workspace(
         &repaired,
         state,
         choices,
-        None,
-        &HeldKeys::default(),
-        None,
         previous_state,
         saved,
     )
@@ -2530,27 +2453,17 @@ fn second_approval_places_the_local_space_between_updated_neighbours() {
     let mut shared = local.clone();
     shared.spaces.remove(1);
     let mut state = LogState::default();
-    let mut previous = None;
     for (seq, lo, hi) in [(1, "A", "B"), (2, "X", "Y")] {
         shared.spaces[0].order = lo.into();
         shared.spaces[1].order = hi.into();
         publish_for_preview(&mut state, &shared, seq);
-        let p = preview_with_mapping(
-            [1; 16],
-            &local,
-            &state,
-            &Choices::default(),
-            previous.as_ref(),
-            &HeldKeys::default(),
-        )
-        .unwrap();
+        let p = replica_preview([1; 16], &local, &Choices::default(), &state, None).unwrap();
         assert!(p.ready(), "{:?}", p.conflicts);
         let spaces: Vec<_> = p.batches.iter().flatten().filter(|op| op.key.kind == "space").collect();
         assert_eq!(spaces.len(), 1);
         assert_eq!(spaces[0].key.id, "x");
         let body: records::SpaceBody = serde_json::from_slice(spaces[0].body.as_ref().unwrap()).unwrap();
         assert!(lo < body.order.as_str() && body.order.as_str() < hi);
-        previous = Some(p);
     }
 }
 
@@ -2716,14 +2629,14 @@ fn first_sync_keeps_the_chosen_position_after_moving_to_another_list() {
         }
         let mut state = LogState::default();
         publish_for_preview(&mut state, &shared, 1);
-        let question = preview([1; 16], &local, &state, &Choices::default()).unwrap();
+        let question = replica_preview([1; 16], &local, &Choices::default(), &state, None).unwrap();
         assert!(question.conflicts.iter().any(|c| c.key.id == row && c.field == "membership"), "{case}: {:?}", question.conflicts);
         for (choice, expected) in [(Choice::Remote, &shared), (Choice::Local, &local)] {
             let mut choices = question.choices.clone();
             choices.values.extend(question.conflicts.iter().map(|c| Resolution {
                 key: c.key.clone(), field: c.field.clone(), choice: choice.clone(),
             }));
-            let result = preview([1; 16], &local, &state, &choices).unwrap();
+            let result = replica_preview([1; 16], &local, &choices, &state, None).unwrap();
             assert!(result.ready(), "{case}: {:?}", result.conflicts);
             let mut merged = remote_records(&state);
             for op in result.batches.iter().flatten() {

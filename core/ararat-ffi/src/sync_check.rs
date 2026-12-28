@@ -93,14 +93,6 @@ impl WorkspaceStore {
         Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(),
         archive_installs: Default::default(), join_download: Default::default(), sync_page_changes: Default::default() }))
     }
-
-    pub fn begin_sync_reset_fixture(&self, pins: Vec<u8>, manifest: Vec<u8>) -> Result<(), CoreError> {
-        Ok(self.store.begin_sync_reset(pins, manifest)?)
-    }
-
-    pub fn pending_sync_reset_fixture(&self) -> Result<Option<Vec<u8>>, CoreError> {
-        Ok(self.store.pending_sync_reset()?)
-    }
 }
 
 #[cfg(test)]

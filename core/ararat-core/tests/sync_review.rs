@@ -5,7 +5,7 @@ use ararat_core::{
     model::*,
     storage::Store,
     sync::{
-        initial::{Choice, Choices, Preview, Resolution, preview},
+        initial::{Choice, Choices, Preview, Resolution, replica_preview},
         merge::LogState,
         records::project,
         wire::*,
@@ -85,7 +85,7 @@ fn pair(l: &Workspace, r: &Workspace) -> Choices {
     c
 }
 fn run(l: &Workspace, s: &LogState, c: &Choices) -> Result<Preview, String> {
-    preview(fixture().0.group(), l, s, c).map_err(|e| e.0)
+    replica_preview(fixture().0.group(), l, c, s, None).map_err(|e| e.0)
 }
 fn res(c: &mut Choices, key: &Key, field: &str, choice: Choice) {
     c.values.push(Resolution {
@@ -825,12 +825,16 @@ fn a_single_difference_keeps_the_joining_space_and_requires_profile_selection() 
 }
 
 #[test]
-fn a_rule_for_another_profiles_space_cannot_be_approved() {
+fn a_rule_for_another_profiles_space_uses_the_most_recent_space() {
     use ararat_core::routing::{Destination, SpaceTarget};
     let mut local = arc();
     local.routing_rules.get_mut("ararat-default-google-meet").unwrap().rule.destination =
         Destination::Space(SpaceTarget::Space("space-home".into()));
-    assert!(run(&local, &LogState::default(), &Choices::default()).is_err());
+    let preview = run(&local, &LogState::default(), &Choices::default()).unwrap();
+    let batches: Vec<Vec<Operation>> = serde_json::from_value(serde_json::to_value(preview).unwrap()["batches"].take()).unwrap();
+    let rule = batches.iter().flatten().find(|op| op.key.id == "ararat-default-google-meet").unwrap();
+    let body: serde_json::Value = serde_json::from_slice(rule.body.as_ref().unwrap()).unwrap();
+    assert_eq!(body["destination"]["type"], "most_recent");
 }
 
 #[test]
