@@ -609,7 +609,11 @@ func tabAndRightArrowNoLongerAcceptACompletion() throws {
 
 @Test @MainActor
 func arrowsConfirmUnconvertedTextAndMoveOnceInTheUpdatedResults() throws {
-    for (text, code, expected) in [("ものりしっく", UInt16(125), 1), (String(repeating: "ながいぶん", count: 100), UInt16(126), 2)] {
+    let typed: [NSAttributedString.Key: Any] = [.underlineStyle: NSUnderlineStyle.thick.rawValue]
+    let live: [NSAttributedString.Key: Any] = [.underlineStyle: NSUnderlineStyle.single.rawValue, .markedClauseSegment: 0]
+    let long = String(repeating: "ながいぶん", count: 100)
+    for (text, attributes, code, expected) in [("ものりしっく", typed, UInt16(125), 1), (long, typed, 126, 2),
+                                               ("モノリシック", live, 125, 1), (long, live, 126, 2)] {
         let store = FakeCommandBarStore()
         let query = "前" + text
         let rows = [barRow(query, target: .searchTerms(terms: query)),
@@ -619,7 +623,7 @@ func arrowsConfirmUnconvertedTextAndMoveOnceInTheUpdatedResults() throws {
         defer { _ = window }
         let editor = try #require(view.field.currentEditor() as? NSTextView)
         editor.insertText("前")
-        let mark = NSAttributedString(string: text, attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue])
+        let mark = NSAttributedString(string: text, attributes: attributes)
         editor.setMarkedText(mark, selectedRange: NSRange(location: mark.length, length: 0), replacementRange: editor.selectedRange())
         #expect(controller.query == query)
         controller.update(query: "前")
@@ -636,13 +640,13 @@ func arrowsConfirmUnconvertedTextAndMoveOnceInTheUpdatedResults() throws {
 @Test @MainActor
 func conversionAndAmbiguousMarksKeepArrowsWithTheInputMethod() throws {
     let thin = NSAttributedString(string: "こん", attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue])
-    let thick = NSAttributedString(string: "こん", attributes: [.underlineStyle: NSUnderlineStyle.thick.rawValue])
+    let thick = NSAttributedString(string: "こん", attributes: [.underlineStyle: NSUnderlineStyle.thick.rawValue, .markedClauseSegment: 0])
     let clauses = NSMutableAttributedString(attributedString: thin)
     clauses.addAttribute(.markedClauseSegment, value: 0, range: NSRange(location: 0, length: 1))
     clauses.addAttribute(.markedClauseSegment, value: 1, range: NSRange(location: 1, length: 1))
     let end = NSRange(location: 2, length: 0)
     let cases: [(Any, NSRange, NSEvent.ModifierFlags)] = [
-        ("こん", end, []), (thick, end, []), (clauses, end, []),
+        ("こん", end, []), (thick, end, []), (thick, NSRange(location: 0, length: 2), []), (clauses, end, []),
         (thin, NSRange(location: 0, length: 2), []), (thin, NSRange(location: 1, length: 0), []),
         (thin, end, .shift), (thin, end, .option), (thin, end, .control), (thin, end, .command)
     ]

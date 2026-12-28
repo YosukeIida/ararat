@@ -176,8 +176,10 @@ final class CommandFieldEditor: NSTextView {
         let full = NSRange(location: 0, length: text.length)
         var range = NSRange()
         let attributes = text.attributes(at: 0, longestEffectiveRange: &range, in: full)
-        return range == full && attributes[.underlineStyle] as? Int == NSUnderlineStyle.single.rawValue
-            && (attributes[.markedClauseSegment] == nil || attributes[.markedClauseSegment] as? Int == 0)
+        guard range == full, let underline = attributes[.underlineStyle] as? Int else { return false }
+        let clause = attributes[.markedClauseSegment]
+        return underline == NSUnderlineStyle.thick.rawValue && clause == nil
+            || underline == NSUnderlineStyle.single.rawValue && (clause == nil || clause as? Int == 0)
     }
 
     override func keyDown(with event: NSEvent) {

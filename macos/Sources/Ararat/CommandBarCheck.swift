@@ -181,7 +181,7 @@ extension Runtime {
       editor.insertText(query, replacementRange: editor.markedRange())
       commandBarConditions["marked_commit"] = !editor.hasMarkedText() && editor.string == query
         && bar.query == query && bar.result.rows == rows && bar.selectedIndex == selection && bar.queryGeneration == generation
-      let raw = NSAttributedString(string: query, attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue])
+      let raw = NSAttributedString(string: query, attributes: [.underlineStyle: NSUnderlineStyle.thick.rawValue])
       editor.setMarkedText(raw, selectedRange: NSRange(location: raw.length, length: 0), replacementRange: NSRange(location: 0, length: raw.length))
       let suggestion = Suggestion(title: "どらえもん 映画", subtitle: "", url: nil, key: nil,
                                   target: .searchTerms(terms: "どらえもん 映画"), score: 0)
