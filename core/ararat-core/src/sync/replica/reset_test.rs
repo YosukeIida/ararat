@@ -4453,6 +4453,52 @@ fn expiry_does_not_count_as_waiting_or_sealed_beside_an_edit() -> Result<()> {
 }
 
 #[test]
+fn receiving_a_space_deletion_releases_its_roots() -> Result<()> {
+    receive_space_change(Verb::Delete)
+}
+
+#[test]
+fn receiving_a_replacement_space_releases_its_old_root() -> Result<()> {
+    receive_space_change(Verb::Create)
+}
+
+fn receive_space_change(verb: Verb) -> Result<()> {
+    use crate::sync::{merge::{Dot, State}, wire::Clock};
+    let mut ws = Workspace::default();
+    ws.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
+    ws.profile_names.insert("Default".into(), crate::model::ProfileName { name: "Home".into(), user_renamed: true });
+    ws.create_space("w", "Home", "home").unwrap();
+    let first = Dot { epoch: 1, device: [3; 32], incarnation: [4; 16], seq: 1 };
+    let clock = Clock { millis: 1, counter: 0, device: first.device };
+    let key = Key::v1("space", "home");
+    let original = records::project(&ws)?;
+    let mut ops = Vec::new();
+    for (key, body) in original.clone() {
+        ops.extend(records::expand(&Operation { key, verb: Verb::Create, body: Some(body) }, None)?);
+    }
+    let empty = State::default();
+    let prior = empty.merged_verified(first, &[], clock, ops)?;
+    let mut cache = None;
+    let ids = original.keys().map(|key| key.id.clone()).collect();
+    prior.check_received_changes(&empty, &BTreeSet::from([clock]), &ids, &mut cache)?;
+
+    let body = if verb == Verb::Delete {
+        None
+    } else {
+        ws.spaces[0].pinned = "new-pinned".into();
+        Some(records::project(&ws)?.remove(&key).unwrap())
+    };
+    let change = Operation { key: key.clone(), verb, body };
+    let fields = records::expand(&change, Some(&original[&key]))?;
+    let next = Clock { millis: 2, ..clock };
+    let received = prior.merged_verified(Dot { seq: 2, ..first }, &[], next, fields)?;
+    let changed = BTreeSet::from([key.id.clone()]);
+    received.check_received_changes(&prior, &BTreeSet::from([next]), &changed, &mut cache)?;
+    assert_eq!(received.winning()[&key].operation.body, change.body);
+    Ok(())
+}
+
+#[test]
 fn movement_clock_needs_history_on_send_and_receive() -> Result<()> {
     use crate::sync::{merge::{Dot, State}, wire::{Clock, hex}};
     let mut ws = Workspace::default();
