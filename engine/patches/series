@@ -111,6 +111,7 @@ ararat/complete-blocked-google-bar.patch
 ararat/complete-blocked-requests.patch
 ararat/hide-ntp-customize-button.patch
 ararat/disable-keyless-safe-browsing.patch
+ararat/download-user-gesture.patch
 ararat/disable-ambient-sign-in.patch
 ararat/disable-code-sign-clone.patch
 ararat/safe-browsing-proto-path.patch

@@ -4809,7 +4809,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (!tab || tab.itemId) return NO;
   base::AutoReset<const GURL*> request(&content::g_ararat_requested_tab_url, &parsed_url);
   content::NavigationController::LoadURLParams params(parsed_url);
-  params.transition_type = ui::PAGE_TRANSITION_TYPED;
+  params.transition_type = static_cast<ui::PageTransition>(ui::PAGE_TRANSITION_TYPED | ui::PAGE_TRANSITION_FROM_ADDRESS_BAR);
   return contents->GetController().LoadURLWithParamsForResult(params).has_value();
 }
 
@@ -4829,7 +4829,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     if ([tab.liveId isEqualToString:target[@"live"]] && [tab.itemId isEqualToString:target[@"item"]]) {
       base::AutoReset<const GURL*> request(&content::g_ararat_requested_tab_url, &parsed_url);
       content::NavigationController::LoadURLParams params(parsed_url);
-      params.transition_type = ui::PAGE_TRANSITION_TYPED;
+      params.transition_type = static_cast<ui::PageTransition>(ui::PAGE_TRANSITION_TYPED | ui::PAGE_TRANSITION_FROM_ADDRESS_BAR);
       return contents->GetController().LoadURLWithParamsForResult(params).has_value();
     }
   }

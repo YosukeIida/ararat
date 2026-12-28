@@ -16,7 +16,9 @@ public struct DownloadEntry: Equatable, Identifiable {
     public let secondsRemaining: Int?
     public let status: String
     public let actions: [String]
-    fileprivate enum Outcome { case noResult, complete, failed, blocked }
+    public static let fileWarning = "Risky type · Keep or Delete?"
+    public var needsFileConfirmation: Bool { outcome == .fileWarning }
+    fileprivate enum Outcome { case noResult, complete, failed, blocked, fileWarning }
     fileprivate let outcome: Outcome
 
     public init?(_ value: [String: Any]) {
@@ -32,12 +34,14 @@ public struct DownloadEntry: Equatable, Identifiable {
         self.paused = paused
         self.start = start; self.received = received; self.total = total
         secondsRemaining = (value["secondsRemaining"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
-        self.status = status; self.actions = actions
+        self.actions = actions
         if state == 2 || value["scanning"] as? Bool == true { outcome = .noResult }
+        else if state == 0 && value["danger"] as? Int == 1 && actions.contains("keep") && actions.contains("discard") { outcome = .fileWarning }
         else if actions.contains("discard") || actions.contains("keep") || (state == 0 && !running && !paused) { outcome = .blocked }
         else if state == 3 { outcome = .failed }
         else if state == 1 { outcome = .complete }
         else { outcome = .noResult }
+        self.status = outcome == .fileWarning ? Self.fileWarning : status
     }
 }
 
@@ -50,7 +54,7 @@ final class DownloadResults {
 
 @MainActor
 public final class DownloadsModel {
-    public enum ResultMark { case complete, problem }
+    public enum ResultMark { case complete, problem, fileWarning }
     private let results: DownloadResults
     public private(set) var resultMark: ResultMark?
     public enum Progress: Equatable { case none, indeterminate, fraction(Double), paused(Double) }
@@ -73,7 +77,8 @@ public final class DownloadsModel {
                 let unseen = previous.map { $0.outcome != item.outcome || $0.unseen } ?? !item.restored
                 current[item.id] = (item.outcome, unseen)
                 guard unseen, item.outcome != .noResult else { continue }
-                if item.outcome != .complete { resultMark = .problem }
+                if item.needsFileConfirmation { resultMark = .fileWarning }
+                else if item.outcome != .complete && resultMark != .fileWarning { resultMark = .problem }
                 else if resultMark == nil { resultMark = .complete }
             }
             results.records[profile] = current

@@ -55,6 +55,25 @@ private func download(_ id: String, start: Double = 0, running: Bool = false, re
     #expect(received == ["one:cancel"])
 }
 
+@Test @MainActor func riskyFileTypeOffersKeepOrDeleteInsteadOfReportingFailure() throws {
+    let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
+    let model = DownloadsModel()
+    sidebar.setDownloadsModel(model)
+    var item = download("app.dmg", actions: ["keep", "discard"], state: 0)
+    item["danger"] = 1
+    model.update([item])
+    let row = DownloadRowView(item: try #require(model.items.first), model: model)
+    #expect(row.status.stringValue == "Risky type · Keep or Delete?")
+    #expect(row.actionButtons.map(\.title) == ["Keep", "Delete"])
+    #expect(sidebar.libraryButton.accessibilityValue() as? String == "Risky type · Keep or Delete?")
+    item["danger"] = 2
+    item["status"] = "Blocked: unsafe file"
+    model.update([item])
+    row.update(item: try #require(model.items.first))
+    #expect(row.status.stringValue == "Blocked: unsafe file")
+    #expect(row.actionButtons.last?.title == "Discard")
+}
+
 @Test @MainActor func libraryButtonOpensLibraryOnlyWhenTheListIsEmpty() {
     let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
     let model = DownloadsModel()
