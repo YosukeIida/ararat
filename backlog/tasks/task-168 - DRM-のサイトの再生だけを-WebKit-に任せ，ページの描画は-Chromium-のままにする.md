@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-28T19:38:47Z'
+updated_date: '2026-12-28T19:42:39Z'
 labels: []
 dependencies: []
 priority: medium
@@ -114,4 +114,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-29: 後半の確認用アプリを /Users/Shared/ararat-trial に置いた（ararat 84b6b25199d5，CDHash b41a0420…，公証済み）．owner の返事待ち
 
 2026-12-29: owner が後半（3 分より長い曲を 1 回，40 秒）を了解．t27t が確認用アプリを開き，owner が再生する
+
+2026-12-29: **段階 3 合格**．Spotify の曲が Ararat のタブの中で 10 秒を過ぎても途切れず再生できた（鍵 usable=1，約 124 秒，拒否なし，owner が音を確認）．記録: reports/protected-media-trial-4-record.txt．次は段階 4（消し方）と 5（設定と通知）．進めるかと，owner が決める 5 つを聞いている
 <!-- SECTION:NOTES:END -->
