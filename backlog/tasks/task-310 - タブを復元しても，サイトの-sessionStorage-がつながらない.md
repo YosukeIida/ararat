@@ -4,7 +4,7 @@ title: タブを復元しても，サイトの sessionStorage がつながらな
 status: In Progress
 assignee: []
 created_date: '2026-12-28T15:49:34Z'
-updated_date: '2026-12-28T16:03:04Z'
+updated_date: '2026-12-28T16:05:50Z'
 labels: []
 dependencies: []
 priority: low
@@ -27,4 +27,6 @@ TASK-307 のレビュー（reports/session-cookies-review-final.txt）から．�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-29: owner の「Low のものについても取り組み始めて良い」に基づき，Codex（session-storage，medium）に出した．0.0.16 には入れない
+
+2026-12-29: 決定: persistent ID は Chromium 側の既存の履歴ファイルに置く（DB と同期は変えない）．残すのは復元されるタブ（休止中を含む）だけで，Archive と閉じたタブは今と同じく消す．消すかどうかの大元は TASK-307 と同じ判定．閲覧データの消去が休止中の領域に届かない形では出さない
 <!-- SECTION:NOTES:END -->
