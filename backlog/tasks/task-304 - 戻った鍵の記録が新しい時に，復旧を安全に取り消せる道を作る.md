@@ -1,10 +1,10 @@
 ---
 id: TASK-304
 title: 戻った鍵の記録が新しい時に，復旧を安全に取り消せる道を作る
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-28T11:52:19Z'
-updated_date: '2026-12-28T17:25:32Z'
+updated_date: '2026-12-28T17:34:23Z'
 labels: []
 dependencies: []
 priority: low
@@ -33,4 +33,6 @@ TASK-301 のレビュー（reports/recovery-newer-pin-review-final.txt）から�
 2026-12-29: レビュー: 鍵とデータを失う道と，ほかの Mac を巻き戻す道は無し．抜けられない道が 1 つずつ残る（前からある）→ recovery-last-exits-2（Codex medium）．さらにまれな組み合わせは表に書いて区切る
 
 2026-12-29: レビューの 2 件の直しが届いた（recovery-last-exits-2，d51321c53．Rust 1,636 件合格）．直した差分の再レビュー中（recovery-last-review-2，Claude medium）
+
+2026-12-29: 再レビューは統合してよい（中継の 9 件と，core・ffi の復旧の試験が合格）．0.0.17 の束に入れた．さらにまれな 1 件は TASK-313．残り: Swift の SyncStatusTests と，束の全試験・全検査
 <!-- SECTION:NOTES:END -->

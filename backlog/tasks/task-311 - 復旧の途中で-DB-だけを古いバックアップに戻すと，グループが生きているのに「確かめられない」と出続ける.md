@@ -1,10 +1,10 @@
 ---
 id: TASK-311
 title: 復旧の途中で DB だけを古いバックアップに戻すと，グループが生きているのに「確かめられない」と出続ける
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-28T16:01:32Z'
-updated_date: '2026-12-28T17:25:33Z'
+updated_date: '2026-12-28T17:34:23Z'
 labels: []
 dependencies: []
 priority: low
@@ -32,4 +32,6 @@ TASK-306 のレビュー（reports/recovery-approval-review-final.txt）から�
 2026-12-29: レビュー: 鍵とデータを失う道と，ほかの Mac を巻き戻す道は無し．抜けられない道が 1 つずつ残る（前からある）→ recovery-last-exits-2（Codex medium）．さらにまれな組み合わせは表に書いて区切る
 
 2026-12-29: レビューの 2 件の直しが届いた（recovery-last-exits-2，d51321c53．Rust 1,636 件合格）．直した差分の再レビュー中（recovery-last-review-2，Claude medium）
+
+2026-12-29: 再レビューは統合してよい（中継の 9 件と，core・ffi の復旧の試験が合格）．0.0.17 の束に入れた．さらにまれな 1 件は TASK-313．残り: Swift の SyncStatusTests と，束の全試験・全検査
 <!-- SECTION:NOTES:END -->
