@@ -1,0 +1,15 @@
+--- a/chrome/browser/sessions/BUILD.gn
++++ b/chrome/browser/sessions/BUILD.gn
+@@ -305,3 +305,4 @@
+     sources = [
++      "//ararat/core/ararat_session_storage_browsertest.cc",
+       "better_session_restore_browsertest.cc",
+       "encrypted_session_storage_browsertest.cc",
+@@ -318,6 +319,7 @@
+       ":impl",
+       ":sessions",
+       ":test_support",
++      "//ararat/core:session_storage",
+       "//base",
+       "//chrome/browser/collaboration/messaging",
+       "//chrome/browser/page_content_annotations:extraction_service",

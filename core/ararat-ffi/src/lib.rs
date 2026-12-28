@@ -3245,6 +3245,25 @@ mod tests {
     }
 
     #[test]
+    fn session_restore_excludes_archived_and_not_yet_purged_tabs() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = WorkspaceStore::open(temp.path().join("workspace.sqlite").to_string_lossy().into_owned()).unwrap();
+        store.create_space("one".into(), "Work".into(), "work".into()).unwrap();
+        let url = "https://example.test/";
+        let item = store.create_tab("one".into(), url.into()).unwrap().selected_id.unwrap();
+        let rows = || store.session_storage_rows("Default".into());
+        assert_eq!(rows()[&item], url);
+        assert!(store.session_storage_rows("Profile 1".into()).is_empty());
+        store.archive_item("one".into(), item.clone()).unwrap();
+        assert!(!rows().contains_key(&item));
+        store.restore_item("one".into(), item.clone(), None).unwrap();
+        assert!(!rows().contains_key(&item));
+        let purge = store.pending_history_purges().unwrap().pop().unwrap();
+        store.acknowledge_history_purges(vec![purge.id]).unwrap();
+        assert_eq!(rows()[&item], url);
+    }
+
+    #[test]
     fn purge_acknowledgement_cannot_erase_a_later_obligation() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("workspace.sqlite");
