@@ -28,8 +28,10 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/back_forward_cache_util.h"
 #include "content/public/test/mock_render_process_host.h"
+#include "content/public/test/mock_web_contents_observer.h"
 #include "content/public/test/navigation_simulator.h"
 #include "content/public/test/test_renderer_host.h"
+#include "content/public/test/url_loader_interceptor.h"
 #include "media/base/cdm_promise.h"
 #include "media/base/content_decryption_module.h"
 #include "media/mojo/mojom/content_decryption_module.mojom.h"
@@ -37,6 +39,7 @@
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/net_errors.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/mojom/loader/resource_load_info.mojom.h"
 #include "third_party/re2/src/re2/re2.h"
@@ -540,11 +543,66 @@ TEST_F(ProtectedMediaBrowserTest, TheEndOfWebKitFailsEverythingOnceAndReloads) {
                   .first->success);
 }
 
+TEST_F(ProtectedMediaBrowserTest, ClosingAnAudibleTabEndsPlaybackOnce) {
+  auto cdm = CreateCdm();
+  auto player = Load();
+  ASSERT_EQ(player->key_requests.size(), 1u);
+  const auto session = cdm->Create(SessionData(player->key_requests[0])).second;
+  ASSERT_FALSE(session.empty());
+  pages_.silent = {"update"};
+  base::test::TestFuture<CdmPromiseResultPtr> update;
+  cdm->remote->UpdateSession(session, Bytes("ckc"), update.GetCallback());
+  player->remote->SetRate(1);
+  Settle();
+  ASSERT_TRUE(web_contents()->IsCurrentlyAudible());
+  ASSERT_EQ(pages_.Count("update"), 1);
+  ASSERT_FALSE(update.IsReady());
+
+  testing::NiceMock<content::MockWebContentsObserver> observer(web_contents());
+  EXPECT_CALL(observer, WebContentsDestroyed())
+      .WillOnce([&] { EXPECT_FALSE(pages_.alive()); });
+  DeleteContents();
+  Settle();
+  ASSERT_TRUE(update.IsReady());
+  EXPECT_FALSE(update.Get()->success);
+  EXPECT_FALSE(cdm->remote.is_connected());
+  EXPECT_FALSE(player->remote.is_connected());
+  task_environment()->FastForwardBy(base::Seconds(20));
+  EXPECT_EQ(cdm->closed, std::vector<std::string>{session});
+  EXPECT_EQ(player->errors, 1);
+}
+
+TEST_F(ProtectedMediaBrowserTest, ClosingATabCancelsThePendingSegment) {
+  auto player = Load();
+  content::URLLoaderInterceptor::RequestParams segment;
+  content::URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](content::URLLoaderInterceptor::RequestParams* params) {
+        segment = std::move(*params);
+        return true;
+      }));
+  document()->OnSegmentRequested(1, pages_.generation(), 0);
+  Settle();
+  ASSERT_TRUE(segment.client.is_bound());
+  ASSERT_TRUE(segment.client.is_connected());
+
+  DeleteContents();
+  Settle();
+  EXPECT_FALSE(segment.client.is_connected());
+  EXPECT_FALSE(pages_.alive());
+  EXPECT_EQ(player->errors, 1);
+}
+
 TEST_F(ProtectedMediaBrowserTest, ACrashedRendererTakesThePageAtOnce) {
   auto player = Load();
-  ASSERT_TRUE(pages_.alive());
+  player->remote->SetRate(1);
+  Settle();
+  ASSERT_TRUE(web_contents()->IsCurrentlyAudible());
   process()->SimulateCrash();
   EXPECT_FALSE(pages_.alive());
+  EXPECT_FALSE(web_contents()->IsCurrentlyAudible());
+  DeleteContents();
+  Settle();
+  EXPECT_EQ(player->errors, 1);
 }
 
 TEST_F(ProtectedMediaBrowserTest, LeavingTheDocumentTakesThePage) {
