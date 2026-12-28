@@ -1,5 +1,15 @@
 import AraratKit
 
+extension StartupBehavior {
+    public func forLaunch(arguments: [String]) -> StartupBehavior {
+        let prefix = "--enable-features="
+        let records = arguments.contains {
+            $0.hasPrefix(prefix) && $0.dropFirst(prefix.count).split(separator: ",").contains("AraratProtectedMediaRecord")
+        }
+        return records ? .newWindow : self
+    }
+}
+
 public struct LaunchPlan: Equatable {
     public let adopted: KeptWindow?
     public let restores: [KeptWindow]

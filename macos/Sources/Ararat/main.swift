@@ -1727,7 +1727,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
       let kept = running.queue.sync { running.store?.keptWindows() ?? [] }
       let launchRoot = session == nil && !reopening && restoringWindow == nil
       let startup = launchRoot
-        ? running.queue.sync { running.store?.settings().startup } ?? .restoreWindows
+        ? (running.queue.sync { running.store?.settings().startup } ?? .restoreWindows)
+          .forLaunch(arguments: CommandLine.arguments)
         : .restoreWindows
       let plan = owner.windowPlan(startup: startup, kept: kept, openIDs: openIDs,
                                   reopening: !launchRoot, newWindow: owner.dispatchingNewWindow)
