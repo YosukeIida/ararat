@@ -552,7 +552,7 @@ Settings › Websitesの「Play Spotify with the macOS player」は既定で無�
 | 理由 | 起きる時 | 英語の文 | 日本語の文 |
 | --- | --- | --- | --- |
 | 利用できない | 再生ページを作成できない | Spotify can’t play in Ararat on this Mac. Open Spotify in Safari. | このMacのAraratでは，Spotifyを再生できません．SafariでSpotifyを開いてください． |
-| 一時的な失敗 | 準備中に消去が始まったかWebKitが終了した，準備が15秒以内に完了しない，1分間に3回の再作成やメッセージの上限を超えた | Ararat couldn’t play Spotify. Reload the page and try again. | AraratでSpotifyを再生できませんでした．ページを読み込み直して，もう一度お試しください． |
+| 一時的な失敗 | 準備中のデータ消去やWebKitの終了，準備の時間切れ（15秒），再作成の上限（1分間に3回）やメッセージの上限の超過 | Ararat couldn’t play Spotify. Reload the page and try again. | AraratでSpotifyを再生できませんでした．ページを読み込み直して，もう一度お試しください． |
 | 鍵が拒否された | WebKitが鍵のエラーを報告した | Spotify playback couldn’t start in Ararat. Open Spotify in Safari. | AraratでSpotifyの再生を開始できませんでした．SafariでSpotifyを開いてください． |
 | 時間切れ，通信の失敗 | 鍵の要求から15秒たっても鍵が使えないか，区間を取得できない | Ararat couldn’t get the data Spotify needs to play. Try again. | 再生に必要なデータを取得できませんでした．もう一度お試しください． |
 | WebKitが終了した | 再生中にWebKitが終了したか，再生が止まった | Playback stopped. Reload the page if it doesn’t resume. | 再生が止まりました．再開しない時は，ページを読み込み直してください． |
@@ -572,6 +572,8 @@ Settings › Websitesの「Play Spotify with the macOS player」は既定で無�
 設定の検索結果には消去の範囲を「All profiles in this app」と表示する．WebKitの応答は一覧の取得と削除を合わせて30秒まで待つ．失敗した時は「Try Again…」で再試行できる．全件の消去が完了したら，Profilesの「Retry」で保留中の削除を再開する．消去後に再生すると再びデータが保存されるため，設定を開き直した時は「Playback data cleared.」の表示をLibraryにデータが残る旨の説明に戻す．
 
 #### 段階5の検査
+
+曲の読み込みだけで理由が消えることを前提にした`ClearingAnOpenPlayerLeavesAReasonUntilTheNextLoad`を`ClearingLeavesAReasonUntilPlaybackAdvances`に書き換えた．`WebKitEndsAndTheTrackReloads`でも，曲を読み込んだ時点では理由が残り，再生時刻が進むと消えることを確認する．
 
 通常の起動引数でも有効にできる事を前提にした`EnabledFeaturesTest.WhatIsPassedAtLaunchJoinsWhatAraratNeeds`は，`TheOldSwitchCannotOptIntoSpotifyPlayback`に書き換えた．使い捨てのVMで起動条件を検査する`media-store`だけが検査用の指定を使う．`ProtectedMediaElsewhereTest.PRE_IsTheSameAsWithoutIt`は機能が無効の時に，手元のサーバーの再生ページと対象外のページで，要求ヘッダーとページから見える値が一致する事を確認する．
 

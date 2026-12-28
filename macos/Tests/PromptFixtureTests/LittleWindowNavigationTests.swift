@@ -586,6 +586,15 @@ func littleWindowCopyToastShowsAndAnnouncesLinkCopiedOnce() throws {
     #expect(windowToastIcon.map { $0.alignmentRect(forFrame: $0.frame).size } == NSSize(width: 14, height: 14))
     #expect(windowToastIcon?.isAccessibilityHidden() == true)
     #expect(announcements == ["Link copied"])
+
+    popup.rootView.setFrameSize(LittleWindowMetrics.minimumSize)
+    let notice = try #require(SpotifyPlayback.proxy.notice)
+    controller.showAnnouncedToast(notice, seconds: 5)
+    popup.rootView.layoutSubtreeIfNeeded()
+    #expect(label.stringValue == notice && !label.isSelectable)
+    #expect(popup.card.frame.contains(controller.checkToastFrame))
+    let cell = try #require(label.cell)
+    #expect(cell.cellSize(forBounds: label.bounds).height <= label.bounds.height + 1)
 }
 
 @Test @MainActor

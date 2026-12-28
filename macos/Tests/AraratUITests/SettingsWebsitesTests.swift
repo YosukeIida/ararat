@@ -132,15 +132,18 @@ func clearingPlaybackDataWhileOffRequiresConfirmationAndAllowsRetry() throws {
 
 @Test @MainActor
 func reopeningWebsitesAfterClearingPlaybackDataRestoresTheLibraryExplanation() throws {
+    _ = NSApplication.shared
     let host = FakeSiteSettingsHost()
     let model = websitesModel(websitesSnapshot(), WorkspaceAdapter(windowID: "playback-reopen"))
     model.siteHost = host
-    model.confirmPlaybackDataRemoval = { clear in clear() }
+    let controller = SettingsWindowController(model: model)
+    controller.prepare(shownSpaceID: nil, page: .websites)
+    controller.presentSheet = { _, _, answer in answer(.alertSecondButtonReturn) }
     model.clearPlaybackData()
     let finish = try #require(host.playbackClears.first)
     finish(true)
     #expect(model.playbackClear == .cleared)
-    model.readWebsites()
+    controller.prepare(shownSpaceID: nil, page: .websites)
     #expect(model.playbackClear == .idle)
 }
 
