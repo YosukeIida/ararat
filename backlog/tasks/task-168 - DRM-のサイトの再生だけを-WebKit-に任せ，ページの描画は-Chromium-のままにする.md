@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-28T10:37:03Z'
+updated_date: '2026-12-28T10:45:11Z'
 labels: []
 dependencies: []
 priority: medium
@@ -100,4 +100,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-28: 1 回目の見立て（protected-media-blob，26963e431）: com.apple.fps の問い合わせのうち cenc だけ，sinf だけ，映像を含む物を Ararat だけが断っていた（WebKit と Compass は受け付ける）→ 直した．Spotify がその形で尋ねたかは推測．次の 1 回で (a)〜(e) に決まるよう記録を足した．browser 84，unit 88 件合格．残した差: AudioVideoTracks，Safari を名乗る範囲（Compass は spotify.com 全部，Ararat は open.spotify.com だけ），同じサイトの iframe．新しい確認用アプリを作成中
 
 2026-12-28: 直しと記録を入れた確認用アプリ（159.0.8154.113 (ararat 4861f3c407ce)，CDHash e7dd4c2b…，公証済み）を /Users/Shared/ararat-trial に置き，t27t に 2 回目（前半）を頼んだ
+
+2026-12-28: 2 回目（前半）は (b)．クリックの後に WebKitMediaKeys を作り，source blob を設定して止まる（key-system，source-buffer，play，error は 0 件）．1 回目の後の見立ては支持されなかった．blob の正体（HLS の入った Blob か，MediaSource か）を手元の偽のサイトで切り分け，blob も扱う時の試作と規模を protected-media-blob2（Claude xhigh）が調べている．3 回目は owner に相談してから
 <!-- SECTION:NOTES:END -->
