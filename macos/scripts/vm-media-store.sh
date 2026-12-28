@@ -40,7 +40,7 @@ fixture() {
 
 fixture
 run_case unused
-for scenario in clear failure live reuse legacy lost disabled stalled timeout intent pending marked removed; do
+for scenario in clear immediate failure live reuse legacy lost disabled stalled timeout intent pending marked removed; do
     fixture
     run_case seed
     cp "$root/profile/Local State" "$root/Local State"
@@ -82,3 +82,19 @@ RUBY
             run_case verify ;;
     esac
 done
+
+fixture
+run_case seed
+cp "$root/profile/Local State" "$root/Local State"
+/usr/bin/ruby "$(dirname "$0")/vm-media-fixture.rb" "$root" &
+server=$!
+trap ': > "$root/closed"; wait "$server"' EXIT
+for ((attempt = 0; attempt < 100; attempt++)); do
+    [[ ! -S "$root/hls" ]] || break
+    sleep 0.1
+done
+[[ -S "$root/hls" ]]
+run_case cache
+: > "$root/closed"
+trap - EXIT
+wait "$server"

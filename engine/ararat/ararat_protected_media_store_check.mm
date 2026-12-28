@@ -1,10 +1,14 @@
 #import "ararat/core/ararat_protected_media_store.h"
 
 #import <WebKit/WebKit.h>
+#include <arpa/inet.h>
 #include <signal.h>
+#include <sys/socket.h>
 #include <sys/sysctl.h>
+#include <sys/un.h>
 #include <unistd.h>
 
+#include <array>
 #include <cstdio>
 #include <set>
 #include <utility>
@@ -13,7 +17,9 @@
 #include "ararat/core/ararat_protected_media_sites.h"
 #include "base/base64.h"
 #include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/files/file_util.h"
+#include "base/files/scoped_file.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/values_util.h"
@@ -23,6 +29,7 @@
 #include "base/strings/sys_string_conversions.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -87,32 +94,80 @@ bool ClearExceptSpotify(Profile* profile) {
 
 class PlayingPage : public ProtectedMediaPage::Client {
  public:
-  bool Start(Profile* profile) {
-    moving_ = false;
+  enum class Audio { kWave, kHls, kSkd };
+
+  bool ReadFixture(const base::FilePath& path) {
+    base::ScopedAllowBlockingForTesting allow;
+    base::ScopedFD fd(socket(AF_UNIX, SOCK_STREAM, 0));
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    address.sun_len = sizeof(address);
+    timeval timeout{5, 0};
+    if (!fd.is_valid() ||
+        base::strlcpy(address.sun_path, path.value()) >= sizeof(address.sun_path) ||
+        setsockopt(fd.get(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
+        connect(fd.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)))
+      return false;
+    for (auto& part : parts_) {
+      uint32_t length;
+      if (!base::ReadFromFD(fd.get(), base::as_writable_chars(base::span_from_ref(length))) ||
+          !length || ntohl(length) > 65536)
+        return false;
+      part.resize(ntohl(length));
+      if (!base::ReadFromFD(fd.get(), base::span(part))) return false;
+    }
+    return parts_[1].size() == 16;
+  }
+
+  bool Start(Profile* profile, Audio audio = Audio::kWave) {
+    audio_ = audio;
+    passed_ = false;
+    played_first_ = false;
     base::RunLoop loop(base::RunLoop::Type::kNestableTasksAllowed);
     ready_ = loop.QuitClosure();
+    base::OneShotTimer timeout;
+    timeout.Start(FROM_HERE, base::Seconds(20), loop.QuitClosure());
     page_ = OpenMediaPage(profile, this);
     if (page_) loop.Run();
     ready_.Reset();
-    return page_ && moving_;
+    return page_ && passed_;
   }
 
   void OnPageReady() override {
     const std::string header("RIFF\xa4\xa9\x03\0WAVEfmt \x10\0\0\0\1\0\1\0"
                              "\x40\x1f\0\0\x40\x1f\0\0\1\0\10\0data\x80\xa9\3\0",
                              44);
-    page_->Post(R"({"op":"load","generation":1,"muted":true,"url":"data:audio/wav;base64,)" +
-                base::Base64Encode(header + std::string(240000, '\x80')) + R"("})");
+    std::string source;
+    if (audio_ == Audio::kWave) {
+      source = "data:audio/wav;base64," + base::Base64Encode(header + std::string(240000, '\x80'));
+    } else {
+      std::string playlist =
+          "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+          "#EXT-X-MAP:URI=\"ararat-media://1/0\"\n";
+      playlist += audio_ == Audio::kHls
+                      ? "#EXT-X-KEY:METHOD=AES-128,URI=\"ararat-media://1/1\"\n"
+                      : "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://fixture\","
+                        "KEYFORMAT=\"com.apple.streamingkeydelivery\",KEYFORMATVERSIONS=\"1\"\n";
+      playlist += "#EXTINF:3.993832,\nararat-media://1/2\n#EXT-X-KEY:METHOD=NONE\n"
+                  "#EXTINF:3.993832,\nararat-media://1/3\n#EXT-X-ENDLIST\n";
+      source = "data:application/vnd.apple.mpegurl;base64," + base::Base64Encode(playlist);
+    }
+    page_->Post(R"({"op":"load","generation":1,"muted":true,"url":")" + source + R"("})");
     page_->Post(R"({"op":"rate","generation":1,"rate":1})");
   }
 
   void OnPageMessage(std::string_view json) override {
     auto state = base::JSONReader::ReadDict(json, 0);
     if (!state) return;
-    moving_ =
-        state->FindDouble("rate").value_or(0) > 0 && state->FindDouble("time").value_or(0) > 0;
     const auto* op = state->FindString("op");
-    if (ready_ && (moving_ || (op && *op == "error"))) ready_.Run();
+    if (audio_ == Audio::kSkd) {
+      if (op && *op == "needkey") passed_ = true;
+    } else if (state->FindDouble("rate").value_or(0) > 0) {
+      const double time = state->FindDouble("time").value_or(0);
+      if (time > 0 && time < 3.99) played_first_ = true;
+      passed_ = audio_ == Audio::kWave ? time > 0 : played_first_ && time > 4.5;
+    }
+    if (ready_ && (passed_ || (op && *op == "error"))) ready_.Run();
   }
 
   void OnPageGone() override {
@@ -120,14 +175,21 @@ class PlayingPage : public ProtectedMediaPage::Client {
     if (ready_) ready_.Run();
   }
 
-  void OnSegmentRequested(int, int, size_t) override { OnPageGone(); }
+  void OnSegmentRequested(int task, int generation, size_t segment) override {
+    if (audio_ == Audio::kWave || generation != 1 || segment >= parts_.size())
+      return OnPageGone();
+    page_->AnswerSegment(task, parts_[segment]);
+  }
   void OnSegmentCancelled(int) override {}
   bool closed() const { return !page_; }
 
  private:
   std::unique_ptr<ProtectedMediaPage> page_;
   base::RepeatingClosure ready_;
-  bool moving_ = false;
+  Audio audio_ = Audio::kWave;
+  std::array<std::string, 4> parts_;
+  bool passed_ = false;
+  bool played_first_ = false;
 };
 
 Profile* Load(ProfileManager* manager, const std::string& name) {
@@ -247,7 +309,7 @@ void CheckMediaStoreArguments(int argc, const char** argv, const std::string& te
   if (argc != static_cast<int>(expected.size()) + 1 || args != expected ||
       !std::set<std::string>{"seed", "copy", "clear", "intent", "pending", "marked", "removed",
                              "lost", "disabled", "failure", "verify", "unused", "reuse", "legacy",
-                             "live", "timeout", "stalled"}
+                             "live", "timeout", "stalled", "cache", "immediate"}
            .contains(scenario) ||
       !root.BaseName().value().starts_with("ararat-media-store.") ||
       root.DirName() != base::MakeAbsoluteFilePath(base::FilePath(temp_dir)) ||
@@ -353,6 +415,15 @@ bool CheckMediaStore(NSString* step) {
   }
   if (scenario == "lost" || scenario == "disabled" || scenario == "stalled")
     return original && kept && CheckMediaStore(@"lost");
+  if (scenario == "cache") {
+    if (!original || !kept || !active->ReadFixture(root.DirName().Append("hls")) ||
+        !active->Start(second, PlayingPage::Audio::kHls) || ![target() isEqual:original])
+      return false;
+    active->OnPageGone();
+    if (!active->Start(second, PlayingPage::Audio::kSkd)) return false;
+    active->OnPageGone();
+    return [target() isEqual:original] && CheckMediaStore(@"unchanged");
+  }
   if (scenario == "clear") {
     if (!original || !kept) return false;
     auto changed = records().Clone();
