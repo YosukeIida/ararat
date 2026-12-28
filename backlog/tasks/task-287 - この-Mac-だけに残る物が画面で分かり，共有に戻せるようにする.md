@@ -1,10 +1,10 @@
 ---
 id: TASK-287
 title: この Mac だけに残る物が画面で分かり，共有に戻せるようにする
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T14:30:38Z'
-updated_date: '2026-12-28T02:51:05Z'
+updated_date: '2026-12-28T07:51:24Z'
 labels: []
 dependencies:
   - TASK-289
@@ -20,8 +20,8 @@ TASK-048 のレビューで見つかった．この Mac だけのフォルダに
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 この Mac だけの物が画面で分かる
-- [ ] #2 共有に戻す操作がある
+- [x] #1 この Mac だけの物が画面で分かる
+- [x] #2 共有に戻す操作がある
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -50,4 +50,6 @@ TASK-048 のレビューで見つかった．この Mac だけのフォルダに
 2026-12-28: 組み直しでも戻す操作を保つ直し（8d5a71d58．core 1,392，ffi 217 合格．40 件の送信は 2 秒に戻った）を 0.0.14 の束に合流．短い確認中（include-rebase-check，medium）
 
 2026-12-28: 最後の確認に合格（reports/include-rebase-check-final.txt．504 通りで，止まり，不一致，意図しない消失は 0）．残り: 0.0.14 の全 VM
+
+2026-12-28: 0.0.14 を Stable に公開した（7a9f4e628）．Rust 1,612，Swift 1,668，中継 1,178，全 VM（27 と 26.4 が各 194．gate061）に合格
 <!-- SECTION:NOTES:END -->
