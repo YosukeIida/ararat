@@ -8,6 +8,7 @@ Put host working directories that outlive the command under the worktree's gitig
 
 Work by pstack. One orchestrator session runs `/pstack:poteto-mode` and starts a worker for each unit through the `pstack-hc` skill, which holds the procedure. The pull-request playbooks (opening a PR, shipping, babysit) do not apply: the orchestrator merges units into `develop` without pull requests.
 
+- At session start and with the daily full suite, the orchestrator runs `uv run --no-project python engine/scripts/release-watch`. On exit 10, create or update one High backlog task for the reported stable version and start the update immediately (§4.9). Report any other nonzero exit to the owner.
 - A unit runs the tests of the code it touches and its own new tests. Run every test suite and the full VM suite (`docs/vm-checks.md`) once a day or after six merged units, whichever comes first, and before every Preview.
 - A unit gets a separate review when it changes how data is deleted, the sync protocol, keys or encryption, or a migration of stored data. The orchestrator reads the diff of every other unit.
 - A problem that a unit did not introduce holds its merge only when it loses user data or leaves personal data behind. Any other problem becomes a backlog task.

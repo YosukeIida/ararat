@@ -122,6 +122,7 @@ pub struct Live {
     reverse: HashMap<Id, Id>,
     windows: HashMap<Id, Id>,
     discarded: HashMap<Id, Id>,
+    previous_media: HashSet<Id>,
     pending: HashMap<Id, (CommandKind, Id)>,
     open_selections: HashMap<Id, OpenSelection>,
     close_undo: HashMap<Id, CancelledClose>,
@@ -551,10 +552,14 @@ impl Live {
         Ok((ops, targets, batch))
     }
 
-    pub fn auto_archive(&mut self, workspace: &mut Workspace, now: u64) -> Result<(Vec<Op>, Vec<(Id, Command)>), LiveError> {
+    pub fn auto_archive(&mut self, workspace: &mut Workspace, now: u64, media: Vec<Id>) -> Result<(Vec<Op>, Vec<(Id, Command)>), LiveError> {
         if workspace.is_private() { return Ok((Vec::new(), Vec::new())); }
         let before = workspace.clone();
-        let ops = workspace.auto_archive(now)?;
+        let active = workspace.archive_protection(media.iter().filter(|id|
+            workspace.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open)));
+        let mut ops = workspace.auto_archive_except(now, active.union(&self.previous_media).cloned().collect())?;
+        ops.extend(workspace.refresh_today(now, &active, &self.previous_media));
+        self.previous_media = active;
         let targets = self.close_archived(workspace, &before, &ops);
         Ok((ops, targets))
     }
@@ -934,14 +939,17 @@ impl Live {
         for strip in &transaction.strips {
             for tab in &strip.tabs {
                 let Some(item) = &tab.item else {
-                    if next_reverse.contains_key(&tab.live_id) { continue; }
-                    if let Some((mut adopt_ops, id)) = Self::adopt(&mut next, &strip.window, &tab.profile, strip.active.is_none() && strip.tabs.len() == 1) {
+                    let id = if let Some(id) = next_reverse.get(&tab.live_id) {
+                        id.clone()
+                    } else {
+                        let Some((mut adopt_ops, id)) = Self::adopt(&mut next, &strip.window, &tab.profile, strip.active.is_none() && strip.tabs.len() == 1) else { continue; };
                         ops.append(&mut adopt_ops);
                         next_map.insert(id.clone(), tab.live_id.clone());
                         next_reverse.insert(tab.live_id.clone(), id.clone());
-                        next_windows.insert(tab.live_id.clone(), strip.window.clone());
-                        outcome.adopted.push((tab.live_id.clone(), id));
-                    }
+                        id
+                    };
+                    next_windows.insert(tab.live_id.clone(), strip.window.clone());
+                    outcome.adopted.push((tab.live_id.clone(), id));
                     continue;
                 };
                 // A pending close is in flight for the item: no re-map, no re-selection,

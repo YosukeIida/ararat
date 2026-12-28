@@ -597,7 +597,18 @@ final class PromptFixtureServer {
             const button = document.querySelector('button')
             const probes = location.pathname === '/slides' ? ['popup=1', 'toolbar=no', 'plain'] : []
             let presenter
-            button.onclick = () => {
+            button.onclick = event => {
+              if (location.pathname === '/presenter' && event.clientX < 80) {
+                if (document.title.startsWith('Slide 7')) {
+                  document.title = 'Title only'
+                  onpopstate = () => document.title = location.hash ? 'Forward' : 'Back'
+                } else if (document.title === 'Title only') {
+                  history.pushState(null, '', '#second')
+                  document.title = 'Second'
+                } else if (location.hash) history.back()
+                else history.forward()
+                return
+              }
               const feature = probes.shift()
               if (feature === 'plain') return window.open('/popup-probe?plain', '_blank')
               if (feature) return window.open('/popup-probe?' + feature, '_blank', feature)

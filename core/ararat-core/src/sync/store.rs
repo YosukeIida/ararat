@@ -19,7 +19,7 @@ use super::{
 };
 
 mod initial_publish;
-pub(super) use initial_publish::{apply_mapping, local_keys, read_backup};
+pub(super) use initial_publish::{apply_mapping, local_keys, read_backup, repair_local_keys};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sync_configuration (

@@ -122,7 +122,7 @@ public final class SidebarView: NSView {
     var dockCursor: (Bool) -> Void = { refused in (refused ? NSCursor.operationNotAllowed : NSCursor.arrow).set() }
     public private(set) var libraryOpenFraction: CGFloat = 0
     private var mainColumn: NSStackView!
-    var libraryPage: String { library.page.rawValue }
+    package var libraryPage: String { library.page.rawValue }
     public var onShowSpace: ((String) -> Void)?
 
     var onLookChanged: ((Look?, Look?, Double, Bool) -> Void)?
@@ -633,6 +633,13 @@ public final class SidebarView: NSView {
     }
 
     @objc public func toggleLibrary(_ sender: Any? = nil) { if !privateWindow { setLibraryOpen(!libraryOpen) } }
+
+    public var canShowDownloads: Bool { !privateWindow || downloadsModel?.hasSessionDownloads == true }
+
+    public func showDownloads() {
+        if privateWindow { downloadsPopover?.show() }
+        else { setLibraryOpen(true, downloads: true) }
+    }
 
     public func setDownloadsModel(_ model: DownloadsModel) {
         downloadsModel = model
@@ -3929,11 +3936,18 @@ extension SidebarView: NSMenuDelegate {
     public func menuWillOpen(_ menu: NSMenu) { tooltip.menuTracking = true }
     public func menuDidClose(_ menu: NSMenu) { tooltip.menuTracking = false; refreshPointer(); notifyAutoArchiveReady() }
 
-    private func itemMenu(_ items: [NSMenuItem]) -> NSMenu {
+    private func itemMenu(kind: String = "item", id: String? = nil, _ items: [NSMenuItem]) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
         items.forEach(menu.addItem)
+        if !privateWindow, let id, let sync = archiveSync, sync.keptHere(kind: kind, id: id) {
+            menu.addItem(.separator())
+            menu.addItem(SidebarMenuItem("Include in Sync Again…") { [weak self] in
+                guard let window = self?.window else { return }
+                LocalSyncReview.present([.init(kind: kind, schema: 1, id: id)], sync: sync, in: window)
+            })
+        }
         shortcutMenus.add(menu)
         KeyBindingsModel.apply(keyBindings, to: menu)
         return menu
@@ -4008,7 +4022,7 @@ extension SidebarView: NSMenuDelegate {
             let link: Any = url.isFileURL ? url.absoluteString as Any : url
             NSSharingServicePicker(items: [link]).show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxX)
         }
-        return itemMenu([copyItem(row), share, renameItem(row), duplicateItem(row), addSplitViewItem(row), moveItem(row, allowsNewSpace: true),
+        return itemMenu(id: row.id, [copyItem(row), share, renameItem(row), duplicateItem(row), addSplitViewItem(row), moveItem(row, allowsNewSpace: true),
                          SidebarMenuItem("Archive Tab") { [weak self] in self?.onArchive?(row.id) },
                          SidebarMenuItem("Archive Tabs Below", enabled: hasTodayTabsBelow(row.id)) { [weak self] in
                              guard let self, let space = self.snapshotSpace, self.hasTodayTabsBelow(row.id) else { return }
@@ -4064,7 +4078,7 @@ extension SidebarView: NSMenuDelegate {
             guard let value = row.url else { return }
             self?.editPinnedPage(row, value: value)
         }
-        return itemMenu([copyItem(row), renameItem(row), duplicateItem(row), addSplitViewItem(row), editPage, moveItem(row), close,
+        return itemMenu(id: row.id, [copyItem(row), renameItem(row), duplicateItem(row), addSplitViewItem(row), editPage, moveItem(row), close,
                          SidebarMenuItem("Remove Pin") { [weak self] in
                              guard let self, let container = self.snapshotSpace?.todayId else { return }
                              self.menuMove(row.id, container: container, index: 0)
@@ -4077,12 +4091,12 @@ extension SidebarView: NSMenuDelegate {
             self?.onClose?(row.id)
         }
         close.identifier = NSUserInterfaceItemIdentifier("close_tab")
-        return itemMenu([copyItem(row), renameItem(row), moveItem(row), close,
+        return itemMenu(id: row.id, [copyItem(row), renameItem(row), moveItem(row), close,
                   SidebarMenuItem("Remove Favorite") { [weak self] in self?.onRemoveFavorite?(row.id) }])
     }
 
     func folderMenu(row: Row) -> NSMenu {
-        itemMenu([SidebarMenuItem("New Nested Folder…") { [weak self] in self?.createFolder(in: row.id) },
+        itemMenu(id: row.id, [SidebarMenuItem("New Nested Folder…") { [weak self] in self?.createFolder(in: row.id) },
                   renameItem(row), duplicateItem(row), moveItem(row),
                   SidebarMenuItem("Delete") { [weak self] in self?.deleteFolder(row) }])
     }
@@ -4124,7 +4138,7 @@ extension SidebarView: NSMenuDelegate {
                                 enabled: admitted && index > 0) { [weak self] in self?.onPaneCommand?(.moveBackward, focused.id) }
         let moveForward = paneItem(vertical ? "Move Down" : "Move Right", image: vertical ? "arrow.down" : "arrow.right",
                                    enabled: admitted && index + 1 < members.count) { [weak self] in self?.onPaneCommand?(.moveForward, focused.id) }
-        return itemMenu([
+        return itemMenu(id: focused.id, [
             moveBack, moveForward, NSMenuItem.separator(),
             paneItem("Add Right Split", image: "rectangle.righthalf.inset.filled", enabled: admitted) { [weak self] in self?.onPaneCommand?(.addRight, focused.id) },
             paneItem("Add Left Split", image: "rectangle.lefthalf.inset.filled", enabled: admitted) { [weak self] in self?.onPaneCommand?(.addLeft, focused.id) },
@@ -4150,7 +4164,7 @@ extension SidebarView: NSMenuDelegate {
 
     func spaceMenu(spaceID: String, anchor: NSView? = nil) -> NSMenu {
         let space = snapshot.spaces.first { $0.id == spaceID }
-        return itemMenu([
+        return itemMenu(kind: "space", id: spaceID, [
             SidebarMenuItem("Rename Space…", enabled: space != nil) { [weak self] in self?.renameSpace(spaceID) },
             SidebarMenuItem("Edit Look…", enabled: space != nil) { [weak self] in self?.editLook(spaceID, anchor: anchor) },
             SidebarMenuItem("Space Settings…", enabled: space != nil) { [weak self] in self?.onSpaceSettings?(spaceID) },

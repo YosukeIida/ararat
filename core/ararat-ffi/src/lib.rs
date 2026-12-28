@@ -1738,11 +1738,11 @@ impl WorkspaceStore {
         Ok(command.into())
     }
 
-    pub fn live_auto_archive(&self, window_id: String, now: u64) -> Result<Option<LiveBatch>, CoreError> {
+    pub fn live_auto_archive(&self, window_id: String, now: u64, media: Vec<String>) -> Result<Option<LiveBatch>, CoreError> {
         if self.private { return Ok(None); }
         let mut workspace = self.workspace.lock().unwrap();
         let Some(now) = self.store.archive_time(&mut workspace, now)? else { return Ok(None) };
-        let (mut ops, targets) = self.live.lock().unwrap().auto_archive(&mut workspace, now)?;
+        let (mut ops, targets) = self.live.lock().unwrap().auto_archive(&mut workspace, now, media)?;
         if self.store.replica_active() {
             ops.extend(workspace.refresh_selected_today(now));
         }
@@ -3078,7 +3078,7 @@ mod tests {
         assert!(applied.applied);
         assert_eq!(applied.adopted.len(), 2);
         let before = store.snapshot("w".into());
-        assert!(store.live_auto_archive("w".into(), u64::MAX).unwrap().is_none());
+        assert!(store.live_auto_archive("w".into(), u64::MAX, vec![]).unwrap().is_none());
         assert!(store.live_delete_space("w".into(), "private".into()).is_err());
         assert_eq!(store.snapshot("w".into()), before);
         let first = applied.adopted.iter().find(|tab| tab.live_id == "one").unwrap().item.clone();

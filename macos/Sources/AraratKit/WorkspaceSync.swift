@@ -2042,6 +2042,18 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func preflight() throws -> String { try store.initialSyncPreflight() }
 
+    package func localSyncRows() throws -> String { try store.localSyncRows() }
+
+    package func keptHere(kind: String, id: String) -> Bool {
+        (try? store.syncKeptHere(kind: kind, id: id)) == true
+    }
+
+    package func includeLocal(_ selected: String, approval: String?) throws -> String {
+        let review = try store.includeLocal(selected: selected, approval: approval)
+        if approval != nil { workspaceChanged() }
+        return review
+    }
+
     private func previousCredentials() throws -> Data? {
         try requireNoRecovery()
         guard status.canStartNewGroup, pair == nil, pendingJoin == nil,

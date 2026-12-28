@@ -355,7 +355,9 @@ impl Image {
             if op.verb == Verb::Put && records::entity(&op.key.kind) && raw.is_none() {
                 continue;
             }
-            let verb = if op.verb == Verb::Create && current.is_some() && raw.is_none()
+            let verb = if op.verb == Verb::Create && raw.is_some() && intent.references.contains(&op.key) {
+                Verb::Put
+            } else if op.verb == Verb::Create && current.is_some() && raw.is_none()
                 && self.deletion_revision(&keys.name(family(&op.key), &op.key.id)).is_some_and(|rev| rev > self.pin.floor) {
                 Verb::Restore
             } else {

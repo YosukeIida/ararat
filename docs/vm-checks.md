@@ -1158,6 +1158,25 @@ The check waits 0.2 seconds during menu tracking before each capture. Verify tha
 `command_bar_ime` are true and `failed_conditions` is empty. A successful capture
 alone does not verify which menu is visible.
 
+## Traffic lights when a popup opens
+
+Run `screen-window-drag+png` with both compositors. Check that
+`conditions.private_draw_frames` and `conditions.popup_draw_frames` are true.
+Under `details`, each of these keys groups window coordinates by stage.
+`opening` starts when the host installs the bar, before the window appears.
+Each `viewWillDraw` sample starts with the close, minimize and zoom button
+rectangles followed by the bar rectangle. The buttons must be visible and
+centered vertically in the bar, with centers 19.5, 42.5 and 65.5 pt from
+its left edge. The tolerance is 0.5 pt on each axis. A missing opening
+sample or a single misplaced button fails the check even if it recovers.
+The probe stays active through the subsequent drag (`drag`).
+
+From `initial` (page loaded) through `title`, `push`, `back`, `forward` and
+`reload`, all recorded rectangles must match the first loaded sample.
+The former `private_lights` poll ran after reload. Laying out the content
+subtree leaves the separate title bar outside its scope, so that reading
+alone cannot establish what AppKit drew.
+
 ## Little Window site and destination
 
 Use a disposable VM with a local HTTP server on port 8080. Serve a test

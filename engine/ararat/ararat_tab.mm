@@ -39,6 +39,8 @@
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/ui/autofill/payments/save_card_bubble_controller_impl.h"
 #include "chrome/browser/ui/passwords/manage_passwords_ui_controller.h"
+#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+#include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
 #include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/profiles/profile.h"
@@ -831,6 +833,14 @@ static NSString* TranslationArguments(NSArray<NSString*>* arguments) {
   if ([translation_generation_ isEqual:generation]) translation_generation_ = nil;
 }
 
+- (BOOL)audible { return contents_ && contents_->IsCurrentlyAudible(); }
+- (BOOL)audioMuted { return contents_ && contents_->IsAudioMuted(); }
+- (BOOL)capturingMedia {
+  if (!contents_ || contents_->IsCrashed()) return NO;
+  auto capture = MediaCaptureDevicesDispatcher::GetInstance()->GetMediaStreamCaptureIndicator();
+  return capture->IsCapturingUserMedia(contents_) || capture->IsCapturingTab(contents_) ||
+         capture->IsCapturingWindow(contents_) || capture->IsCapturingDisplay(contents_);
+}
 - (BOOL)isLoading { DCHECK([NSThread isMainThread]); return loading_; }
 - (NSUInteger)navigationCount { DCHECK([NSThread isMainThread]); return navigation_count_; }
 - (NSUInteger)entryCount { DCHECK([NSThread isMainThread]); return contents_ ? contents_->GetController().GetEntryCount() : 0; }

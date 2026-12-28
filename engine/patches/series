@@ -114,3 +114,5 @@ ararat/disable-keyless-safe-browsing.patch
 ararat/disable-ambient-sign-in.patch
 ararat/disable-code-sign-clone.patch
 ararat/safe-browsing-proto-path.patch
+ararat/about-page.patch
+ararat/explicit-new-tab-page.patch

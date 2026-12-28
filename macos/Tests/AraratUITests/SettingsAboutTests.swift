@@ -11,7 +11,8 @@ import Testing
 ])
 @MainActor
 func aboutVersionSubtitleUsesTheBundleVersion(version: String?, subtitle: String) {
-    #expect(SettingsModel.aboutVersionSubtitle(version) == subtitle)
+    #expect(SettingsModel.aboutVersionSubtitle(version, chromium: "159.0.8154.113") == subtitle + " 159.0.8154.113")
+    #expect(SettingsModel.aboutVersionSubtitle(version, chromium: nil) == subtitle)
 }
 
 @Test(arguments: [
