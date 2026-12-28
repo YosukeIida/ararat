@@ -1,10 +1,10 @@
 ---
 id: TASK-096
 title: 同期の画面に出る内部の言葉を，出ることを確かめた文から言い換える
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-18T07:01:59Z'
-updated_date: '2026-12-28T10:57:47Z'
+updated_date: '2026-12-28T15:43:17Z'
 labels: []
 dependencies:
   - TASK-214
@@ -44,4 +44,6 @@ ordinal: 102000
 2026-12-28: 0.0.15 の束（batch-015）に入れた．Swift 1,669 件合格．内部の言葉を含む文は，種類ごとの案内か，一般の案内に替わる．今後足す文も試験で守る．残り: 0.0.15 の全試験と全 VM
 
 2026-12-28: 0.0.15 の候補（37cdf175d）に入れ，Swift 1,671 件合格．残り: Rust と中継の全件，全 VM（gate062）
+
+2026-12-29: 0.0.15 を Stable に公開した（abd8b0bbd）．Rust 1,623，Swift 1,672，中継 1,182（古い期待の 2 件は試験を直して合格），全 VM（gate063．27 と 26.4 が各 194），更新のデータの検査に合格
 <!-- SECTION:NOTES:END -->

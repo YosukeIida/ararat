@@ -1,10 +1,10 @@
 ---
 id: TASK-284
 title: フレーズでの復旧の途中で前の鍵が戻ると，続けも取り消しもできない
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-27T13:06:29Z'
-updated_date: '2026-12-28T10:57:47Z'
+updated_date: '2026-12-28T15:43:17Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,7 +19,7 @@ TASK-141 のレビューで見つかった．前からある．鍵と編集は�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 続けるか取り消すかのどちらかで進める
+- [x] #1 続けるか取り消すかのどちらかで進める
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -40,4 +40,6 @@ TASK-141 のレビューで見つかった．前からある．鍵と編集は�
 2026-12-28: 署名つきの退役の通知があれば，参加していない復旧を必ず取り消せる形にした（9e3bfc0b6．core 1,395，ffi 217 合格．確認の案どおりで，親が差分を読んだ）．0.0.15 の束に入れた．残り: 中継の試験（moved_cancel_* ほか），Swift，全 VM
 
 2026-12-28: 0.0.15 の候補（37cdf175d）に入れ，Swift 1,671 件合格．残り: Rust と中継の全件，全 VM（gate062）
+
+2026-12-29: 0.0.15 を Stable に公開した（abd8b0bbd）．Rust 1,623，Swift 1,672，中継 1,182（古い期待の 2 件は試験を直して合格），全 VM（gate063．27 と 26.4 が各 194），更新のデータの検査に合格
 <!-- SECTION:NOTES:END -->

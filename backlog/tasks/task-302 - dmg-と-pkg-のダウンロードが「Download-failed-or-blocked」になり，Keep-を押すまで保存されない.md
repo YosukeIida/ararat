@@ -1,10 +1,10 @@
 ---
 id: TASK-302
 title: dmg と pkg のダウンロードが「Download failed or blocked」になり，Keep を押すまで保存されない
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-28T08:31:11Z'
-updated_date: '2026-12-28T10:57:49Z'
+updated_date: '2026-12-28T15:43:18Z'
 labels: []
 dependencies: []
 priority: high
@@ -34,4 +34,6 @@ ordinal: 308000
 2026-12-28: 0.0.15 の候補（1feadf943，エンジン 4C4C442F…）で Swift 1,672 件合格．VM での確認を download-verify（Claude medium）に出した．DownloadTargetDeterminerTest は試験用プログラムを作り直し中
 
 2026-12-28: VM で確認（クリックと入力の 9 件は確認なしで保存，操作なしの 5 件は停止，Safe Browsing への要求 0 件）．確認の文を 2 行にした（93485e22f）．DownloadTargetDeterminer* を新しい unit_tests で流した: UserGestureOnFirstVisit と TransitionType は合格．落ちた 2 件は製品の問題ではない — ContinueWithoutConfirmation_SaveAs は，利用者が始めた物も初めてのサイトなら確認する古い期待（新しい決定と食い違う．次に patch を触る時に期待を直す），StandardSafeBrowsing_DoesNotSuppress は，試験の中だけで有効にする機能（既定は無効）が前提で，直しの前から落ちる．残り: 全 VM（gate062）
+
+2026-12-29: 0.0.15 を Stable に公開した（abd8b0bbd）．Rust 1,623，Swift 1,672，中継 1,182（古い期待の 2 件は試験を直して合格），全 VM（gate063．27 と 26.4 が各 194），更新のデータの検査に合格
 <!-- SECTION:NOTES:END -->
