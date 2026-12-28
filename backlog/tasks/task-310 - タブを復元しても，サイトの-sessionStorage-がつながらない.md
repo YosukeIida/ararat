@@ -4,7 +4,7 @@ title: タブを復元しても，サイトの sessionStorage がつながらな
 status: In Progress
 assignee: []
 created_date: '2026-12-28T15:49:34Z'
-updated_date: '2026-12-28T16:40:50Z'
+updated_date: '2026-12-28T17:19:16Z'
 labels: []
 dependencies: []
 priority: low
@@ -33,4 +33,6 @@ TASK-307 のレビュー（reports/session-cookies-review-final.txt）から．�
 2026-12-29: 約 440 行になるので 2 つに分ける．310a（保存，復元，削除，掃除．約 270 行）だけを進める．複製したタブは今と同じく空で始まる．休止中の領域にも Chromium の消去が届く事を code で確認（試験はこれから）
 
 2026-12-29: 310a が届いた（session-storage，8dba91a53．製品 264 行．Rust 1,632 件合格）．エンジンの試験はまだ．レビュー中（session-storage-review，Claude medium）．0.0.16 のエンジンが確定した後に，chromium-build-159 で試験を流す
+
+2026-12-29: レビューの止める指摘 1 件: ほかの Mac で Archive に移したタブを，この Mac で開き直すと，前の sessionStorage が見える（受信の時に HistoryPurge を作らないため）．session-storage-2（Codex medium）で直す．起動の遅れは，エンジンの試験の時に親が測る
 <!-- SECTION:NOTES:END -->
