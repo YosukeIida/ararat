@@ -217,7 +217,15 @@ func theSitePageRowsResetAndClearWriteThroughTheHost() throws {
     #expect(model.error == "Some data could not be cleared.")
     host.clearResult = 0
     model.clearSiteData(origin: meet, profile: "Default")
-    try #require(answer)(.alertSecondButtonReturn)
+    let retry = try #require(answer)
+    retry(.alertSecondButtonReturn)
+    #expect(model.error == nil)
+
+    host.clearResult = 1
+    model.clearSiteData(origin: meet, profile: "Default")
+    let previousSite = try #require(answer)
+    model.navigate(.privacy)
+    previousSite(.alertSecondButtonReturn)
     #expect(model.error == nil)
 
     // A site with no exception opens the list, not a page (W4).
