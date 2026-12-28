@@ -9818,7 +9818,11 @@ fn old_relay(route: &'static str, code: u16) {
             CoreError::Sync { message, .. } | CoreError::Store { message } => message,
             error => panic!("{error:?}"),
         };
-        assert_eq!(message, format!("Relay returned HTTP {code}"));
+        if route == "devices" && code == 404 {
+            assert!(message.starts_with("Ararat can’t verify the old sync group."), "{message}");
+        } else {
+            assert_eq!(message, format!("Relay returned HTTP {code}"));
+        }
     }
     advance(61_000);
     match route {

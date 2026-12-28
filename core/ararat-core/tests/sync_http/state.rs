@@ -88,6 +88,9 @@ impl Transport for Relay {
             ));
             return CurlTransport(loopback()).execute(request);
         }
+        if path.starts_with("/v1/retired/") {
+            return CurlTransport(loopback()).execute(r);
+        }
         assert!(path.starts_with("/v2/"));
         let action = path.rsplit('/').next().unwrap();
         if matches!(action, "freeze" | "upload" | "renew" | "switch" | "abort") {
