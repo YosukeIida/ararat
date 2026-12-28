@@ -4,7 +4,7 @@ title: フレーズでの復旧の途中で前の鍵が戻ると，続けも取�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T13:06:29Z'
-updated_date: '2026-12-28T03:46:00Z'
+updated_date: '2026-12-28T04:08:29Z'
 labels: []
 dependencies: []
 priority: low
@@ -34,4 +34,6 @@ TASK-141 のレビューで見つかった．前からある．鍵と編集は�
 2026-12-28: レビューで止める 1 件（中継の世代かフレーズが変わると，参加していない復旧を取り消せなくなる．前の版ではできた）．鍵，編集，Archive を失う道は無し．落ちた試験は期待が古いだけ．recovery-cancel（Codex medium）が直している
 
 2026-12-28: 取り消しの直しが届いた（dd4285d72．core 1,395，ffi 217 合格）．署名で未参加と分かる時だけ取り消す．確認中（recovery-cancel-check，medium）．中継と Swift は，公開前の検査の後に親が流す
+
+2026-12-28: 確認で止める 1 件（運用者の退役の通知のハッシュが null か不一致だと取り消せない）．recovery-retired（Codex medium）が直している
 <!-- SECTION:NOTES:END -->
