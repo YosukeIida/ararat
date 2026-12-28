@@ -226,6 +226,14 @@ fn independent_shares_converge_with_one_copy_of_every_common_item() -> Result<()
     let send = |n| -> Result<_> {
         let preview = replica_preview([1; 16], &base, &answer(n), &remote, Some(&prior))?;
         assert!(preview.ready());
+        let review = preview.review()?;
+        let notices = review["summary"].as_array().unwrap().iter()
+            .filter_map(|line| line.as_str()).filter(|line| line.contains("Settings → Profiles"))
+            .collect::<Vec<_>>();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("Home (Default)"));
+        assert!(notices[0].contains("the other Mac’s new profile"));
+        assert!(notices[0].contains("sign-ins stay"));
         assert_eq!(preview.batches.len(), 1);
         let clock = Clock {
             millis: 4,
@@ -284,10 +292,9 @@ fn individually_deleted_tab_is_recreated_with_its_selection() -> Result<()> {
     let (prior, remote) = states(&base, &shared)?;
     let review = replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior))?;
     assert!(review.ready());
-    assert_eq!(
-        review.review()?["kept_profiles"][wire::hex(&[4; 16])]["recreated"],
-        1
-    );
+    let json = review.review()?;
+    assert!(!json["summary"].to_string().contains("the other Mac’s new profile"));
+    assert_eq!(json["kept_profiles"][wire::hex(&[4; 16])]["recreated"], 1);
     let new = review.mapping.id(id);
     let mut window = base.windows["w"].clone();
     window.history = vec![id.into()];
@@ -967,6 +974,24 @@ fn kept_approval_survives_activity_and_page_titles_but_not_a_rename() -> Result<
     assert_eq!(approval(&base)?, approved.approved_content);
     base.rename_tab(&tab, "My name").unwrap();
     assert_ne!(approval(&base)?, approved.approved_content);
+    Ok(())
+}
+
+#[test]
+fn adding_a_tab_while_resharing_a_profile_keeps_the_included_tab() -> Result<()> {
+    let mut local = workspace();
+    let (prior, remote) = states(&local, &retire(&local))?;
+    local.create_tab("w", "https://private.test/").unwrap();
+    let tab = Key::v1("item", local.selected("w").unwrap());
+    let review = |local: &_, choices: &_| crate::sync::initial::review_workspace(
+        [1; 16], local, choices, &remote, Some(&prior), BTreeSet::from([tab.clone()]),
+    );
+    let mut choices = review(&local, &answer(7))?.choices;
+    assert!(choices.keep_local.remove(&tab));
+    local.create_tab("w", "https://new.test/").unwrap();
+    assert!(!review(&local, &choices)?.choices.keep_local.contains(&tab));
+    choices.kept = answer(8).kept;
+    assert!(review(&local, &choices)?.choices.keep_local.contains(&tab));
     Ok(())
 }
 

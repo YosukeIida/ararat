@@ -156,7 +156,8 @@ impl Catalog {
                 _ => "tab",
             },
             "routing_rule" => "link rule",
-            _ => "space",
+            "space" => "space",
+            _ => return self.label(key),
         };
         format!("{kind} {}", self.label(key))
     }
@@ -369,6 +370,18 @@ impl Preview {
         if self.rejoin.remove_or_archive > 0 {
             summary.push(format!("Remove or archive on this Mac · {}", self.rejoin.remove_or_archive));
         }
+        for (id, profile) in &self.kept_profiles {
+            if self.rejoin.verified.iter().any(|tab| {
+                let row = local.get("item", tab);
+                row["kind"]["type"] == "tab" && row["profile"] == *id
+                    && shared.get("item", tab)["profile"] == *id && self.mapping.id(tab) == *tab
+            }) {
+                summary.push(format!(
+                    "If you also share “{}” from another Mac, tabs the two Macs have in common may move to the other Mac’s new profile. Settings → Profiles lists the spaces in each profile. Your sign-ins stay in the original profile on this Mac.",
+                    profile.label
+                ));
+            }
+        }
         let mut questions = vec![];
         let mut blockers = vec![];
         let mut missing = vec![];
@@ -539,6 +552,8 @@ impl Preview {
         let additions: BTreeSet<_> = self.added.iter().collect();
         let mut outgoing = vec![];
         let mut incoming = vec![];
+        let mut kept = vec![];
+        let mut saved_local = vec![];
         let mut mapped = BTreeSet::new();
         for (key, row) in &local.rows {
             let mut target = key.clone();
@@ -548,7 +563,19 @@ impl Preview {
                 _ => key.id.clone(),
             };
             mapped.insert(target.clone());
-            if self.local_only.contains(&target) {
+            if self.saved_local.contains(key)
+                && matches!(key.kind.as_str(), "item" | "space" | "routing_rule" | "routing_default" | "settings" | "archive_after")
+                && row["kind"]["type"] != "split"
+                && !row["profile"].as_str().is_some_and(|id| self.original_exclusions.contains(&Key::v1("profile_name", id)))
+                && !local.owner.get(&key.id).is_some_and(|id| self.original_exclusions.contains(&Key::v1("space", id)))
+                && !row["membership"]["parent"].as_str().is_some_and(|id| self.original_exclusions.contains(&Key::v1("item", id)))
+            {
+                saved_local.push(json!({"key":key, "name":local.addition(key)}));
+            }
+            if self.original_exclusions.contains(key) {
+                if key.kind != "last_selected" {
+                    kept.push(local.label(key));
+                }
                 continue;
             }
             if key.kind == "item"
@@ -574,6 +601,9 @@ impl Preview {
         }
         if !incoming.is_empty() {
             summary.push(format!("Add to this Mac · {}", list(&incoming)));
+        }
+        if !kept.is_empty() {
+            summary.push(format!("Keep on This Mac · {}", list(&kept)));
         }
         if !outgoing.is_empty() {
             summary.push(format!("Share with other Macs · {}", list(&outgoing)));
@@ -616,7 +646,7 @@ impl Preview {
         let mut setting = |field: &str, default: &Value, a: &Value, b: &Value| {
             let l = a.get(field).unwrap_or(default);
             let r = b.get(field).unwrap_or(default);
-            if l != r && (l == default || r == default) {
+            if l != r && (l == default || r == default) && !self.original_exclusions.contains(&Key::v1("settings", "workspace")) {
                 let value = if l == default {
                     shared.value(field, r)
                 } else {
@@ -641,6 +671,7 @@ impl Preview {
         }
         for (from, to, local_source) in [(&local, &shared, true), (&shared, &local, false)] {
             for (key, v) in &from.rows {
+                if local_source && self.original_exclusions.contains(key) { continue; }
                 if key.kind == "key_binding" && !crate::key_bindings::known_command(&key.id) { continue; }
                 if !matches!(
                     key.kind.as_str(),
@@ -708,7 +739,7 @@ impl Preview {
             })
             .collect();
         Ok(
-            json!({"kept_profiles":self.kept_profiles,"choices":self.choices,"mapping_options":{"local":local.options(),"shared":shared.options()},"profiles":self.mapping.profiles,"missing":missing,"questions":questions,"summary":summary,"oversized":oversized,"blockers":blockers}),
+            json!({"saved_local":saved_local,"kept_profiles":self.kept_profiles,"choices":self.choices,"mapping_options":{"local":local.options(),"shared":shared.options()},"profiles":self.mapping.profiles,"missing":missing,"questions":questions,"summary":summary,"oversized":oversized,"blockers":blockers}),
         )
     }
 }

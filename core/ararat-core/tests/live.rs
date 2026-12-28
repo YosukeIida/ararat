@@ -1873,7 +1873,11 @@ fn clearing_today_puts_a_close_in_flight_for_each_live_row() {
         item.lifecycle = Lifecycle::Unloaded;
         item.lifecycle_changed_at = 1;
     }
+    #[cfg(feature = "test-counts")]
+    ararat_core::live::CLOSE_UNDO_PROBES.set(0);
     let (ops, targets, _) = live.archive_today(&mut ws, "space-work", None).unwrap();
+    #[cfg(feature = "test-counts")]
+    assert!(ararat_core::live::CLOSE_UNDO_PROBES.get() <= ops.len());
     assert_eq!(targets.len(), 2);
     assert_eq!(targets.iter().map(|(_, command)| command.item.as_str()).collect::<Vec<_>>(), ["a", "b"]);
     // One batch archives the loaded and the unloaded row alike.

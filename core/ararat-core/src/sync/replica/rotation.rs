@@ -132,9 +132,7 @@ impl Image {
         for (id, entries) in groups {
             let k = &entries[0].operation.key;
             let old_id = prior.name(family(k), &k.id);
-            let tombstone = entries
-                .iter()
-                .any(|e| e.operation.key.kind == family(k) && e.operation.verb == Verb::Delete);
+            let tombstone = row_deleted(family(k), entries.iter().copied());
             let (desc, revision) = if let Some(desc) = self.map.items.get(&old_id) {
                 (desc, None)
             } else if let Some((desc, rev)) = deleted.get(&old_id) {

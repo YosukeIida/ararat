@@ -9635,6 +9635,22 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     return gates["enabled"]?.boolValue == false && gates["fill"]?.boolValue == false && gates["save"]?.boolValue == false
   }
 
+  func selectedProfileTab(_ host: any ARWindowHostAPI, space: String) -> (any ARTabAPI)? {
+    guard snapshot.shownSpaceId == space, let item = snapshot.spaces.first(where: { $0.id == space })?.today.first?.id,
+          let adapter, ProfileCloseCheck.canLeaveProfile(item: item, selected: snapshot.selectedId,
+            active: host.activeItemId(), pending: adapter.hasPendingSelectionForCheck) else { return nil }
+    return (host.tabs() as? [any ARTabAPI])?.first { $0.itemId == item }
+  }
+
+  func splitCloseReady(_ host: any ARWindowHostAPI) -> Bool {
+    guard snapshot.shownSpaceId == "named", snapshot.selectedId == "close-split-a",
+          host.profileDirectory() == "Profile 1", host.activeItemId() == snapshot.selectedId,
+          let tabs = host.tabs() as? [any ARTabAPI],
+          ProfileCloseCheck.splitTabsReady(tabs.map(\.itemId), originals: splitCloseExpected),
+          adapter?.hasPendingSelectionForCheck == false else { return false }
+    return splitCheckPagesPresented(host)
+  }
+
   func profileCheckTick(_ host: any ARWindowHostAPI) {
     func select(_ space: String) -> Bool {
       guard let row = snapshot.spaces.first(where: { $0.id == space })?.today.first, let url = row.url else { return false }
@@ -9646,10 +9662,10 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     let stock = host.checkStockBrowsers()
     if browserCheckPhase == 0 {
       if select("default") { browserCheckPhase = 1 }
-    } else if browserCheckPhase == 1, browsers.count == 1, !host.tabs().isEmpty {
+    } else if browserCheckPhase == 1, browsers.count == 1, selectedProfileTab(host, space: "default") != nil {
       adapter?.windowHost(host, showProfile: "Profile 1")
       if select("named") { browserCheckPhase = 2 }
-    } else if browserCheckPhase == 2, browsers.count == 2, host.tabs().count == 2 {
+    } else if browserCheckPhase == 2, browsers.count == 2, host.tabs().count == 2, selectedProfileTab(host, space: "named") != nil {
       host.checkCreateRestoreBrowser()
       host.checkActivateShownProfile()
       profileCheckStates.append(host.checkProfileState())
@@ -9916,9 +9932,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       bar.moveSelection(by: index - bar.selectedIndex)
       bar.commit(forceNewTab: false)
       browserCheckPhase = 62
-    } else if browserCheckPhase == 62, snapshot.shownSpaceId == "named",
-              snapshot.selectedId == "close-split-a", host.activeItemId() == snapshot.selectedId,
-              splitCheckPagesPresented(host), let rows = captureCheckRows() {
+    } else if browserCheckPhase == 62, splitCloseReady(host), let rows = captureCheckRows() {
       profileCheckResult["split_panel_selected"] = true
       if CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-selection-supersede=") }), let adapter {
         adapter.windowHost(host, showProfile: "Default")
@@ -10049,23 +10063,22 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     } else if browserCheckPhase == 7 {
       let closeState = host.checkProfileCloseState()
       guard closeState["dialogs"] as? Int == 2, closeState["closing"] as? Bool == false else { return }
+      let expectsSplit = splitCloseBefore != nil && !committedSwitchRace
+      guard !expectsSplit || splitCloseReady(host) else { profileCloseAfterPrevious = nil; return }
       let after = captureCheckRows()
       guard let after else { return }
       guard profileCloseAfterPrevious == after else { profileCloseAfterPrevious = after; return }
       guard selectionRaceSettled() else { return }
       let rowsKept = after.filter { $0.first != "window" } == profileCloseBefore?.filter { $0.first != "window" }
       let expectedProfile = splitCloseBefore?.spaces.first(where: { $0.id == splitCloseBefore?.shownSpaceId })?.profileName ?? "Default"
-      let splitRendered = splitCloseBefore?.selectedId != "close-split-a" || splitCheckPagesPresented(host)
-      let reconciled = splitCloseBefore != nil && expectedProfile != "Profile 1" &&
-        snapshot.shownSpaceId == "named" && snapshot.selectedId == "close-split-a" &&
-        host.profileDirectory() == "Profile 1" && host.activeItemId() == snapshot.selectedId && splitCheckPagesPresented(host) &&
+      let reconciled = expectsSplit && expectedProfile != "Profile 1" &&
         after.filter { !["window", "last_selected"].contains($0.first ?? "") } ==
           profileCloseBefore?.filter { !["window", "last_selected"].contains($0.first ?? "") } &&
         after.filter { $0.first == "last_selected" && ![splitCloseBefore?.selectedId, "close-split-a", "close-split-b"].contains($0.dropFirst().first) } ==
           profileCloseBefore?.filter { $0.first == "last_selected" && ![splitCloseBefore?.selectedId, "close-split-a", "close-split-b"].contains($0.dropFirst().first) }
       let splitOK = splitCloseBefore == nil || reconciled || (after == profileCloseBefore && snapshot.shownSpaceId == splitCloseBefore?.shownSpaceId &&
         snapshot.selectedId == splitCloseBefore?.selectedId && host.profileDirectory() == expectedProfile &&
-        (snapshot.selectedId == nil ? !host.hasActiveTab() : host.activeItemId() == snapshot.selectedId) && splitRendered && splitClosePagesMatch(closeState))
+        (snapshot.selectedId == nil ? !host.hasActiveTab() : host.activeItemId() == snapshot.selectedId) && splitClosePagesMatch(closeState))
       let valid = closeState["browsers"] as? Int == 2 && closeState["closed"] as? Bool == false && splitOK &&
         splitClosePagesMatch(closeState) && !splitCloseRaceFailed &&
         closeState["close_cancelled"] as? Int == 1 &&
@@ -11331,17 +11344,14 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         adapter?.select(id: row.id, url: url)
         return
       }
-      if quitPhase == 10, let row = snapshot.spaces.first(where: { $0.id == "default" })?.today.first,
-         (host.tabs() as? [any ARTabAPI])?.contains(where: { $0.itemId == row.id && !$0.isLoading }) == true,
+      if quitPhase == 10, let tab = selectedProfileTab(host, space: "default"), !tab.isLoading,
          let named = snapshot.spaces.first(where: { $0.id == "named" })?.today.first, let url = named.url {
         adapter?.windowHost(host, showProfile: "Profile 1")
         adapter?.select(id: named.id, url: url)
         quitPhase = 11
         return
       }
-      if quitPhase == 11, let row = snapshot.spaces.first(where: { $0.id == "named" })?.today.first,
-         let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == row.id }),
-         !tab.isLoading {
+      if quitPhase == 11, let tab = selectedProfileTab(host, space: "named"), !tab.isLoading {
         if sameProfileEmpty {
           guard let id = snapshot.spaces.first(where: { $0.id == "default" })?.today.first?.id,
                 let defaultTab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == id }) else { return }
@@ -11662,8 +11672,12 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       let seen = mode == "screen-quit" ? screenDialogs : Int(host.checkDialogCount())
       let expectedBrowsers = mode == "quit-cancel" ? 2 : 1
       let splitCheck = CommandLine.arguments.contains("--ararat-split-close-check") && !sameProfileEmpty
-      guard seen >= 1, !host.checkTryingToQuit(), (splitCheck ? host.tabs().count >= expectedBrowsers : host.tabs().count == expectedBrowsers),
+      guard seen >= 1, !host.checkTryingToQuit(),
             let symbol = dlsym(Launcher.handle, "AraratBrowserCount") else { return }
+      guard splitCheck ? splitCloseReady(host) : host.tabs().count == expectedBrowsers else {
+        quitCancelPrevious = nil
+        return
+      }
       let closing = host.checkClosingEvents().map(\.boolValue)
       guard closing.last == false else { return }
       let browsers = unsafeBitCast(symbol, to: (@convention(c) () -> UInt).self)()
@@ -11702,9 +11716,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         page["profile"] as? String == quitPromptProfile && page["item"] as? String == splitCloseExpected[quitPromptProfile] &&
           page["active"] as? Bool == true && page["presented"] as? Bool == true
       }) == true
-      let splitRendered = splitCheck && snapshot.shownSpaceId == "named" && snapshot.selectedId == "close-split-a" && splitCheckPagesPresented(host)
       let splitCancel = splitCloseBefore != nil && !splitCloseRaceFailed && selectedMatches && quitPromptPage &&
-        (splitCheck ? onlyWindowSpaceChanged && host.profileDirectory() == "Profile 1" && splitRendered :
+        (splitCheck ? onlyWindowSpaceChanged :
           rows == quitBefore && snapshot.shownSpaceId == splitCloseBefore?.shownSpaceId &&
             snapshot.selectedId == splitCloseBefore?.selectedId && host.profileDirectory() == "Default")
       quitFirst = ["trying_to_quit": host.checkTryingToQuit(), "browsers": browsers,

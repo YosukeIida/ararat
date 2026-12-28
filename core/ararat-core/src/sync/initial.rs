@@ -114,6 +114,10 @@ impl Mapping {
     }
 
     pub(super) fn record(&self, key: &Key, raw: &[u8]) -> Result<(Key, Vec<u8>)> {
+        self.map_record(key, raw, &BTreeSet::new())
+    }
+
+    fn map_record(&self, key: &Key, raw: &[u8], excluded: &BTreeSet<Key>) -> Result<(Key, Vec<u8>)> {
         let mut key = key.clone();
         let Some(body) = records::parse(&key, raw)? else {
             return Ok((key, raw.to_vec()));
@@ -134,6 +138,7 @@ impl Mapping {
                 body.membership.previous_parent = self.option(body.membership.previous_parent);
                 body.source_today = self.option(body.source_today);
                 if let ItemBodyKind::Split { width_factors, .. } = &mut body.kind {
+                    width_factors.retain(|(pane, _)| !excluded.contains(&Key::v1("item", pane)));
                     for (pane, _) in width_factors {
                         *pane = self.id(pane);
                     }
@@ -246,6 +251,8 @@ pub struct Preview {
     pub(super) batches: Vec<Vec<Operation>>,
     pub(super) remote: Vec<(Key, Vec<u8>)>,
     pub(super) original_exclusions: BTreeSet<Key>,
+    #[serde(skip)]
+    pub(super) saved_local: BTreeSet<Key>,
 }
 
 impl Preview {
@@ -354,7 +361,7 @@ pub(super) fn preview_with_mapping(
     previous: Option<&Preview>,
     held: &HeldKeys,
 ) -> Result<Preview> {
-    preview_state(group, local, remote, choices, previous, held, Some(remote.heads()), None)
+    preview_state(group, local, remote, choices, previous, held, Some(remote.heads()), None, BTreeSet::new())
 }
 
 #[derive(Default)]
@@ -487,6 +494,7 @@ fn preview_state(
     held: &HeldKeys,
     heads: Option<Vec<Head>>,
     previous_state: Option<&State>,
+    saved_local: BTreeSet<Key>,
 ) -> Result<Preview> {
     if local.is_private() {
         return Err(invalid("Private workspaces cannot contribute to sync"));
@@ -532,6 +540,10 @@ fn preview_state(
         Some(p) => p.source.iter().cloned().collect(),
         None => records::project(local)?,
     };
+    choices.keep_local.retain(|key| source.contains_key(key));
+    let defaults: BTreeSet<_> = saved_local.iter()
+        .filter(|key| key.kind != "last_selected" && source.contains_key(*key))
+        .cloned().collect();
     let mut deleted: BTreeSet<_> = remote
         .winning()
         .iter()
@@ -638,10 +650,6 @@ fn preview_state(
         .profiles
         .retain(|from, to| source.contains_key(&Key::v1("profile_name", from)) && live(to));
     choices.directories.retain(|id, _| live(id));
-    if pair_count != choices.profiles.len() + choices.directories.len() {
-        choices.values.clear();
-        choices.keep_local.clear();
-    }
     let mut inputs = BTreeMap::new();
     if !choices.kept.is_empty() {
         let spaces = spaces(&source)?;
@@ -655,9 +663,19 @@ fn preview_state(
         ))?);
         inputs.insert("kept".into(), wire::hex(&context));
     }
-    if choices.inputs.get("kept") != inputs.get("kept") {
+    let lost_pair = pair_count != choices.profiles.len() + choices.directories.len();
+    if lost_pair || choices.inputs.get("kept") != inputs.get("kept") {
         choices.values.clear();
-        choices.keep_local.clear();
+        choices.keep_local.retain(|key| defaults.contains(key));
+    }
+    if !saved_local.is_empty() {
+        let context = wire::hex(&digest(&serde_json::to_vec(&(
+            group, &saved_local, &defaults, &choices.profiles, &choices.directories, &choices.kept,
+        ))?));
+        if lost_pair || choices.inputs.get("keep_local") != Some(&context) {
+            choices.keep_local.extend(defaults);
+        }
+        inputs.insert("keep_local".into(), context);
     }
     let input = |key: &Key, field: &str| -> Result<(String, String)> {
         Ok((
@@ -727,8 +745,11 @@ fn preview_state(
             .map(|key| key.id),
     );
     let mut conflicts = Vec::new();
-    let implicit = preflight_batches(&source)?.1;
-    let mut original_exclusions = dependents(&source, &choices.keep_local)?;
+    let mut original_exclusions = choices.keep_local.clone();
+    dependents(&source, &local_items, &mut original_exclusions, Some(&saved_local))?;
+    let mut sendable = source.clone();
+    sendable.retain(|key, _| !original_exclusions.contains(key) || !saved_local.contains(key));
+    let implicit = preflight_batches(&sendable)?.1;
     for (id, item) in &local.items {
         if !matches!(item.kind, ItemKind::Container) && !source.contains_key(&Key::v1("item", id)) {
             original_exclusions.insert(Key::v1("item", id));
@@ -1074,7 +1095,7 @@ fn preview_state(
         } else {
             body
         };
-        let (key_after, mut body) = mapping.record(key, body)?;
+        let (key_after, mut body) = mapping.map_record(key, body, &original_exclusions)?;
         if key.kind == "item"
             && (new_item || !extra_panes.is_empty()
                 || !remote_items.contains_key(&key.id) && local.is_archived(&key.id))
@@ -1370,6 +1391,7 @@ fn preview_state(
         .cloned()
         .collect();
     Ok(Preview {
+        saved_local,
         rejoin,
         kept_profiles,
         held,
@@ -1916,11 +1938,34 @@ fn merge_value(
     Ok(remote)
 }
 
-fn dependents(records: &Projection, roots: &BTreeSet<Key>) -> Result<BTreeSet<Key>> {
-    let mut excluded = roots.clone();
-    let spaces = spaces(records)?;
+pub(super) fn exclude_local_edits(records: &mut Projection, excluded: &mut BTreeSet<Key>) -> Result<()> {
+    if excluded.is_empty() { return Ok(()); }
     let items = items(records)?;
-    let owners = owners(&spaces, &items);
+    dependents(records, &items, excluded, None)?;
+    for (id, mut item) in items {
+        if let ItemBodyKind::Split { width_factors, .. } = &mut item.kind {
+            let count = width_factors.len();
+            width_factors.retain(|(pane, _)| !excluded.contains(&Key::v1("item", pane)));
+            if width_factors.len() != count {
+                records.insert(Key::v1("item", &id), serde_json::to_vec(&item)?);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn dependents(records: &Projection, items: &BTreeMap<String, ItemBody>, excluded: &mut BTreeSet<Key>, saved_local: Option<&BTreeSet<Key>>) -> Result<()> {
+    if excluded.is_empty() { return Ok(()); }
+    let spaces = spaces(records)?;
+    let owners = owners(&spaces, items);
+    let mut splits = BTreeMap::<_, Vec<_>>::new();
+    for (id, item) in items {
+        if let Some(parent) = &item.membership.parent
+            && items.get(parent).is_some_and(|row| matches!(row.kind, ItemBodyKind::Split { .. }))
+        {
+            splits.entry(parent).or_default().push(Key::v1("item", id));
+        }
+    }
     loop {
         let count = excluded.len();
         for (id, space) in &spaces {
@@ -1928,7 +1973,7 @@ fn dependents(records: &Projection, roots: &BTreeSet<Key>) -> Result<BTreeSet<Ke
                 excluded.insert(Key::v1("space", id));
             }
         }
-        for (id, item) in &items {
+        for (id, item) in items {
             let key = Key::v1("item", id);
             let parent = item
                 .membership
@@ -1941,45 +1986,43 @@ fn dependents(records: &Projection, roots: &BTreeSet<Key>) -> Result<BTreeSet<Ke
                     .is_some_and(|owner| excluded.contains(&Key::v1("space", owner)))
                 || excluded.contains(&Key::v1("profile_name", &item.profile));
             if under_excluded {
-                excluded.insert(key.clone());
-            }
-            if excluded.contains(&key)
-                && let Some(parent) = parent
-                && items
-                    .get(&parent.id)
-                    .is_some_and(|item| matches!(item.kind, ItemBodyKind::Split { .. }))
-            {
-                excluded.insert(parent);
+                excluded.insert(key);
             }
         }
-        for (key, raw) in records {
-            let target = match records::parse(key, raw)? {
-                Some(Body::RoutingRule(rule)) => Some(rule.destination),
-                Some(Body::RoutingDefault(target)) => Some(target),
-                Some(Body::Settings(settings)) => match settings.little_window_open_in {
-                    LittleWindowOpenIn::Space(id) => Some(Target::Space { id }),
-                    LittleWindowOpenIn::MostRecent => None,
-                },
-                _ => None,
-            };
-            let excludes_target = match target {
-                Some(Target::Space { id }) => excluded.contains(&Key::v1("space", &id)),
-                Some(Target::LittleWindow { profile }) => {
-                    excluded.contains(&Key::v1("profile_name", &profile))
-                }
-                _ => false,
-            };
-            if excludes_target
-                || key.kind == "last_selected" && excluded.contains(&Key::v1("item", &key.id))
+        for (parent, panes) in &splits {
+            if panes.iter().all(|key| excluded.contains(key))
+                || saved_local.is_some_and(|saved| panes.iter().any(|key| excluded.contains(key) && !saved.contains(key)))
             {
-                excluded.insert(key.clone());
+                excluded.insert(Key::v1("item", parent));
             }
         }
         if excluded.len() == count {
             break;
         }
     }
-    Ok(excluded)
+    for (key, raw) in records {
+        let private_profile = |id: &str| excluded.contains(&Key::v1("profile_name", id));
+        let private_space = |id: &str| excluded.contains(&Key::v1("space", id));
+        let private_target = |target: Target| match target {
+            Target::Space { id } => private_space(&id),
+            Target::LittleWindow { profile } => private_profile(&profile),
+            Target::MostRecent => false,
+        };
+        let local = match key.kind.as_str() {
+            "last_selected" => excluded.contains(&Key::v1("item", &key.id)),
+            "archive_after" => private_profile(&key.id),
+            "routing_rule" | "routing_default" | "settings" => match records::parse(key, raw)? {
+                Some(Body::RoutingRule(rule)) => private_profile(&rule.profile) || private_target(rule.destination),
+                Some(Body::RoutingDefault(target)) => private_target(target),
+                Some(Body::Settings(settings)) => matches!(settings.little_window_open_in,
+                    LittleWindowOpenIn::Space(id) if private_space(&id)),
+                _ => false,
+            },
+            _ => false,
+        };
+        if local { excluded.insert(key.clone()); }
+    }
+    Ok(())
 }
 
 fn adjust_archive(
@@ -2129,6 +2172,13 @@ pub(super) fn replica_preview(
     state: &super::merge::State,
     previous_state: Option<&State>,
 ) -> Result<Preview> {
+    review_workspace(group, local, choices, state, previous_state, BTreeSet::new())
+}
+
+pub(super) fn review_workspace(
+    group: wire::Group, local: &Workspace, choices: &Choices, state: &State,
+    previous_state: Option<&State>, saved: BTreeSet<Key>,
+) -> Result<Preview> {
     let mut repaired = local.clone();
     repaired.repair_tree();
     preview_state(
@@ -2140,6 +2190,7 @@ pub(super) fn replica_preview(
         &HeldKeys::default(),
         None,
         previous_state,
+        saved,
     )
 }
 

@@ -297,6 +297,19 @@ in the trace). An unreadable or invalid PNG gives `invalid_png` (`invalidPNG`).
 For a `c2-close-split` timeout in phase 60, check whether `shown_space_id` is
 `default` and whether `selected_item`, `active_item_id`, and
 `expected_default_item_id` agree.
+The same check applies to `c2-close-selection-registered` and
+`c2-close-selection-resolved`. The window can stay in the background.
+If only `selected_item` is empty, check the first switch out of Default.
+Leaving before the workspace records the selection can save an empty
+selection that the window restores on return.
+
+If `quit-empty-other-profile` times out in phase 3, check
+`selection_diagnostics.tabs` for both items in `expected_dialog_items`
+and for `close-split-a` and `close-split-b`. The check waits for all four
+before retrying Quit. In older results with `after_stay.tabs` equal to 3,
+compare `close-split-b` in `rows_before` and `rows_after`. On both c1 and
+c2, a change from `Open` to `Unloaded` with the same `lifecycle_changed_at`
+suggests the second quit cancelled a pending open.
 
 For checks that report a key-window timeout, `window_focus_at_failure` gives the foreign
 foreground window and its owner if macOS provides them. If Ararat is in
@@ -861,6 +874,21 @@ gave the following results. The IDs apply only to this run.
 Both JSON responses reported `elements_complete=false`, so an omitted
 element cannot be assumed absent. Actual accessibility focus and VoiceOver
 speech remain unverified.
+
+## Local Network permission after it is answered
+
+After staging the bundle at `~/ararat-app/Ararat.app`, run this as `lume` in the guest:
+
+```sh
+bash vm-run-in-console.sh 150 /bin/bash vm-local-network-prompt.sh ~/ararat-app/Ararat.app
+```
+
+The base already holds a Don't Allow decision for this path. The check registers the
+network helper with LaunchServices so that macOS checks its DNS traffic, then opens and
+quits Ararat 12 times in a row. It fails if macOS asks for the permission again, or if a
+launch hard-links the main executable, because macOS can then see the app at a path that
+has no saved decision. Exit 3 means that macOS blocked no connection, so the check could
+not tell.
 
 ## Settings screenshot after reversing the space wheel
 

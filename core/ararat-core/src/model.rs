@@ -6,6 +6,8 @@ use unicode_normalization::UnicodeNormalization;
 
 #[cfg(any(test, feature = "test-counts"))]
 thread_local! {
+    pub static TREE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static SUCCESSOR_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static CHILDREN_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static CHILDREN_BY_PARENT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -586,7 +588,7 @@ impl<'a> SidebarTree<'a> {
         Self { workspace, children: workspace.children_by_parent() }
     }
 
-    fn children(&self, parent: &str) -> &[&'a Item] {
+    pub(crate) fn children(&self, parent: &str) -> &[&'a Item] {
         self.children.get(parent).map_or(&[], Vec::as_slice)
     }
 
@@ -596,6 +598,19 @@ impl<'a> SidebarTree<'a> {
 
     pub fn has_open_tab(&self, parent: &str) -> bool {
         has_open_tab(parent, |id| self.children(id).iter().copied())
+    }
+
+    pub(crate) fn outline_entries(&self, container: &str) -> Vec<(usize, &'a Item, bool)> {
+        let mut rows = Vec::new();
+        let mut stack: Vec<_> = self.children(container).iter().rev().map(|&i| (0, i, true)).collect();
+        while let Some((depth, item, parent_visible)) = stack.pop() {
+            let visible = parent_visible && matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
+                && (!matches!(item.kind, ItemKind::Split { .. }) || self.has_open_tab(&item.id));
+            rows.push((depth, item, visible));
+            let expanded = visible && !self.workspace.folder_collapsed.get(&item.id).copied().unwrap_or(false);
+            stack.extend(self.children(&item.id).iter().rev().map(|&c| (depth + 1, c, expanded)));
+        }
+        rows
     }
 
     pub fn archived_members(&self, root: &str) -> Vec<&'a Item> {
@@ -743,16 +758,7 @@ impl Workspace {
     }
 
     pub(crate) fn outline_entries(&self, container: &str) -> Vec<(usize, &Item, bool)> {
-        let mut rows = Vec::new();
-        let mut stack: Vec<_> = self.children(container).into_iter().rev().map(|i| (0, i, true)).collect();
-        while let Some((depth, item, parent_visible)) = stack.pop() {
-            let visible = parent_visible && matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
-                && (!matches!(item.kind, ItemKind::Split { .. }) || self.has_open_tab(&item.id));
-            rows.push((depth, item, visible));
-            stack.extend(self.children(&item.id).into_iter().rev()
-                .map(|c| (depth + 1, c, visible && !self.folder_collapsed.get(&item.id).copied().unwrap_or(false))));
-        }
-        rows
+        SidebarTree::new(self).outline_entries(container)
     }
 
     pub(crate) fn has_open_tab(&self, parent: &str) -> bool {

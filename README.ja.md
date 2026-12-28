@@ -33,6 +33,14 @@ xattr -dr com.apple.quarantine /Applications/Ararat.app           # Stable
 xattr -dr com.apple.quarantine "/Applications/Ararat Preview.app" # Preview
 ```
 
+## 危険なサイトとダウンロード
+
+Araratは，フィッシングサイトやマルウェアを配布するサイトを開いても警告しない．
+ダウンロードしたファイルも，既知の脅威の一覧とは照合しない．Chromeがこの警告に
+使うGoogle Safe Browsingを無効にしているためで，ダウンロードの情報も
+Safe Browsingには送信しない．ダウンロードしたアプリを最初に開く時の，macOSによる
+検査は引き続き働く．
+
 ## 開発
 
 設計は `docs/architecture.md` にある．開発用のシェル（`nix/flake.nix`，direnv が読み込む）が Rust のツールチェーンと，REA 用の Node.js・Ghidra・JDK を提供する（REA は `~/workspace/github.com/morluto/rea` で `npm ci && npm run build` を実行してから使う）．このシェルは `DEVELOPER_DIR` を nix の apple-sdk に向け，Xcode の `swift` と `swiftc` が見えなくなるため，Swift と REA は下の `xc` 関数を通して実行する．

@@ -276,7 +276,7 @@ index 7f7c941..9a7e347 100644
  void OnClosingAllBrowsers(bool closing);
  
 diff --git a/chrome/browser/lifetime/browser_close_manager.cc b/chrome/browser/lifetime/browser_close_manager.cc
-index cfe9980..0b2bffc 100644
+index 860dfa1..e4215ad 100644
 --- a/chrome/browser/lifetime/browser_close_manager.cc
 +++ b/chrome/browser/lifetime/browser_close_manager.cc
 @@ -19,6 +19,7 @@
@@ -287,17 +287,15 @@ index cfe9980..0b2bffc 100644
  #include "chrome/browser/lifetime/browser_shutdown.h"
  #include "chrome/browser/profiles/profile_manager.h"
  #include "chrome/browser/ui/browser_manager_service.h"
-@@ -78,6 +79,10 @@ void BrowserCloseManager::CancelBrowserClose() {
-     close_timer_.reset();
+@@ -83,6 +84,8 @@ void BrowserCloseManager::CancelBrowserClose() {
    }
  
-+#if BUILDFLAG(IS_MAC)
+ #if BUILDFLAG(IS_MAC)
 +  if (browser_shutdown::IsTryingToQuit())
 +    chrome::LogAraratLifecycleState("quit_browser_close_cancelled");
-+#endif
-   browser_shutdown::SetTryingToQuit(false);
-   GlobalBrowserCollection::GetInstance()->ForEach(
-       [](BrowserWindowInterface* browser) {
+   // Must be called BEFORE SetTryingToQuit(false) so that AppController's
+   // stopTryingToTerminateApplication sees IsTryingToQuit() == true and calls
+   // cancelConfirmQuitPanel to restore window alpha via FadeAllWindowsAnimation.
 diff --git a/chrome/browser/ui/browser_manager_service.cc b/chrome/browser/ui/browser_manager_service.cc
 index c9ca880..99c4cc0 100644
 --- a/chrome/browser/ui/browser_manager_service.cc

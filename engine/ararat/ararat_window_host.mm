@@ -106,7 +106,6 @@
 #include "chrome/browser/ui/passwords/manage_passwords_ui_controller.h"
 #include "chrome/browser/storage/storage_notification_service_impl.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-#include "chrome/browser/ui/views/media_router/media_remoting_dialog_view.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "chrome/browser/ui/toasts/toast_controller.h"
 #include "components/password_manager/core/browser/password_form.h"
@@ -639,7 +638,7 @@ class HostNativeWidgetMac : public views::NativeWidgetMac {
         (command == IDC_NEW_TAB || command == IDC_FOCUS_LOCATION || command == IDC_FOCUS_SEARCH || command == IDC_OPTIONS)) { result->enable = true; return; }
     result->enable = browser && !browser->IsDeleteScheduled() ? chrome::IsCommandEnabled(browser, command) : host_->ValidateEmptyCommand(command);
   }
-  bool WillExecuteCommand(int32_t command, WindowOpenDisposition disposition, bool before) override {
+  bool WillExecuteCommand(int32_t command, ui::mojom::WindowOpenDisposition disposition, bool before) override {
     auto* window = host_->window();
     auto* browser = window ? window->browser() : nullptr;
     if (host_->closing() || host_->closed() || (browser && browser->IsDeleteScheduled())) return false;
@@ -651,7 +650,7 @@ class HostNativeWidgetMac : public views::NativeWidgetMac {
     auto* controller = chrome::BrowserCommandController::From(browser);
     return controller && controller->IsReservedCommandOrKey(command, event);
   }
-  bool ExecuteCommand(int32_t command, WindowOpenDisposition disposition, bool before) override {
+  bool ExecuteCommand(int32_t command, ui::mojom::WindowOpenDisposition disposition, bool before) override {
     if (!WillExecuteCommand(command, disposition, before)) return false;
     if (host_->DispatchWorkspaceCommand(command)) return true;
     auto* window = host_->window();
@@ -1134,7 +1133,7 @@ void AraratOpenOffTheRecordURLs(Profile* profile, NSArray* urls) {
     NSURL* url = entry[@"url"];
     if (!url) continue;
     NavigateParams params(browser, GURL(url.absoluteString.UTF8String), ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
-    params.disposition = WindowOpenDisposition::kNewForegroundTab;
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     if ([entry[@"untrusted"] boolValue]) params.initiator_origin = url::Origin();
     Navigate(&params);
   }
@@ -1904,7 +1903,7 @@ class PeekContentsDelegate : public content::WebContentsDelegate,
       content::WebContents* source,
       const content::OpenURLParams& params,
       base::OnceCallback<void(content::NavigationHandle&)> callback) override {
-    if (params.disposition != WindowOpenDisposition::kCurrentTab) {
+    if (params.disposition != ui::mojom::WindowOpenDisposition::kCurrentTab) {
       auto* browser = BrowserDelegate();
       return browser
                  ? browser->OpenURLFromTab(source, params, std::move(callback))
@@ -1937,7 +1936,7 @@ class PeekContentsDelegate : public content::WebContentsDelegate,
       content::WebContents* source,
       std::unique_ptr<content::WebContents> contents,
       const GURL& target_url,
-      WindowOpenDisposition disposition,
+      ui::mojom::WindowOpenDisposition disposition,
       const blink::mojom::WindowFeatures& window_features,
       bool user_gesture,
       bool* was_blocked) override {
@@ -2086,7 +2085,7 @@ class PeekObserver : public content::WebContentsObserver {
   if (!contents) return NO;
   auto* manager = web_modal::WebContentsModalDialogManager::FromWebContents(contents);
   return (manager && manager->IsDialogActive()) ||
-      tab_->GetTabFeatures()->tab_dialog_manager()->IsBlockingInput();
+      tabs::TabDialogManager::From(tab_.get())->IsBlockingInput();
 }
 
 - (BOOL)showsOpenAsTabHint { return shows_open_as_tab_hint_; }
@@ -2216,7 +2215,7 @@ class PeekObserver : public content::WebContentsObserver {
 }
 
 - (void)invalidate {
-  if (tab_) tab_->GetTabFeatures()->tab_dialog_manager()->CloseDialog();
+  if (tab_) tabs::TabDialogManager::From(tab_.get())->CloseDialog();
   [self takeTab];
   [self finishClose:NO];
 }
@@ -3358,18 +3357,21 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
         completion(result.is_string() ? [NSString stringWithUTF8String:result.GetString().c_str()] : @"");
       }));
 }
-- (void)checkNewTabPageReady:(void (^)(BOOL))completion {
+- (void)checkNewTabPage:(void (^)(BOOL, BOOL))completion {
   auto* flags = base::CommandLine::ForCurrentProcess();
   auto* page = browser_ ? browser_->GetTabStripModel()->GetActiveWebContents() : nullptr;
   if (!page || page->GetLastCommittedURL() != chrome::ChromeUINewTabPageURLAsGURL() ||
       (flags->GetSwitchValueASCII("ararat-check") != "urlfield" &&
        flags->GetSwitchValueASCII("ararat-screen") != "urlfield")) {
-    completion(NO);
+    completion(NO, NO);
     return;
   }
   page->GetPrimaryMainFrame()->ExecuteJavaScript(
-      u"document.documentElement.getAttribute('lazy-loaded') === 'true'",
-      base::BindOnce(^(base::Value value) { completion(value.is_bool() && value.GetBool()); }));
+      u"document.documentElement.getAttribute('lazy-loaded') === 'true' ? "
+      u"!!document.querySelector('ntp-app').shadowRoot.querySelector('ntp-customize-buttons') : null",
+      base::BindOnce(^(base::Value value) {
+        completion(value.is_bool(), value.is_bool() && value.GetBool());
+      }));
 }
 
 - (BOOL)checkStoragePressure {
@@ -3386,18 +3388,6 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   service.MaybeShowStoragePressureNotification(key);
   service.MaybeShowStoragePressureNotification(key);
   return !service.GetLastSentAtForTesting().is_null();
-}
-
-- (BOOL)checkMediaRemoting {
-  auto* flags = base::CommandLine::ForCurrentProcess();
-  if (!browser_ || (flags->GetSwitchValueASCII("ararat-check") != "toasts" &&
-                    flags->GetSwitchValueASCII("ararat-screen") != "toasts")) return NO;
-  auto* active = browser_->GetTabStripModel()->GetActiveWebContents();
-  if (!active || GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(active) != browser_) return NO;
-  __block bool denied = false;
-  media_router::MediaRemotingDialogCoordinatorViews dialog(active);
-  bool shown = dialog.Show(base::BindOnce(^(bool allowed) { denied = !allowed; }));
-  return !shown && !dialog.IsShowing() && denied;
 }
 
 - (BOOL)checkAutoSignInToast {
@@ -3510,14 +3500,14 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
         params.url.host() == "ararat-http.example.com" ? params.url.IntPort() : 0);
   }
   params.source_contents = browser_->GetTabStripModel()->GetActiveWebContents();
-  if ([disposition isEqualToString:@"current"]) params.disposition = WindowOpenDisposition::kCurrentTab;
-  else if ([disposition isEqualToString:@"foreground"]) params.disposition = WindowOpenDisposition::kNewForegroundTab;
-  else if ([disposition isEqualToString:@"background"]) params.disposition = WindowOpenDisposition::kNewBackgroundTab;
+  if ([disposition isEqualToString:@"current"]) params.disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
+  else if ([disposition isEqualToString:@"foreground"]) params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+  else if ([disposition isEqualToString:@"background"]) params.disposition = ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
   else if ([screen isEqualToString:@"password-prompt"] && [disposition isEqualToString:@"private"])
-    params.disposition = WindowOpenDisposition::kOffTheRecord;
-  else if ([disposition isEqualToString:@"split"]) params.disposition = WindowOpenDisposition::kNewSplitView;
-  else if ([disposition isEqualToString:@"window"]) params.disposition = WindowOpenDisposition::kNewWindow;
-  else if ([disposition isEqualToString:@"popup"]) params.disposition = WindowOpenDisposition::kNewPopup;
+    params.disposition = ui::mojom::WindowOpenDisposition::kOffTheRecord;
+  else if ([disposition isEqualToString:@"split"]) params.disposition = ui::mojom::WindowOpenDisposition::kNewSplitView;
+  else if ([disposition isEqualToString:@"window"]) params.disposition = ui::mojom::WindowOpenDisposition::kNewWindow;
+  else if ([disposition isEqualToString:@"popup"]) params.disposition = ui::mojom::WindowOpenDisposition::kNewPopup;
   else return;
   if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") == "menu")
     std::fprintf(stderr, "ararat-trace: menu navigate begin\n");
@@ -4352,7 +4342,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 - (void)checkNavigateOffTheRecord {
   if (!IsProfileCheck() || !browser_) return;
   NavigateParams params(browser_, GURL("data:text/html,<title>ararat-otr-navigation</title>"), ui::PAGE_TRANSITION_LINK);
-  params.disposition = WindowOpenDisposition::kOffTheRecord;
+  params.disposition = ui::mojom::WindowOpenDisposition::kOffTheRecord;
   Navigate(&params);
 }
 
@@ -4608,7 +4598,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   GURL parsed(url.UTF8String);
   if (!parsed.is_valid()) return NO;
   NavigateParams params(browser, parsed, external ? ui::PAGE_TRANSITION_AUTO_TOPLEVEL : ui::PAGE_TRANSITION_TYPED);
-  params.disposition = WindowOpenDisposition::kNewPopup;
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewPopup;
   params.user_gesture = true;
   if (untrusted) params.initiator_origin = url::Origin();
   if (external) {
@@ -4998,7 +4988,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
       parsed_url == GURL(chrome::kChromeUIQuitURL) ? commandId : nil);
   if (external) {
     NavigateParams params(target, parsed_url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
-    params.disposition = WindowOpenDisposition::kNewForegroundTab;
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     if (untrusted) params.initiator_origin = url::Origin();
     params.web_app_navigation_data.emplace();
     params.web_app_navigation_data->SetNavigationCapturingForceOff(true);
@@ -5126,6 +5116,13 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   }
 }
 
+- (BOOL)hasPendingCloseBeforeUnload {
+  for (NSValue* key in pending_closes_) {
+    if (tabs_[key].waitingForCloseBeforeUnload) return YES;
+  }
+  return NO;
+}
+
 - (void)closeTab:(ARTab*)tab commandId:(NSString*)commandId {
   if (!g_epoch || !tab.contents || !commandId) return;
   TabStripModel* strip = [self stripForTab:tab];
@@ -5133,6 +5130,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (strip->GetIndexOfWebContents(tab.contents) == TabStripModel::kNoTab) return;
   command_id_ = commandId;
   pending_closes_[[NSValue valueWithPointer:tab.contents]] = commandId;
+  tab.waitingForCloseBeforeUnload = tab.contents->NeedToFireBeforeUnload();
   strip->CloseWebContents(tab.contents, TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
   command_id_ = nil;
 }
@@ -5391,7 +5389,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   params.FillNavigateParamsFromOpenURLParams(original);
   params.web_app_navigation_data.emplace();
   params.web_app_navigation_data->SetNavigationCapturingForceOff(true);
-  params.disposition = item ? WindowOpenDisposition::kNewForegroundTab : WindowOpenDisposition::kNewPopup;
+  params.disposition = item ? ui::mojom::WindowOpenDisposition::kNewForegroundTab : ui::mojom::WindowOpenDisposition::kNewPopup;
   params.window_action = NavigateParams::WindowAction::kShowWindow;
   chrome::ConfigureTabGroupForNavigation(&params);
   base::AutoReset<NSString*> opening(&opening_item_, item);
@@ -5444,7 +5442,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (route == ARPeekRoutingForegroundTab) {
     if (created) return NO;
     content::OpenURLParams foreground(request);
-    foreground.disposition = WindowOpenDisposition::kNewForegroundTab;
+    foreground.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     return source->GetDelegate()->OpenURLFromTab(source, foreground, {}) != nullptr;
   }
   if (browser_->GetProfile()->IsOffTheRecord() != (route == ARPeekRoutingPrivateBrowsing))
@@ -6698,7 +6696,7 @@ static void AraratInstallPeekRouting() {
   };
   content::g_ararat_open_link_peek = [](content::WebContents* source,
                                        const content::OpenURLParams& params) -> bool {
-    const auto activation = params.disposition == WindowOpenDisposition::kNewWindow
+    const auto activation = params.disposition == ui::mojom::WindowOpenDisposition::kNewWindow
         ? ARPeekActivationShiftClick
         : params.started_from_context_menu ? ARPeekActivationContextMenu : ARPeekActivationPrimaryClick;
     return [AraratActiveHostFor(source) openPeekFrom:source params:params
@@ -6707,7 +6705,7 @@ static void AraratInstallPeekRouting() {
   g_ararat_adopt_link_peek = [](content::WebContents* source, const GURL& url,
                                 std::unique_ptr<content::WebContents>& created) -> bool {
     auto params = content::OpenURLParams::CreateBrowserInitiated(
-        url, WindowOpenDisposition::kNewForegroundTab, ui::PAGE_TRANSITION_LINK);
+        url, ui::mojom::WindowOpenDisposition::kNewForegroundTab, ui::PAGE_TRANSITION_LINK);
     return [AraratActiveHostFor(source) openPeekFrom:source params:params
                                         activation:ARPeekActivationPrimaryClick created:&created];
   };

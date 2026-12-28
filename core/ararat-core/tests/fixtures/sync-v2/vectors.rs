@@ -245,6 +245,12 @@ fn shared_vectors() {
     check_preconditions(&batch);
     let signed = batch.sign(&SEED).unwrap();
     batch.verify(&key, &signed, &rows).unwrap();
+    for (extra, accepted) in [(0, true), (1, false)] {
+        let mut value = tuple::<2>(&signed).unwrap()[0].clone();
+        *at(at(&mut value, 1), 0) = uint((NOW + 300) * 1000 + extra);
+        let raw = encode(&resign("batch", value));
+        assert_eq!(Batch::from_signed(&key, &raw).is_ok(), accepted);
+    }
     mutations(&signed, &mut |bad| {
         assert!(batch.verify(&key, bad, &rows).is_err())
     });

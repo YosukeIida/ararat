@@ -241,10 +241,7 @@ impl Download {
                 || entries
                     .windows(2)
                     .any(|w| w[0].operation.key > w[1].operation.key)
-                || entries
-                    .iter()
-                    .any(|e| e.operation.key.kind == kind && e.operation.verb == Verb::Delete)
-                    != deleted
+                || row_deleted(&kind, entries.iter()) != deleted
             {
                 return Err(invalid("Invalid base frontier"));
             }

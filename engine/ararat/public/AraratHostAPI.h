@@ -389,9 +389,8 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (NSDictionary<NSString*, id>*)checkDevToolsTabState:(NSString*)liveId;
 - (BOOL)checkSetDevToolsDocked:(BOOL)docked;
 - (NSUInteger)checkDevToolsHostCount;
-- (void)checkNewTabPageReady:(void (^)(BOOL))completion;
+- (void)checkNewTabPage:(void (^)(BOOL ready, BOOL hasCustomizeButton))completion;
 - (BOOL)checkStoragePressure;
-- (BOOL)checkMediaRemoting;
 - (BOOL)checkAutoSignInToast;
 - (BOOL)checkCopyCommand:(NSString*)command menu:(NSMenu*)menu;
 - (BOOL)checkInspectElement;
@@ -408,6 +407,7 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (BOOL)hasProfileDirectory:(NSString*)directory;
 - (BOOL)hasBrowserForProfile:(NSString*)directory;
 - (BOOL)isClosingAll;
+- (BOOL)hasPendingCloseBeforeUnload;
 - (void)checkCreateRestoreBrowser;
 - (BOOL)openURL:(NSString*)url commandId:(NSString*)commandId itemId:(NSString*)itemId;
 - (BOOL)openExternalURL:(NSString*)url commandId:(NSString*)commandId itemId:(NSString*)itemId untrusted:(BOOL)untrusted;

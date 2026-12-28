@@ -132,6 +132,15 @@ Little Windowの各手順を含め，同じ検査で再び時間切れになっ�
 
 `c2-close-split` のフェーズ60で時間切れになったら，`shown_space_id` が `default` か，
 `selected_item`，`active_item_id`，`expected_default_item_id` が一致するかを確認する．
+`c2-close-selection-registered` と `c2-close-selection-resolved` でも同じ項目を確認する．
+この検査はウィンドウが背面にあっても進む．`selected_item` だけが空なら，最初にDefaultから移った時点の選択を調べる．
+ワークスペースに選択が反映される前に移ると，空の選択が記録され，Defaultに戻ったときも選択が空になる．
+
+`quit-empty-other-profile` のフェーズ3で時間切れになったら，`selection_diagnostics.tabs` に
+`expected_dialog_items` の2件と `close-split-a`，`close-split-b` があるか確認する．検査はこの4枚が開いてから再度終了する．
+過去の結果で `after_stay.tabs` が3なら，`rows_before` と `rows_after` の `close-split-b` を比較する．
+c1，c2ともに，`lifecycle_changed_at` が同じまま `Open` から `Unloaded` に変わっていれば，
+2回目の終了時に分割の2枚目を開く処理が取り消された可能性がある．
 
 検査がキーウィンドウ待ちのタイムアウトを報告したときは，macOSから取得できた別アプリのウィンドウ名と所有者を
 `window_focus_at_failure` に記録する．Araratが前面にいればキーウィンドウの有無を記録する．
@@ -412,6 +421,16 @@ macOS 27と26.4のVMでexitスイートの`screen-space-name+png`を実行する
 - Cancel後の `look-ax-editor.txt` にはLook options，Transparency，Grainがあり，ツリー全体で `AXButton` は33件だった．
 
 両方のJSONは `elements_complete=false` なので，記録にない要素の有無は判断できない．アクセシビリティフォーカスの実際の位置とVoiceOverの読み上げは未確認である．
+
+## 回答した後のローカルネットワークの許可
+
+bundleを`~/ararat-app/Ararat.app`に置き，ゲストで`lume`として次を実行する．
+
+```sh
+bash vm-run-in-console.sh 150 /bin/bash vm-local-network-prompt.sh ~/ararat-app/Ararat.app
+```
+
+ベースイメージには，このパスに対する「許可しない」の判定が保存されている．この検査は，通信を行うHelperをLaunchServicesに登録し，そのDNSの通信をmacOSの確認の対象にする．その後，Araratの起動と終了を12回続ける．macOSが許可をもう一度確認すると失敗する．起動中に主実行ファイルのハードリンクが作られた場合も失敗する．判定が保存されていないパスにアプリがあると，macOSが見なすことがあるためである．終了コード3は，止められた通信が無く，判定できなかったことを示す．
 
 ## スペースのスクロール方向を反転した後の設定画面
 

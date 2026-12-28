@@ -1,0 +1,14 @@
+--- a/chrome/browser/ui/webui/new_tab_page/core/ntp_load_time_data.cc
++++ b/chrome/browser/ui/webui/new_tab_page/core/ntp_load_time_data.cc
+@@ -289,10 +289,7 @@ base::DictValue BuildLoadTimeData(Profile* profile,
+           ntp_features::kNtpMostRelevantTabResumptionModuleFallbackToHost));
+   dict.Set("footerEnabled",
+            base::FeatureList::IsEnabled(ntp_features::kNtpFooter));
+-  dict.Set(
+-      "showCustomizeButton",
+-      base::FeatureList::IsEnabled(ntp_features::kNtpCustomizeWebUiAndroid) ||
+-          !BUILDFLAG(IS_ANDROID));
++  dict.Set("showCustomizeButton", false);
+   dict.Set("isAndroid", static_cast<bool>(BUILDFLAG(IS_ANDROID)));
+   // On Android `webkitSpeechRecognition` is backed by `SpeechRecognitionImpl`,
+   // which owns the microphone itself. The shared composebox voice search UI

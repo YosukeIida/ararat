@@ -11,11 +11,13 @@
  }  // namespace web_modal
 --- a/components/constrained_window/native_web_contents_modal_dialog_manager_views.cc
 +++ b/components/constrained_window/native_web_contents_modal_dialog_manager_views.cc
-@@ -171,6 +171,11 @@
+@@ -171,6 +171,13 @@
 
  void NativeWebContentsModalDialogManagerViews::OnWidgetClosing(
      views::Widget* widget) {
-+  if (host_ && host_->ShouldHideDialogBeforeClosing() && widget->IsVisible()) {
++  if (host_observation_.IsObserving() &&
++      host_observation_.GetSource()->ShouldHideDialogBeforeClosing() &&
++      widget->IsVisible()) {
 +    // WillClose can show the next dialog before the native close begins.
 +    widget->SetVisibilityAnimationTransition(views::Widget::ANIMATE_NONE);
 +    widget->Hide();

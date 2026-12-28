@@ -205,7 +205,7 @@ final class SyncSettingsModel: ObservableObject {
             guard let self else { return }
             switch event {
             case .status(let status):
-                if status.recoverySelection == nil && (self.status.recoverySelection != nil || status.canSetUp || status.recovery == .pending) {
+                if status.recoverySelection == nil && (self.status.recoverySelection != nil || status.canSetUp || status.recovery == .pending || status.error == WorkspaceSyncStatus.keysReturned) {
                     self.preview = nil
                 }
                 if let message = status.operationMessage, message != self.status.operationMessage {
@@ -1011,7 +1011,7 @@ struct SyncSettingsPane: View {
         }
         if let (provision, server) = model.provision {
             serverLine(server)
-            if restart { Text("Pasting the signed proof starts the new group with this Mac’s workspace.") }
+            if restart { Text("Pasting the signed proof starts the new group with this Mac’s workspace. Items you kept on this Mac stay on this Mac.") }
             Text("Run this command on the operator’s Mac. Check that the numbers match before typing y.")
             HStack {
                 ScrollView(.horizontal) {

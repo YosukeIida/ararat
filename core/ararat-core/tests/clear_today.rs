@@ -121,6 +121,18 @@ fn archive_tabs_below_undo_restores_the_batch_in_place() {
 }
 
 #[test]
+fn archiving_below_keeps_a_visible_folder_tab_as_the_next_selection() {
+    let mut ws = workspace();
+    let kind = ws.items["a"].kind.clone();
+    add(&mut ws, "last", "today-work", "c0", kind.clone());
+    add(&mut ws, "folder", "today-work", "d0", ItemKind::Folder);
+    add(&mut ws, "nested", "folder", "a0", kind);
+    let (_, batch) = ws.archive_today("space-work", Some("a")).unwrap();
+    assert_eq!(batch.items.len(), 2);
+    assert_eq!(ws.selected("one"), Some("nested"));
+}
+
+#[test]
 fn undo_keeps_order_folder_and_split_and_skips_changed_rows() {
     let mut ws = workspace();
     add(&mut ws, "folder", "today-work", "c0", ItemKind::Folder);
@@ -216,8 +228,17 @@ fn clearing_private_today_removes_open_split_children_and_leaves_nothing_to_undo
 
 #[test]
 #[cfg(feature = "test-counts")]
-fn clearing_and_expiring_today_list_the_tree_once_per_batch() {
-    use ararat_core::model::CHILDREN_SCANS;
+fn today_batches_scan_the_tree_independently_of_the_number_of_tabs() {
+    use ararat_core::model::{CHILDREN_BY_PARENT_SCANS, CHILDREN_SCANS, TREE_CHECKS};
+    fn count<T>(checks: usize, lists: usize, action: impl FnOnce() -> T) -> T {
+        TREE_CHECKS.set(0);
+        CHILDREN_SCANS.set(0);
+        CHILDREN_BY_PARENT_SCANS.set(0);
+        let result = action();
+        assert_eq!(TREE_CHECKS.get(), checks);
+        assert!(CHILDREN_SCANS.get() + CHILDREN_BY_PARENT_SCANS.get() <= lists);
+        result
+    }
     let mut ws = workspace();
     for n in 0..100 {
         let mut tab = ws.items["a"].clone();
@@ -226,11 +247,32 @@ fn clearing_and_expiring_today_list_the_tree_once_per_batch() {
         ws.items.insert(tab.id.clone(), tab);
     }
     let mut clear = ws.clone();
-    CHILDREN_SCANS.with(|counter| counter.set(0));
-    assert_eq!(clear.clear_today("space-work").unwrap().1.items.len(), 102);
-    assert!(CHILDREN_SCANS.with(|counter| counter.get()) < 2 * ws.items.len());
-    CHILDREN_SCANS.with(|counter| counter.set(0));
-    ws.auto_archive(4_000_000_000_000).unwrap();
+    let (_, batch) = count(1, 1, || clear.clear_today("space-work").unwrap());
+    assert_eq!(batch.items.len(), 102);
+    count(1, 2, || clear.undo_clear_today("one", &batch, Some("b")).unwrap());
+    assert_eq!(clear.selected("one"), Some("b"));
+    count(1, 2, || ararat_core::live::Live::new().archive_today(&mut clear, "space-work", None).unwrap());
+    count(0, 1, || clear.restore_item("one", "b").unwrap());
+    assert_eq!(CHILDREN_BY_PARENT_SCANS.get(), 0);
+    count(1, 1, || clear.delete_space("space-work").unwrap());
+    count(1, 1, || ws.auto_archive(4_000_000_000_000).unwrap());
     assert_eq!(ws.history_purges.len(), 100);
-    assert!(CHILDREN_SCANS.with(|counter| counter.get()) < 2 * ws.items.len());
+}
+
+#[test]
+#[cfg(feature = "test-counts")]
+fn archiving_below_from_the_last_tab_reaches_the_anchor_without_revisiting_closed_tabs() {
+    use ararat_core::model::SUCCESSOR_PROBES;
+    let mut ws = workspace();
+    let kind = ws.items["a"].kind.clone();
+    for n in 0..100 {
+        add(&mut ws, &format!("row-{n:02}"), "today-work", "c0", kind.clone());
+    }
+    ws.select_item("one", "row-99").unwrap();
+    ws.windows.get_mut("one").unwrap().history.truncate(1);
+    SUCCESSOR_PROBES.set(0);
+    let (_, batch) = ws.archive_today("space-work", Some("a")).unwrap();
+    assert_eq!(batch.items.len(), 101);
+    assert_eq!(ws.selected("one"), Some("a"));
+    assert!(SUCCESSOR_PROBES.get() <= 2 * batch.items.len());
 }

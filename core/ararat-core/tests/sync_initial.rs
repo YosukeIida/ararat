@@ -666,8 +666,12 @@ fn preflight_excludes_an_entire_split_when_individually_small_panes_cannot_fit_t
         .collect();
     for op in &updates { workspace.apply(op); }
     db.write_confirmed(updates).unwrap();
-    let oversized = initial::preview([0; 16], &workspace, &LogState::default(), &Choices::default())
-        .unwrap().too_large;
+    let preview = initial::preview([0; 16], &workspace, &LogState::default(), &Choices::default()).unwrap();
+    let review = preview.review().unwrap();
+    let rows = review["oversized"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row["allowed"] == false));
+    let oversized = preview.too_large;
     assert_eq!(oversized, BTreeSet::from([
         Key::v1("item", &first),
         Key::v1("item", &second),
@@ -678,6 +682,15 @@ fn preflight_excludes_an_entire_split_when_individually_small_panes_cannot_fit_t
     }).unwrap();
     for id in [&first, &second] {
         assert!(excluded.local_only.contains(&Key::v1("last_selected", &excluded.mapping.id(id))));
+    }
+    let prior_choice = initial::creator_preview([0; 16], &workspace, &Choices {
+        keep_local: BTreeSet::from([Key::v1("item", &first)]), ..Default::default()
+    }).unwrap();
+    assert!(prior_choice.ready());
+    for id in [&first, &second, &split.split] {
+        let key = Key::v1("item", &prior_choice.mapping.id(id));
+        assert!(prior_choice.local_only.contains(&key));
+        assert!(!prior_choice.added.contains(&key));
     }
 }
 

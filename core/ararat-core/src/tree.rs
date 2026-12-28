@@ -10,6 +10,8 @@ enum Walk {
 
 impl Workspace {
     pub fn check_tree(&self) -> Result<(), String> {
+        #[cfg(any(test, feature = "test-counts"))]
+        crate::model::TREE_CHECKS.with(|checks| checks.set(checks.get() + 1));
         for id in self.sorted_ids() {
             if matches!(self.items[&id].kind, ItemKind::Container) && self.items[&id].membership.parent.is_some() {
                 return Err(format!("container {id} has a parent"));

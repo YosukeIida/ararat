@@ -634,6 +634,9 @@ class TabContentsObserver : public content::WebContentsObserver,
     }
     [tab_ audioStateChanged:@"muted"];
   }
+  void BeforeUnloadFired(bool) override {
+    tab_.waitingForCloseBeforeUnload = NO;
+  }
   void BeforeUnloadDialogCancelled() override {
     [[tab_ ownerHost] tabCloseCancelled:web_contents()];
     [tab_ refresh];
@@ -1127,10 +1130,18 @@ static bool IsTouchIDLoginFixture(content::WebContents* contents,
 
 - (BOOL)checkFillPasswordFixture:(void (^)(NSString*))completion {
   if (!IsPasswordLoginFixture(contents_)) return NO;
+  const auto contents = contents_->GetWeakPtr();
   contents_->GetPrimaryMainFrame()->ExecuteJavaScriptWithUserGestureForTests(
       u"typeof fillAraratPasswordFixture === 'function' ? "
       u"fillAraratPasswordFixture() : 'missing_script'",
       base::BindOnce(^(base::Value value) {
+        const std::string* text =
+            value.is_dict() ? value.GetDict().FindString("type") : nullptr;
+        if (text && contents) {
+          contents->Replace(base::UTF8ToUTF16(*text));
+          completion(@"typing");
+          return;
+        }
         completion(value.is_string() ? base::SysUTF8ToNSString(value.GetString())
                                      : @"no_renderer_result");
       }), content::ISOLATED_WORLD_ID_GLOBAL);
@@ -1269,7 +1280,7 @@ static bool IsTouchIDLoginFixture(content::WebContents* contents,
   auto* tab = tabs::TabInterface::MaybeGetFromContents(contents_);
   auto* warning = tab ? AskBeforeHttpDialogController::From(tab) : nullptr;
   if (!warning || !warning->HasOpenDialog()) return @{};
-  auto* manager = tab->GetTabFeatures()->tab_dialog_manager();
+  auto* manager = tabs::TabDialogManager::From(tab);
   auto* host = manager->GetHostWidget();
   if (!host) return @{};
   for (views::Widget* widget : views::Widget::GetAllOwnedWidgets(host->GetNativeView())) {

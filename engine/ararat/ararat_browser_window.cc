@@ -137,6 +137,8 @@ class AraratFindBar : public FindBar {
   const FindBarTesting* GetFindBarTesting() const override { return nullptr; }
   bool HasFocus() const override { return visible_ && host_->FindBarHasFocus(browser_); }
   void CloseOverlappingBubbles() override {}
+  bool IsMatchCase() const override { return false; }
+  void SetMatchCase(bool) override {}
   views::Widget* GetHostWidget() override { return host_->widget(); }
  private:
   void SetFocused(bool focused) {
@@ -433,7 +435,7 @@ void AraratBrowserWindow::ToolbarSizeChanged(bool is_animating) {}
 void AraratBrowserWindow::TabDraggingStatusChanged(bool is_dragging) {}
 
 void AraratBrowserWindow::LinkOpeningFromGesture(
-    WindowOpenDisposition disposition) {}
+    ui::mojom::WindowOpenDisposition disposition) {}
 
 void AraratBrowserWindow::FocusAppMenu() {}
 

@@ -96,8 +96,8 @@ fn summary(preview: &Preview) -> Result<SyncInitialPreview, CoreError> {
 impl WorkspaceStore {
     fn creator_backup(&self, path: String, choices: &Choices) -> Result<PathBuf, CoreError> {
         let backup = PathBuf::from(path);
-        let local = self.store.sync_backup(backup.clone())?;
-        let preview = ararat_core::sync::initial::creator_preview([0; 16], &local, choices)?;
+        self.store.sync_backup(backup.clone())?;
+        let preview = self.store.creation_preflight(Some(&backup), choices)?;
         if !preview.ready() {
             return Err(invalid("Resolve preflight exclusions before creating a group."));
         }
@@ -108,9 +108,7 @@ impl WorkspaceStore {
 #[uniffi::export]
 impl WorkspaceStore {
     pub fn initial_sync_preflight(&self) -> Result<String, CoreError> {
-        let preview = ararat_core::sync::initial::creator_preview(
-            [0; 16], &self.workspace.lock().unwrap(), &Choices::default(),
-        )?;
+        let preview = self.store.creation_preflight(None, &Choices::default())?;
         to_json(&preview.review()?["oversized"])
     }
 

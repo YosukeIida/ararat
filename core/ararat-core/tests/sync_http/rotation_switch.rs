@@ -1,5 +1,33 @@
 use super::*;
 
+fn pending(store: &Store, monitor: &Connection) -> (u64, u64, u64) {
+    if !store.replica_active() {
+        let queued: i64 = monitor.query_row("SELECT count(*) FROM sync_outbox", [], |r| r.get(0)).unwrap();
+        assert_eq!(queued, 0);
+        return (0, 0, 0);
+    }
+    let counts = store.replica_pending().unwrap();
+    (counts.sealed, counts.edits, counts.items)
+}
+
+#[test]
+fn local_edits_only_queue_after_joining() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("joining");
+    let pins = Arc::new(MemoryPins::default());
+    let (store, mut local) = Store::open_pinned(&path, None, pins.clone()).unwrap();
+    local.profile_bindings.insert("Default".into(), ararat_core::model::ProfileId([4; 16]));
+    local.create_space("w", "Home", "home").unwrap();
+    store.write_confirmed(local.to_ops()).unwrap();
+    let monitor = Connection::open(&path).unwrap();
+    assert_eq!(pending(&store, &monitor), (0, 0, 0));
+    drop(store);
+    start(&monitor, &pins, A);
+    let (store, mut local) = Store::open_pinned(&path, None, pins).unwrap();
+    store.write_confirmed(local.create_tab("w", "https://example.test/").unwrap()).unwrap();
+    assert_eq!(pending(&store, &monitor), (0, 1, 1));
+}
+
 #[test]
 #[ignore]
 fn remove_before_first_ack() {
@@ -1391,9 +1419,8 @@ fn pair_after_collection(
         .for_replica_pair()
     };
     let saved = store.sync_paired_pin(candidate.id).unwrap();
-    let pending = store.replica_pending().unwrap();
-    let pending = (pending.sealed, pending.edits, pending.items);
     let monitor = Connection::open(&path).unwrap();
+    let unsent = pending(&store, &monitor);
     let version = || {
         monitor
             .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
@@ -1438,8 +1465,7 @@ fn pair_after_collection(
         assert_eq!(version(), before);
         assert!(pins.read().unwrap().is_none() && !store.replica_active());
         assert_eq!(store.sync_paired_pin(candidate.id).unwrap(), saved);
-        let after = store.replica_pending().unwrap();
-        assert_eq!((after.sealed, after.edits, after.items), pending);
+        assert_eq!(pending(&store, &monitor), unsent);
     }
     let choices = ararat_core::sync::initial::Choices::default();
     if !collected {

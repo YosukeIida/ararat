@@ -671,6 +671,10 @@ impl WorkspaceStore {
         Ok(self.store.replica_retired()?)
     }
 
+    pub fn moved_pairing(&self) -> Result<bool, CoreError> {
+        Ok(self.store.moved_pairing()?)
+    }
+
     pub fn replica_active(&self) -> bool {
         self.store.replica_active()
     }

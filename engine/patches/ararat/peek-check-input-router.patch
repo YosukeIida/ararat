@@ -1,6 +1,6 @@
 --- a/components/input/render_input_router.cc
 +++ b/components/input/render_input_router.cc
-@@ -340,6 +340,23 @@
+@@ -375,6 +375,23 @@ void RenderInputRouter::OnInputRouterActive() {
  blink::mojom::InputEventResultState RenderInputRouter::FilterInputEvent(
      const blink::WebInputEvent& event,
      const ui::LatencyInfo& latency_info) {
@@ -24,7 +24,7 @@
    // Right after a navigation, RenderWidgetHost keeps the InputRouter inactive
    // while browser paint-holding is active.  This is equivalent to a
    // non-existent input event consumer.
-@@ -351,7 +368,7 @@
+@@ -386,7 +403,7 @@ blink::mojom::InputEventResultState RenderInputRouter::FilterInputEvent(
      gsb_filtered_for_paint_holding_ = filter_for_paint_holding;
    }
    if (filter_for_paint_holding) {
@@ -33,7 +33,7 @@
    }
  
    // Don't ignore touch cancel events, since they may be sent while input
-@@ -359,17 +376,23 @@
+@@ -394,11 +411,11 @@ blink::mojom::InputEventResultState RenderInputRouter::FilterInputEvent(
    // confused about how many touches are active.
    if ((is_blocked_ || delegate_->IsIgnoringWebInputEvents(event)) &&
        event.GetType() != WebInputEvent::Type::kTouchCancel) {
@@ -46,7 +46,10 @@
 +    return filtered(blink::mojom::InputEventResultState::kUnknown, "uninitialized_or_dead");
    }
  
-   delegate_->OnInputEventPreDispatch(event);
+   auto weak_this = weak_factory_.GetWeakPtr();
+@@ -407,8 +424,14 @@ blink::mojom::InputEventResultState RenderInputRouter::FilterInputEvent(
+     return blink::mojom::InputEventResultState::kUnknown;
+   }
  
 -  return view_input_ ? view_input_->FilterInputEvent(event)
 -                     : blink::mojom::InputEventResultState::kNotConsumed;

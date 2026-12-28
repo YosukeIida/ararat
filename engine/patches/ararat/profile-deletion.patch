@@ -1,13 +1,13 @@
 --- a/chrome/browser/profiles/profile_manager.h
 +++ b/chrome/browser/profiles/profile_manager.h
-@@ -264,6 +264,7 @@
-   // If a profile with the given path is currently managed by this object and
+@@ -268,6 +268,7 @@ class ProfileManager : public Profile::Delegate {
    // fully initialized, return a pointer to the corresponding Profile object;
    // otherwise return null.
    Profile* GetProfileByPath(const base::FilePath& path) const;
 +  bool IsProfileTransitioning(const base::FilePath& path) const;
  
- #if !BUILDFLAG(IS_ANDROID)
+   // Asynchronously creates a new profile in the next available multiprofile
+   // directory. Directories are named "profile_1", "profile_2", etc., in
 --- a/chrome/browser/profiles/profile_manager.cc
 +++ b/chrome/browser/profiles/profile_manager.cc
 @@ -989,7 +989,16 @@
