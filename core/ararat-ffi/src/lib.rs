@@ -1118,7 +1118,9 @@ impl WorkspaceStore {
         if self.private { return HashMap::new(); }
         let ws = self.workspace.lock().unwrap();
         let pending: BTreeSet<_> = ws.history_purges.values()
-            .filter(|(p, _, _)| p.directory() == directory).map(|(_, id, _)| id).collect();
+            .filter(|(p, id, cutoff)| p.directory() == directory
+                && ws.items.get(id).is_some_and(|item| item.lifecycle_changed_at < *cutoff))
+            .map(|(_, id, _)| id).collect();
         ws.items.iter().filter_map(|(id, item)| {
             let ItemKind::Tab { url, .. } = &item.kind else { return None };
             if !matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) ||
@@ -3259,7 +3261,7 @@ mod tests {
     }
 
     #[test]
-    fn session_restore_excludes_archived_and_not_yet_purged_tabs() {
+    fn session_restore_keeps_tabs_reopened_after_a_pending_purge() {
         let temp = tempfile::tempdir().unwrap();
         let store = WorkspaceStore::open(temp.path().join("workspace.sqlite").to_string_lossy().into_owned()).unwrap();
         store.create_space("one".into(), "Work".into(), "work".into()).unwrap();
@@ -3271,7 +3273,7 @@ mod tests {
         store.archive_item("one".into(), item.clone()).unwrap();
         assert!(!rows().contains_key(&item));
         store.restore_item("one".into(), item.clone(), None).unwrap();
-        assert!(!rows().contains_key(&item));
+        assert_eq!(rows()[&item], url);
         let purge = store.pending_history_purges().unwrap().pop().unwrap();
         store.acknowledge_history_purges(vec![purge.id]).unwrap();
         assert_eq!(rows()[&item], url);
