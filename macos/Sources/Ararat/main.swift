@@ -8503,8 +8503,16 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
 
   func promptScreenScreenshot(_ window: NSWindow, name: String, withoutShadow: Bool = false, includeOverlays: Bool = false,
                               overlay: NSWindow? = nil) -> String? {
-    try? promptScreenScreenshotResult(window, name: name, withoutShadow: withoutShadow,
-                                      includeOverlays: includeOverlays, overlay: overlay).get()
+    let deadline = ProcessInfo.processInfo.systemUptime + 2
+    while true {
+      switch promptScreenScreenshotResult(window, name: name, withoutShadow: withoutShadow,
+                                          includeOverlays: includeOverlays, overlay: overlay) {
+      case .success(let path): return path
+      case .failure(.noOpaquePixel) where ProcessInfo.processInfo.systemUptime < deadline:
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+      case .failure: return nil
+      }
+    }
   }
 
   func promptScreenScreenshotResult(_ window: NSWindow, name: String, withoutShadow: Bool, includeOverlays: Bool = false,
