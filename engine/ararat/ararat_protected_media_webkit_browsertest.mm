@@ -1576,6 +1576,21 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaDiskTest, LeavesNoAudioOnDisk) {
   EXPECT_EQ(FilesWith(Folder(), "media.example/media.mp4"), 0);
 }
 
+IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest,
+                       DeletingAnAudibleTabReleasesItsPage) {
+  ASSERT_TRUE(AddTabAtIndex(1, GURL(kPlayer), ui::PAGE_TRANSITION_TYPED));
+  Start(Playlist(3));
+  ASSERT_TRUE(WaitForTime(1));
+  ASSERT_TRUE(tab()->IsCurrentlyAudible());
+
+  auto* strip = browser()->GetTabStripModel();
+  strip->DetachAndDeleteWebContentsAt(strip->active_index());
+  AutoreleasePool()->Recycle();
+  ASSERT_TRUE(Wait(5, [] { return !View(); }));
+  Start(Playlist(3));
+  EXPECT_TRUE(WaitForTime(1));
+}
+
 enum class Ending { kTab, kWindow, kProfile, kQuit };
 
 class ProtectedMediaEndingTest
