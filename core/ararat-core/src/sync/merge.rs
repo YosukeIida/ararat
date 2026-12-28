@@ -1501,8 +1501,50 @@ impl State {
         self.check_rows(prior, &BTreeSet::from([clock]), ReferenceCheck::Author)
     }
 
+    #[cfg(test)]
     pub(super) fn check_received(&self, prior: &State, clocks: &BTreeSet<Clock>) -> Result<()> {
         self.check_rows(prior, clocks, ReferenceCheck::Received)
+    }
+
+    pub(super) fn check_received_changes(
+        &self, prior: &State, clocks: &BTreeSet<Clock>, changed: &BTreeSet<String>,
+        cache: &mut super::replica::ReceivedReferences,
+    ) -> Result<()> {
+        let rows = self.winning();
+        let old = prior.winning();
+        #[cfg(any(test, feature = "test-counts"))]
+        for key in old.keys().chain(rows.keys()) {
+            assert!(changed.contains(&key.id) || old.get(key) == rows.get(key));
+        }
+        let cached = cache.take().filter(|(source, _)| {
+            std::ptr::eq(source.as_ptr(), old)
+        });
+        let refs = if let Some((_, mut refs)) = cached {
+            for key in old.keys().filter(|key| changed.contains(&key.id)) {
+                if key.schema == 1 && key.kind == "space" {
+                    refs.roots.retain(|_, space| space != &key.id);
+                }
+                if key.schema == 1 && key.kind == "profile_deletion" {
+                    refs.retired.remove(&key.id);
+                }
+                refs.set(key, None)?;
+            }
+            for (key, entry) in rows.iter().filter(|(key, _)| changed.contains(&key.id)) {
+                refs.set(key, entry.operation.body.as_deref())?;
+            }
+            if refs.roots.len() != refs.spaces.len() * 3 {
+                return Err(invalid("Two spaces claim the same root"));
+            }
+            if refs.roots.keys().any(|root| refs.items.contains_key(root)) {
+                return Err(invalid("Item ID collides with a space root"));
+            }
+            refs
+        } else {
+            References::new(&rows.iter().filter_map(|(k, e)| Some((k, e.operation.body.as_deref()?))).collect())?
+        };
+        self.check_rows_with(prior, clocks, ReferenceCheck::Received, &refs)?;
+        *cache = Some((std::sync::Arc::downgrade(self.rows.get().unwrap()), refs));
+        Ok(())
     }
 
     pub(super) fn check_current(&self, prior: &State, clocks: &BTreeSet<Clock>) -> Result<()> {

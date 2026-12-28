@@ -274,6 +274,8 @@ fn with_workspace(
     }
 }
 
+pub(super) type ReceivedReferences = Option<(std::sync::Weak<BTreeMap<Key, merge::Entry>>, merge::References)>;
+
 pub struct Replica<'a> {
     db: &'a Connection,
     pins: &'a dyn PinStorage,
@@ -283,6 +285,7 @@ pub struct Replica<'a> {
     image: Image,
     cache: CachedMap,
     rows: Rows,
+    received_references: ReceivedReferences,
     hint: u64,
     reset_roster: Option<Roster>,
     #[cfg(test)]
@@ -875,6 +878,7 @@ impl<'a> Replica<'a> {
             image,
             cache,
             rows: Rows::default(),
+            received_references: None,
             hint: 0,
             reset_roster: None,
             #[cfg(test)]
@@ -913,6 +917,7 @@ impl<'a> Replica<'a> {
             runtime,
             anchor: Some(anchor),
             rows,
+            received_references: None,
             saved_notice_count: image.notices.len(),
             image,
             cache,

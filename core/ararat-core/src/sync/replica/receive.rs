@@ -628,9 +628,11 @@ impl Replica<'_> {
             state.replace_verified(entries, kind, name)?;
         }
         state.finish_verified(self.state(), &changed)?;
-        state.check_received(
-            self.state(),
+        state.check_received_changes(
+            &self.image.state,
             &history.values().map(|(clock, _)| *clock).collect(),
+            &changed,
+            &mut self.received_references,
         )?;
         let old_state = std::mem::replace(&mut self.image.state, state);
         let old_map = std::mem::replace(&mut self.image.map, candidate.map().clone());
