@@ -3689,6 +3689,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   Profile* profile = browser_->GetProfile();
   auto* prefs = DownloadPrefs::FromBrowserContext(profile);
   return prefs ? @{ @"directory": base::SysUTF8ToNSString(prefs->DownloadPath().value()),
+                    @"restoreSessionData": @(g_ararat_restore_session_data && g_ararat_restore_session_data()),
                     @"prompt": @(profile->GetPrefs()->GetBoolean(prefs::kPromptForDownload)),
                     @"private": @(profile->IsOffTheRecord()) } : @{};
 }
