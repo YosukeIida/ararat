@@ -1,13 +1,8 @@
 name: Release watch
 
-# §4.9: a daily job detects new Chromium stable releases and new base-patch-set
-# tags. The check is engine/scripts/release-watch, which reads the pin from
-# engine/build-inputs.toml and exits 10 when upstream is ahead. Its only output
-# is one issue named after the stable version: a new stable opens a new issue,
-# and a later run that still sees the same stable updates that one.
 on:
   schedule:
-    - cron: "23 5 * * *"
+    - cron: "23 5,17 * * *"
   workflow_dispatch:
 
 permissions:
@@ -33,44 +28,51 @@ jobs:
         id: watch
         run: |
           rc=0
-          uv run --no-project python engine/scripts/release-watch >"$RUNNER_TEMP/release-watch.json" || rc=$?
-          cat "$RUNNER_TEMP/release-watch.json"
+          uv run --no-project python engine/scripts/release-watch >"$RUNNER_TEMP/report" 2>"$RUNNER_TEMP/error" || rc=$?
+          cat "$RUNNER_TEMP/report"
           echo "rc=$rc" >>"$GITHUB_OUTPUT"
           case "$rc" in
             0 | 10) ;;
             *)
-              echo "::error::release-watch exited $rc, see the message above"
+              cat "$RUNNER_TEMP/error" >&2
+              echo "::error::release-watch exited $rc: $(tail -1 "$RUNNER_TEMP/error")"
               exit "$rc"
               ;;
           esac
 
-      - name: Open or update the issue
-        if: steps.watch.outputs.rc == '10'
+      - name: Notify the owner
+        if: always() && steps.watch.outputs.rc != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          RC: ${{ steps.watch.outputs.rc }}
         run: |
-          json="$(cat "$RUNNER_TEMP/release-watch.json")"
-          stable="$(jq -r .stable "$RUNNER_TEMP/release-watch.json")"
-          title="Release watch: $stable"
-          body="$RUNNER_TEMP/release-watch.md"
-          {
-            echo 'The engine pin is behind upstream (§4.9). The watch prints this:'
-            echo
-            echo '```json'
-            echo "$json"
-            echo '```'
-            echo
-            echo '`pinned` and `base_tag_pinned` come from `engine/build-inputs.toml`,'
-            echo '`stable` and `base_tag_latest` from upstream today. `behind_days`'
-            echo 'counts whole days from the earliest unpinned Mac stable release on the ChromiumDash page.'
-            echo '`security` is `true` if any unpinned Mac stable release has desktop stable notes listing CVEs.'
-            echo 'Otherwise it is `unknown` if any unpinned release lacks notes, and `false` if all have notes or there are no unpinned releases.'
-          } >"$body"
-          number="$(gh issue list --state all --limit 500 --json number,title \
-            --jq "map(select(.title == \"$title\"))|.[0].number // empty")"
-          if [ -n "$number" ]; then
-            gh issue reopen "$number" >/dev/null 2>&1 || true
-            gh issue edit "$number" --body-file "$body"
-          else
-            gh issue create --title "$title" --body-file "$body"
+          set -o pipefail
+          report="$RUNNER_TEMP/report"
+          notify() {
+            title="$1"
+            issue="$(gh issue list --state all --limit 500 --json number,title,state |
+              jq -r --arg title "$title" 'map(select(.title == $title)) | .[0] // empty')" || exit 1
+            if [ -z "$issue" ]; then
+              gh issue create --title "$title" --body "@$GITHUB_REPOSITORY_OWNER $2"
+            elif [ "$3" != early ]; then
+              number="$(jq -r .number <<<"$issue")"
+              if [ "$(jq -r .state <<<"$issue")" = CLOSED ]; then
+                gh issue reopen "$number"
+              fi
+              gh issue edit "$number" --body "@$GITHUB_REPOSITORY_OWNER $2"
+            fi
+          }
+          if [ "$RC" != 0 ] && [ "$RC" != 10 ]; then
+            notify "Release watch failed" "Check the [failed run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Release status is unknown." failure
+            exit 0
+          fi
+          stable="$(jq -r .stable "$report")"
+          if [ "$RC" = 10 ]; then
+            notify "Update Chromium to Mac stable $stable" "Start a High priority update task. Ship fixes exploited in the wild within 48 hours and other High and Critical fixes within 7 days of upstream stable (§4.9). Check missing notes manually if security is unknown.
+
+          $(jq . "$report" | sed 's/^/    /')" stable
+          fi
+          early="$(jq -r '.early.version // empty' "$report")"
+          if [ -n "$early" ]; then
+            notify "Chromium M${early%%.*} early rollout" "Mac $early has started rolling out (fraction $(jq .early.fraction "$report")). Plan the milestone build. Full stable is still $stable." early
           fi

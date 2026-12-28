@@ -1,6 +1,10 @@
 # Ararat
 
-A macOS browser on Chromium with an Arc-style workflow. In design.
+A macOS browser on Chromium with an Arc-style workflow. Stable and Preview builds
+are available.
+
+The name comes from Mount Ararat, where Noah’s ark came to rest. “Ark” sounds
+like “Arc”, the browser whose workflow Ararat follows.
 
 Licensed under GPL-3.0 (`LICENSE`).
 

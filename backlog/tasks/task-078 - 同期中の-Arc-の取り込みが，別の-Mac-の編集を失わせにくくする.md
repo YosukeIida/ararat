@@ -1,10 +1,10 @@
 ---
 id: TASK-078
 title: 同期中の Arc の取り込みが，別の Mac の編集を失わせにくくする
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-17T12:53:50Z'
-updated_date: '2026-12-27T07:09:29Z'
+updated_date: '2026-12-27T16:38:55Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,8 +19,8 @@ ordinal: 84000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 同期中の取り込みは，受信が最後まで終わってから始まる
-- [ ] #2 オフラインのときは，失われ得るものを知らせてから，オーナーが選べる
+- [x] #1 同期中の取り込みは，受信が最後まで終わってから始まる
+- [x] #2 オフラインのときは，失われ得るものを知らせてから，オーナーが選べる
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -29,4 +29,8 @@ ordinal: 84000
 2026-12-27: Codex（import-race）に出した．0.0.12 向け
 
 2026-12-27: 直しが届いた（3b91da12．docs/reviews/2026-12-27-import-race.ja.md）．0.0.12 の束に入った．残り: Swift の試験，VM
+
+2026-12-27: 0.0.12 の候補の VM（data/gate038-hand/result.md）で合格．残り: 公開前の全 VM
+
+2026-12-28: 0.0.12 で公開した（30536293）．束の全試験（Swift 1,649，中継 1,124，Rust 1,535）と，全 VM（macOS 27 と 26.4，各 194 件）が合格
 <!-- SECTION:NOTES:END -->

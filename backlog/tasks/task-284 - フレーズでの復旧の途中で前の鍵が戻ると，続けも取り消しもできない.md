@@ -1,0 +1,22 @@
+---
+id: TASK-284
+title: フレーズでの復旧の途中で前の鍵が戻ると，続けも取り消しもできない
+status: To Do
+assignee: []
+created_date: '2026-12-27T13:06:29Z'
+labels: []
+dependencies: []
+priority: low
+ordinal: 290000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-141 のレビューで見つかった．前からある．鍵と編集は消えない．pin が戻ると resume_recovery が導入済みと判定し，取り消しも拒否される．直すには，復旧の候補が中継で確定したかを確かめて，取り消せるかを決める必要がある（reports/sync-setup-review-final.txt，sync-setup-fix-final.txt）
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 続けるか取り消すかのどちらかで進める
+<!-- AC:END -->

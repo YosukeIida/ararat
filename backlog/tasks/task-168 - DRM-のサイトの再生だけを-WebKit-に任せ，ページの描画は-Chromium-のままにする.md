@@ -1,10 +1,10 @@
 ---
 id: TASK-168
 title: DRM のサイトの再生だけを WebKit に任せ，ページの描画は Chromium のままにする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-23T23:58:36Z'
+updated_date: '2026-12-28T01:46:55Z'
 labels: []
 dependencies: []
 priority: medium
@@ -45,4 +45,41 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 - 音楽では画が無いので，WebKit の担当は復号と音声の出力だけになる．
 - TASK-169 と，Cra などの方式は，ページの描画ごと WebKit に替える別の仕組みである．この task では作らない．
 
+2026-12-27 保留: owner の判断待ち．Preview で再生できるようになった後も，この別方式が要るか．試作に使うアカウントはどれか
+
+2026-12-27: owner の指摘: Spotify は今の方式では聞けないはず．訂正: Preview で再生できたのは Shaka のデモだけで，Spotify と Netflix を Ararat で試した記録は無い．owner に，手元の Preview で Spotify を試す手順と，だめなら試作を始めるかを聞いた
+
+2026-12-27: owner が Ararat で Spotify を試した．widevine-license/v1/audio/license が 403 を繰り返し，再生できない．ライセンスの要求は送れているが，Spotify のサーバーが断っている（VMP 署名が無いことが原因の見込み．ほかの理由は未確認）．どの版で試したかは聞いていない
+
+2026-12-27: 方式を比べた（docs/reviews/2026-12-27-drm-approach.ja.md．3 つのレビューは reports/drm-codex-final.txt，drm-fable-final.txt，drm-gemini2-final.txt）．共通: 映像（A2）は今は作らない，VMP 署名は問い合わせる価値がある．音だけの試作（A1）は意見が分かれた．owner の決定待ち
+
+2026-12-27: owner の決定: 使い捨ての試作は作らない．Compass を読み切って設計を固めてから，専用の worktree で直接組み込む．設計を protected-media-design（Claude）に出した．書いた後，別の系統にレビューさせる．実装は Chromium 159 の後
+
+2026-12-27: 設計ができた（pstack/protected-media-design/work，feb48f07，docs/protected-media.ja.md）．音だけなら，Chromium の patch 4 個・約 120 行と Ararat の層 約 3,500 行，非公開の API なしの見込み．orchestrator が読み，Astra（max）に反証させている．その後 owner に見せる
+
+2026-12-27: Astra（max）の反証で，実装の前に直す指摘 7 件（鍵の要求が始まる前に失敗する組み合わせ 2 件，WebKit の接続先を限定できる根拠が無い，消去の漏れと別の保存領域の誤削除，曲送りの時の鍵の寿命など．reports/protected-media-review-final.txt）．Fable 5.2（protected-media-design-2）が直している
+
+2026-12-27: 設計を直した（7347d027）．止める 7 件はすべて正しく，直すか別の形で解決した．区間は Chromium が取り，WebKit には通信させない（暗号化していない HLS で動くことを確認）．変わった所だけを再確認中（protected-media-review-2）．owner が先に決めるのは，確認に使うアカウントと，規約を読んだ上で進めるか
+
+2026-12-27: 7347d027 の再確認（Astra xhigh）で，段階 3 の前に直す 7 件と，段階 4 の消去の 3 件（reports/protected-media-review-2-final.txt）．方式は維持できる．Fable 5.2（protected-media-design-3）がその箇所だけを直している
+
+2026-12-27: 再確認の 10 件を直した設計を develop に入れた（docs/protected-media.ja.md，b1dacba9）．段階 1 は Chromium 159 の後に始められる．プロキシのプロファイルは最初は再生しない．段階 4 の前に，消し方（3.7 節）のレビューが要る．owner の返事待ち: 段階 1〜2 を作り，Spotify で試す前に止まる形でよいか
+
+2026-12-28: owner の指示: 段階 1〜2 まで実装し，Spotify で試す前（段階 3）に聞く．段階 0〜1 を Claude（protected-media-1）に出した．build は chromium-build-159 の APFS の複製（chromium-build-drm）で行う．機能は既定で無効．次: 別の系統のレビュー → 段階 2
+
+2026-12-28: 段階 0 と 1 ができた（079d1de45）．patch 4 つ・13 ファイル・89 行，足した製品のファイル 2,622 行，試験 1,795 行．unit 42，browser 20 が合格．機能は既定で無効で，製品には再生ページの登録が無い．Codex（protected-media-1-review）がレビュー中．通れば段階 2
+
+2026-12-28: 段階 1 のレビューで，段階 2 の前に直す 3 件（同じ初期化データの曲送りで前の曲の session を区別できない，無効でも generateRequest('skd') の動きが変わる，準備中の曲送りで前の読み込みも送られる）と，段階 3 の前の 5 件（reports/protected-media-1-review-final.txt）．落ちる恐れとされた CHECK は macOS では着かない．protected-media-1b（Claude xhigh）が直している
+
+2026-12-28: 段階 1 の指摘をすべて直した（c52f2a12a．unit 52，browser 29 が 3 回続けて合格）．直した所を Codex が確認中（protected-media-1b-review）．段階 2 を Claude（protected-media-2）に出した．段階 3（Spotify で試す）の前で止まり，owner に聞く
+
+2026-12-28: 直しの確認で止める 2 件（履歴の復元で復元の context を共有したまま項目を破棄する．機能が無効でも通る．skd の判定が呼び出し元を見分けられない）．段階 2 の worker（protected-media-2）に，先に直すよう伝えた．develop には入っていない
+
+2026-12-28: 段階 2 ができた（3abb06f7f）．本物の WebKit で，手元の HLS の再生，停止，シーク，曲送り，10 分を超える連続再生．WebKit からの接続 0 件．製品のコード 3,709 行，試験 3,979 行．unit 58，browser 55 が 8 回続けて合格．Codex（protected-media-2-review）がレビュー中．通ったら，段階 3（Spotify で試す）を owner に聞く
+
+2026-12-28: 段階 2 のレビュー: 前の止める 2 件は解消．段階 3 の前に直す 5 件（手順書の記録に URL が残り得る，観測と中止の手順の不足，複数の鍵の要求の期限，失敗の後に残る待機など）．protected-media-2b（Claude xhigh）が直している
+
+2026-12-28: 段階 3 の前の 5 件と，接続先・再生ページ・終了の検査を直した（d1f9432cb．unit 77，browser 72 が 3 回続けて合格．WebKit の process の接続 0 件．引数なしの起動時間に差なし）．Codex（protected-media-2b-review）が確認中．通ったら owner に聞くこと: アカウント，規約，試す間の WARP
+
+2026-12-28: 確認で，段階 3 の前に直す物が 7 件（普段の Keychain への照会，記録に残るホスト名と数値，最初の失敗の後も鍵の処理が続く，手順の曖昧さなど）．決定: 段階 3 は，試すためだけの macOS ユーザーで行う．protected-media-2c（Claude xhigh）が手順書を作り直し，コードも直している
 <!-- SECTION:NOTES:END -->
