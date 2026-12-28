@@ -87,6 +87,7 @@ class ProtectedMediaDocument
   void OnPageReady() override;
   void OnPageMessage(std::string_view json) override;
   void OnPageGone() override;
+  void OnPlaybackDataClearing() override;
   void OnPageTerminated() override;
   void OnSegmentRequested(int task, int generation, size_t segment) override;
   void OnSegmentCancelled(int task) override;

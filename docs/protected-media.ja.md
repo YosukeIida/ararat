@@ -551,14 +551,15 @@ Settings › Websitesの「Play Spotify with the macOS player」は既定で無�
 
 | 理由 | 起きる時 | 英語の文 | 日本語の文 |
 | --- | --- | --- | --- |
-| 利用できない | 再生ページを作成できないか，準備が完了しない | Spotify can’t play in Ararat on this Mac. Open Spotify in Safari. | このMacのAraratでは，Spotifyを再生できません．SafariでSpotifyを開いてください． |
+| 利用できない | 再生ページを作成できない | Spotify can’t play in Ararat on this Mac. Open Spotify in Safari. | このMacのAraratでは，Spotifyを再生できません．SafariでSpotifyを開いてください． |
+| 一時的な失敗 | 準備中に消去が始まったかWebKitが終了した，準備が15秒以内に完了しない，1分間に3回の再作成やメッセージの上限を超えた | Ararat couldn’t play Spotify. Reload the page and try again. | AraratでSpotifyを再生できませんでした．ページを読み込み直して，もう一度お試しください． |
 | 鍵が拒否された | WebKitが鍵のエラーを報告した | Spotify playback couldn’t start in Ararat. Open Spotify in Safari. | AraratでSpotifyの再生を開始できませんでした．SafariでSpotifyを開いてください． |
 | 時間切れ，通信の失敗 | 鍵の要求から15秒たっても鍵が使えないか，区間を取得できない | Ararat couldn’t get the data Spotify needs to play. Try again. | 再生に必要なデータを取得できませんでした．もう一度お試しください． |
 | WebKitが終了した | 再生中にWebKitが終了したか，再生が止まった | Playback stopped. Reload the page if it doesn’t resume. | 再生が止まりました．再開しない時は，ページを読み込み直してください． |
 | プロキシ | 区間の取得がプロキシを経由する接続になった | Spotify can’t play in Ararat through a proxy. Open Spotify in Safari. | Araratではプロキシ経由でSpotifyを再生できません．SafariでSpotifyを開いてください． |
 | プライベートウィンドウ | プライベートウィンドウで再生ページを開いた | Spotify can’t play in a private window. Open Spotify in a regular window. | プライベートウィンドウではSpotifyを再生できません．通常の窓でSpotifyを開いてください． |
 | 想定していない形式 | プレイリストが4.1節の構文か許可するホストに合わない | Ararat can’t play this Spotify audio format. Open Spotify in Safari. | Araratではこの音声形式を再生できません．SafariでSpotifyを開いてください． |
-| 消去した | 再生中のdata storeが削除待ちになった | Playback stopped because its data was cleared. Reload the page. | データを消去したため，再生を止めました．ページを読み込み直してください． |
+| 消去の開始 | 準備が完了した再生ページのdata storeが削除待ちになった | Playback stopped to clear its data. Reload the page. | データを消去するため，再生を停止しました．ページを読み込み直してください． |
 
 再生ページのSite controlsには「Spotify sees Ararat as Safari on this page. To stop this, turn off the macOS player in Settings › Websites and restart Ararat.」と表示する．プロキシの判定には区間を取得した時のChromiumの応答を使い，手元のアドレスへの接続を拒否した場合と区別する．
 

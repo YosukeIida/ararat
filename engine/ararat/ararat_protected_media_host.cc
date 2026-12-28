@@ -344,7 +344,7 @@ void ProtectedMediaDocument::CreatePlayer(
   EndGeneration();
   player_.reset();
   if (!IsUsable() || !EnsurePage()) {
-    SetPlaybackStatus("unavailable");
+    SetPlaybackStatus(page_refused_ ? "retry" : "unavailable");
     return;
   }
   SetPlaybackStatus("player");
@@ -401,15 +401,16 @@ bool ProtectedMediaDocument::EnsurePage() {
   page_started_ = true;
   DisableBackForwardCache();
   page_ = PageFactory().Run(web_contents()->GetBrowserContext(), this);
+  if (!page_) return false;
   page_timer_.Start(FROM_HERE, kRequestTimeout,
                     base::BindOnce(&ProtectedMediaDocument::DestroyPage,
                                    base::Unretained(this), "page-late"));
-  return page_ != nullptr;
+  return true;
 }
 
 void ProtectedMediaDocument::DestroyPage(std::string_view why) {
   if (why == "page-late" || why == "page-message" || why == "page-queue")
-    SetPlaybackStatus("unavailable");
+    SetPlaybackStatus("retry");
   page_timer_.Stop();
   page_ready_ = false;
   page_.reset();
@@ -513,12 +514,17 @@ void ProtectedMediaDocument::OnKeys(uint32_t key_request,
 }
 
 void ProtectedMediaDocument::OnPageGone() {
-  SetPlaybackStatus(page_ready_ ? "cleared" : "unavailable");
+  SetPlaybackStatus("unavailable");
+  DestroyPage("webkit-ended");
+}
+
+void ProtectedMediaDocument::OnPlaybackDataClearing() {
+  SetPlaybackStatus(page_ready_ ? "cleared" : "retry");
   DestroyPage("webkit-ended");
 }
 
 void ProtectedMediaDocument::OnPageTerminated() {
-  SetPlaybackStatus("stopped");
+  SetPlaybackStatus(page_ready_ ? "stopped" : "retry");
   DestroyPage("webkit-ended");
 }
 

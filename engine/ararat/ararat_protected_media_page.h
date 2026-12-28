@@ -26,6 +26,7 @@ class ProtectedMediaPage {
     virtual void OnPageReady() = 0;
     virtual void OnPageMessage(std::string_view json) = 0;
     virtual void OnPageGone() = 0;
+    virtual void OnPlaybackDataClearing() { OnPageGone(); }
     virtual void OnPageTerminated() { OnPageGone(); }
     virtual void OnSegmentRequested(int task,
                                     int generation,

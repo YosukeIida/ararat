@@ -77,7 +77,9 @@ func spotifyNoticesFitNarrowAndWidePagesAndKeepAnActionForEveryReason() throws {
     let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
     let container = SidebarContainerView(sidebar: sidebar, page: NSView())
     let messages = SpotifyPlayback.allCases.compactMap { $0.notice }
-    #expect(Set(messages).count == 8)
+    #expect(Set(messages).count == 9)
+    #expect(SpotifyPlayback(rawValue: "retry")?.notice?.contains("Reload the page") == true)
+    #expect(SpotifyPlayback.unavailable.notice?.contains("Open Spotify in Safari") == true)
     #expect(SpotifyPlayback.proxy.notice == "Spotify can’t play in Ararat through a proxy. Open Spotify in Safari.")
     for width: CGFloat in [580, 760, 1200] {
         container.frame.size = NSSize(width: width, height: 640)
