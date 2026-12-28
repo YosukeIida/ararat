@@ -236,14 +236,6 @@ bool CheckMediaStore(NSString* step) {
   static base::NoDestructor<PlayingPage> active;
   static base::NoDestructor<PlayingPage> other;
   static WKWebView* busy;
-  static NSSet<NSUUID*>* before;
-  auto saved = [&] {
-    base::ScopedAllowBlockingForTesting allow;
-    return AraratReadLocalState(root.DirName());
-  }();
-  const auto* seed = saved ? saved->FindDictByDottedPath(kMediaStores) : nullptr;
-  NSUUID* original = seed ? Identifier(*seed, "Profile 1", {}) : nil;
-  NSUUID* kept = seed ? Identifier(*seed, "Default", {}) : nil;
   auto holdOpen = [](NSUUID* uuid) {
     if (@available(macOS 14.0, *)) {
       WKWebViewConfiguration* config = [[NSClassFromString(@"WKWebViewConfiguration") alloc] init];
@@ -254,6 +246,14 @@ bool CheckMediaStore(NSString* step) {
     }
     return busy != nil;
   };
+  static NSSet<NSUUID*>* before;
+  auto saved = [&] {
+    base::ScopedAllowBlockingForTesting allow;
+    return AraratReadLocalState(root.DirName());
+  }();
+  const auto* seed = saved ? saved->FindDictByDottedPath(kMediaStores) : nullptr;
+  NSUUID* original = seed ? Identifier(*seed, "Profile 1", {}) : nil;
+  NSUUID* kept = seed ? Identifier(*seed, "Default", {}) : nil;
   if ([step isEqual:@"removed"]) {
     auto* existing = Existing();
     return existing && active->closed() && !target() && ![existing containsObject:original] &&
