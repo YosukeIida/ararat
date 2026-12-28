@@ -162,13 +162,34 @@ final class CommandFieldCell: NSTextFieldCell {
 final class CommandFieldEditor: NSTextView {
     var onMarkedTextChange: ((String) -> Void)?
     var wasMarkedBeforeKeyDown = false
+    private var unconverted = false
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        unconverted = Self.isUnconverted(string, selection: selectedRange)
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         onMarkedTextChange?(self.string)
     }
 
+    private static func isUnconverted(_ value: Any, selection: NSRange) -> Bool {
+        guard let text = value as? NSAttributedString, text.length > 0,
+              selection == NSRange(location: text.length, length: 0) else { return false }
+        let full = NSRange(location: 0, length: text.length)
+        var range = NSRange()
+        let attributes = text.attributes(at: 0, longestEffectiveRange: &range, in: full)
+        return range == full && attributes[.underlineStyle] as? Int == NSUnderlineStyle.single.rawValue
+            && (attributes[.markedClauseSegment] == nil || attributes[.markedClauseSegment] as? Int == 0)
+    }
+
     override func keyDown(with event: NSEvent) {
+        if unconverted, hasMarkedText(), selectedRange() == NSRange(location: NSMaxRange(markedRange()), length: 0),
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+           event.keyCode == 125 || event.keyCode == 126 {
+            unmarkText()
+            inputContext?.discardMarkedText()
+            onMarkedTextChange?(string)
+            super.doCommand(by: event.keyCode == 125 ? #selector(NSResponder.moveDown(_:)) : #selector(NSResponder.moveUp(_:)))
+            return
+        }
         wasMarkedBeforeKeyDown = hasMarkedText()
         defer { wasMarkedBeforeKeyDown = false }
         super.keyDown(with: event)
