@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-28T10:58:04Z'
+updated_date: '2026-12-28T15:26:15Z'
 labels:
   - unit:old-log-4-5
 dependencies:
@@ -123,4 +123,6 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 2026-12-28: owner の承認で Medium．残り（5-5，5-7 の残り，5-8，6-1）を Codex（old-log-final，medium）に出した．0.0.15 には入れない
 
 2026-12-28: merge.rs の advance_checkpoint は，今も使われないと rustc が警告する（5-8 で消す）
+
+2026-12-29: 5-5，5-7 の残り，5-8，6-1 の大部分が届いた（old-log-final，d7e020ba4．差し引き -1,956 行．core 1,403 と ffi 217 が合格．試験の削除は 0 件）．残りは recovery_commit.rs の sync_enabled の呼び出し 1 つと，それが使う読み取り（301 の統合の時に消す）．old-log-final-review（Claude medium）
 <!-- SECTION:NOTES:END -->
