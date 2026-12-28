@@ -325,7 +325,7 @@ impl WorkspaceStore {
     pub fn newer_recovery_writer(&self, platform: Arc<dyn SyncPlatform>) -> Result<Option<Vec<u8>>, CoreError> {
         self.admit(true)?;
         let Some(bytes) = platform.recovery_read()?.map(Zeroizing::new) else { return Ok(None) };
-        let p = decode(&bytes)?;
+        let Ok(p) = decode(&bytes) else { return Ok(None) };
         if p.credentials.is_some() { return Ok(None); }
         Ok(p.plan.newer_writer(&self.store, &p.keys()).map(|id| id.to_vec()))
     }
