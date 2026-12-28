@@ -1,3 +1,5 @@
+#include "ararat/core/ararat_protected_media_webkit_test.h"
+
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #include <arpa/inet.h>
@@ -47,18 +49,15 @@
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/synchronization/lock.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/test/bind.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/test/scoped_logging_settings.h"
 #include "base/test/test_future.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
-#include "chrome/browser/headless/headless_mode_init.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/net/profile_network_context_service.h"
@@ -69,7 +68,6 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_paths.h"
-#include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/profile_destruction_waiter.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/prefs/pref_service.h"
@@ -81,7 +79,6 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
-#include "content/public/test/browser_test_utils.h"
 #include "content/public/test/no_renderer_crashes_assertion.h"
 #include "content/public/test/test_devtools_protocol_client.h"
 #include "content/public/test/test_utils.h"
@@ -91,7 +88,6 @@
 #include "net/http/http_byte_range.h"
 #include "net/http/http_util.h"
 #include "net/socket/stream_socket.h"
-#include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/embedded_test_server_connection_listener.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
@@ -102,16 +98,9 @@
 #include "ui/gfx/switches.h"
 #include "url/gurl.h"
 
-namespace ararat {
-namespace {
+namespace ararat::protected_media_test {
 
-constexpr char kPlayer[] = "https://open.spotify.com/player";
-constexpr char kMedia[] = "https://media.example/media.mp4";
 constexpr char kMarker[] = "ARARAT-MARKER";
-constexpr char kKey[] =
-    "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://ararat-key\","
-    "KEYFORMAT=\"com.apple.streamingkeydelivery\",KEYFORMATVERSIONS=\"1\"\n";
-constexpr double kSegmentSeconds = 172 * 1024 / 44100.0;
 constexpr int kInUse = 31;
 
 constexpr char kInit[] =
@@ -189,7 +178,7 @@ const std::string& Init() {
 const std::string& Media() {
   static const base::NoDestructor<std::string> media([] {
     std::string bytes = Init();
-    for (int i = 0; i < 160; ++i) {
+    for (int i = 0; i < kMediaSegments; ++i) {
       bytes += Segment(i);
     }
     return bytes;
@@ -205,9 +194,9 @@ std::string RangeOf(int segment) {
 }
 
 std::string Playlist(int segments,
-                     std::string_view media = kMedia,
-                     std::string_view tags = "",
-                     std::string_view map = "") {
+                     std::string_view media,
+                     std::string_view tags,
+                     std::string_view map) {
   const std::string size = base::NumberToString(Segment(0).size());
   std::string text = base::StrCat(
       {"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n"
@@ -226,26 +215,6 @@ std::string Playlist(int segments,
   }
   return text + "#EXT-X-ENDLIST\n";
 }
-
-struct Asked {
-  std::string host;
-  std::string path;
-  std::map<std::string, std::string> headers;
-
-  std::string header(const std::string& name) const {
-    auto it = headers.find(name);
-    return it == headers.end() ? std::string() : it->second;
-  }
-};
-
-struct Wire {
-  std::vector<base::DictValue> reported;
-  bool hold_states = false;
-  bool holds_the_key = false;
-  std::string load_instead;
-  base::TimeTicks last_state;
-  base::TimeDelta longest_silence;
-};
 
 class WatchedPage : public ProtectedMediaPage,
                     public ProtectedMediaPage::Client {
@@ -274,6 +243,10 @@ class WatchedPage : public ProtectedMediaPage,
     std::optional<base::DictValue> message =
         base::JSONReader::ReadDict(json, 0);
     if (*message->FindString("op") == "state") {
+      const bool moving = message->FindDouble("rate").value_or(0) > 0;
+      if (std::exchange(wire_->moving, moving) && !moving) {
+        ++wire_->stops;
+      }
       const base::TimeTicks now = base::TimeTicks::Now();
       if (!wire_->last_state.is_null()) {
         wire_->longest_silence =
@@ -284,7 +257,7 @@ class WatchedPage : public ProtectedMediaPage,
         return;
       }
     }
-    wire_->reported.push_back(std::move(*message));
+    wire_->reported.insert(*message->FindString("op"));
     client_->OnPageMessage(json);
   }
   void OnPageGone() override { client_->OnPageGone(); }
@@ -343,317 +316,326 @@ class WatchedPage : public ProtectedMediaPage,
   base::WeakPtrFactory<WatchedPage> weak_factory_{this};
 };
 
-class ProtectedMediaWebKitTest : public InProcessBrowserTest {
- public:
-  ProtectedMediaWebKitTest() {
-    features_.InitAndEnableFeature(kProtectedMedia);
-    server_.SetCertHostnames({"open.spotify.com", "media.example",
-                              "other.example", "audio-ak.spotifycdn.com"});
+ProtectedMediaWebKitTest::ProtectedMediaWebKitTest() {
+  features_.InitAndEnableFeature(kProtectedMedia);
+  server_.SetCertHostnames({"open.spotify.com", "media.example",
+                            "other.example", "audio-ak.spotifycdn.com"});
+  server_.RegisterRequestHandler(base::BindRepeating(
+      &ProtectedMediaWebKitTest::Respond, base::Unretained(this)));
+  GetProtectedMediaSources() = {{"media.example"}, false};
+}
+
+void ProtectedMediaWebKitTest::SetUp() {
+  if (record_requests_) {
     server_.RegisterRequestMonitor(base::BindRepeating(
         &ProtectedMediaWebKitTest::Record, base::Unretained(this)));
-    server_.RegisterRequestHandler(base::BindRepeating(&Respond));
-    GetProtectedMediaSources() = {{"media.example"}, false};
   }
+  ASSERT_TRUE(server_.InitializeAndListen());
+  g_ararat_attach_web_contents_observers = &AttachProtectedMediaUserAgent;
+  g_ararat_populate_frame_binders = &PopulateProtectedMediaBinders;
+  SetProtectedMediaPageFactory(base::BindRepeating(
+      [](Wire* wire, content::BrowserContext* context,
+         ProtectedMediaPage::Client* client)
+          -> std::unique_ptr<ProtectedMediaPage> {
+        return std::make_unique<WatchedPage>(*wire, context, client);
+      },
+      &wire_));
+  InProcessBrowserTest::SetUp();
+}
 
-  void SetUp() override {
-    ASSERT_TRUE(server_.InitializeAndListen());
-    g_ararat_attach_web_contents_observers = &AttachProtectedMediaUserAgent;
-    g_ararat_populate_frame_binders = &PopulateProtectedMediaBinders;
-    SetProtectedMediaPageFactory(base::BindRepeating(
-        [](Wire* wire, content::BrowserContext* context,
-           ProtectedMediaPage::Client* client)
-            -> std::unique_ptr<ProtectedMediaPage> {
-          return std::make_unique<WatchedPage>(*wire, context, client);
-        },
-        &wire_));
-    InProcessBrowserTest::SetUp();
-  }
+void ProtectedMediaWebKitTest::SetUpCommandLine(
+    base::CommandLine* command_line) {
+  InProcessBrowserTest::SetUpCommandLine(command_line);
+  RouteHosts(command_line);
+  command_line->AppendSwitch(switches::kInProcessGPU);
+  command_line->AppendSwitch(::switches::kHeadless);
+  auto headless = headless::InitHeadlessMode();
+  CHECK(headless.has_value());
+  headless_ = std::move(headless.value());
+  command_line->AppendSwitchASCII("autoplay-policy",
+                                  "no-user-gesture-required");
+}
 
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    InProcessBrowserTest::SetUpCommandLine(command_line);
-    RouteHosts(command_line);
-    command_line->AppendSwitch(switches::kInProcessGPU);
-    command_line->AppendSwitch(::switches::kHeadless);
-    auto headless = headless::InitHeadlessMode();
-    CHECK(headless.has_value());
-    headless_ = std::move(headless.value());
-    command_line->AppendSwitchASCII("autoplay-policy",
-                                    "no-user-gesture-required");
-  }
+void ProtectedMediaWebKitTest::SetUpOnMainThread() {
+  InProcessBrowserTest::SetUpOnMainThread();
+  server_.StartAcceptingConnections();
+  Open(kPlayer);
+}
 
-  void SetUpOnMainThread() override {
-    InProcessBrowserTest::SetUpOnMainThread();
-    server_.StartAcceptingConnections();
-    Open(kPlayer);
-  }
+void ProtectedMediaWebKitTest::TearDownOnMainThread() {
+  EXPECT_TRUE(server_.ShutdownAndWaitUntilComplete());
+  InProcessBrowserTest::TearDownOnMainThread();
+}
 
-  void TearDownOnMainThread() override {
-    EXPECT_TRUE(server_.ShutdownAndWaitUntilComplete());
-    InProcessBrowserTest::TearDownOnMainThread();
-  }
+void ProtectedMediaWebKitTest::RouteHosts(base::CommandLine* command_line) {
+  command_line->AppendSwitchASCII(
+      network::switches::kHostResolverRules,
+      base::StrCat({"MAP *:443 ", server_.host_port_pair().ToString(),
+                    ",EXCLUDE 127.0.0.1"}));
+}
 
- protected:
-  virtual void RouteHosts(base::CommandLine* command_line) {
-    command_line->AppendSwitchASCII(
-        network::switches::kHostResolverRules,
-        base::StrCat({"MAP *:443 ", server_.host_port_pair().ToString(),
-                      ",EXCLUDE 127.0.0.1"}));
-  }
+content::WebContents* ProtectedMediaWebKitTest::tab() {
+  return browser()->GetTabStripModel()->GetActiveWebContents();
+}
 
-  content::WebContents* tab() {
-    return browser()->GetTabStripModel()->GetActiveWebContents();
-  }
+void ProtectedMediaWebKitTest::Open(std::string_view url) {
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL(url)));
+}
 
-  void Open(std::string_view url) {
-    ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL(url)));
-  }
+content::EvalJsResult ProtectedMediaWebKitTest::Run(std::string_view script) {
+  return content::EvalJs(tab(),
+                         base::StrCat({"(async () => {", script, "})()"}));
+}
 
-  content::EvalJsResult Run(std::string_view script) {
-    return content::EvalJs(tab(),
-                           base::StrCat({"(async () => {", script, "})()"}));
-  }
+void ProtectedMediaWebKitTest::Start(const std::string& playlist,
+                                     std::string_view options) {
+  ASSERT_TRUE(content::ExecJs(
+      tab(), content::JsReplace(
+                 base::StrCat({"window.element = start($1, ", options, ")"}),
+                 playlist)));
+}
 
-  void Start(const std::string& playlist, std::string_view options = "{}") {
-    ASSERT_TRUE(content::ExecJs(
-        tab(), content::JsReplace(
-                   base::StrCat({"window.element = start($1, ", options, ")"}),
-                   playlist)));
-  }
+double ProtectedMediaWebKitTest::Time() {
+  return Run("return element.currentTime").ExtractDouble();
+}
 
-  double Time() { return Run("return element.currentTime").ExtractDouble(); }
+std::string ProtectedMediaWebKitTest::Seen() {
+  return Run("return element.seen.join()").ExtractString();
+}
 
-  std::string Seen() {
-    return Run("return element.seen.join()").ExtractString();
-  }
-
-  bool Wait(double seconds, base::FunctionRef<bool()> condition) {
-    const base::ElapsedTimer timer;
-    while (!condition()) {
-      if (timer.Elapsed() >= base::Seconds(seconds)) {
-        return false;
-      }
-      Pass(0.05);
+bool ProtectedMediaWebKitTest::Wait(double seconds,
+                                    base::FunctionRef<bool()> condition) {
+  const base::ElapsedTimer timer;
+  while (!condition()) {
+    if (timer.Elapsed() >= base::Seconds(seconds)) {
+      return false;
     }
-    return true;
+    Pass(0.05);
   }
+  return true;
+}
 
-  void Pass(double seconds) {
-    base::RunLoop loop;
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
-        FROM_HERE, loop.QuitClosure(), base::Seconds(seconds));
-    loop.Run();
-  }
+void ProtectedMediaWebKitTest::Pass(double seconds) {
+  base::RunLoop loop;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, loop.QuitClosure(), base::Seconds(seconds));
+  loop.Run();
+}
 
-  bool WaitForTime(double time, double seconds = 15) {
-    return Wait(seconds, [&] { return Time() >= time; });
-  }
+bool ProtectedMediaWebKitTest::WaitForTime(double time, double seconds) {
+  return Wait(seconds, [&] { return Time() >= time; });
+}
 
-  bool WaitForError() {
-    return Wait(20, [&] { return Seen().contains("error"); });
-  }
+bool ProtectedMediaWebKitTest::WaitForError() {
+  return Wait(20, [&] { return Seen().contains("error"); });
+}
 
-  static WKWebView* View() {
-    for (NSWindow* window in NSApp.windows) {
-      for (NSView* view in window.contentView.subviews) {
-        if ([view isKindOfClass:WKWebView.class]) {
-          EXPECT_FALSE(window.visible);
-          return static_cast<WKWebView*>(view);
-        }
-      }
-    }
-    return nil;
-  }
-
-  static std::vector<int> WebContentProcesses() {
-    base::ScopedAllowBlockingForTesting allow;
-    std::string text;
-    CHECK(base::GetAppOutput(
-        {"/bin/launchctl", "print",
-         "pid/" + base::NumberToString(base::GetCurrentProcId())},
-        &text));
-    std::vector<int> found;
-    for (const std::string& line : base::SplitString(
-             text, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
-      int pid = 0;
-      const std::vector<std::string> words = base::SplitString(
-          line, " \t", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
-      if (words.size() == 3 &&
-          words[2].starts_with("com.apple.WebKit.WebContent.") &&
-          base::StringToInt(words[0], &pid) && pid > 0) {
-        found.push_back(pid);
+WKWebView* ProtectedMediaWebKitTest::View() {
+  for (NSWindow* window in NSApp.windows) {
+    for (NSView* view in window.contentView.subviews) {
+      if ([view isKindOfClass:WKWebView.class]) {
+        EXPECT_FALSE(window.visible);
+        return static_cast<WKWebView*>(view);
       }
     }
-    return found;
   }
+  return nil;
+}
 
-  static int PagePriority() {
-    base::ScopedAllowBlockingForTesting allow;
-    const std::vector<int> processes = WebContentProcesses();
-    std::string text;
-    int priority = 0;
-    if (processes.size() == 1 &&
-        base::GetAppOutput({"/bin/ps", "-o", "pri=", "-p",
-                            base::NumberToString(processes[0])},
-                           &text)) {
-      base::StringToInt(base::TrimWhitespaceASCII(text, base::TRIM_ALL),
-                        &priority);
+std::vector<int> ProtectedMediaWebKitTest::WebKitProcesses(
+    std::string_view prefix) {
+  base::ScopedAllowBlockingForTesting allow;
+  std::string text;
+  CHECK(base::GetAppOutput(
+      {"/bin/launchctl", "print",
+       "pid/" + base::NumberToString(base::GetCurrentProcId())},
+      &text));
+  std::vector<int> found;
+  for (const std::string& line : base::SplitString(
+           text, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
+    int pid = 0;
+    const std::vector<std::string> words = base::SplitString(
+        line, " \t", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+    if (words.size() == 3 && words[2].starts_with(prefix) &&
+        base::StringToInt(words[0], &pid) && pid > 0) {
+      found.push_back(pid);
     }
-    return priority;
   }
+  return found;
+}
 
-  static double InPage(std::string_view script) {
-    base::test::TestFuture<double> answer;
-    [View() evaluateJavaScript:base::SysUTF8ToNSString(script)
-             completionHandler:base::CallbackToBlock(base::BindOnce(
-                                   [](base::OnceCallback<void(double)> done,
-                                      id value, NSError* error) {
-                                     std::move(done).Run([value doubleValue]);
-                                   },
-                                   answer.GetCallback()))];
-    return answer.Get();
+void ProtectedMediaWebKitTest::KillWebKit() {
+  std::vector<int> processes;
+  ASSERT_TRUE(Wait(10, [&] {
+    processes = WebKitProcesses();
+    return processes.size() == 1;
+  }));
+  ASSERT_EQ(kill(processes.front(), SIGKILL), 0);
+}
+
+int ProtectedMediaWebKitTest::PagePriority() {
+  base::ScopedAllowBlockingForTesting allow;
+  const std::vector<int> processes = WebKitProcesses();
+  std::string text;
+  int priority = 0;
+  if (processes.size() == 1 &&
+      base::GetAppOutput(
+          {"/bin/ps", "-o", "pri=", "-p", base::NumberToString(processes[0])},
+          &text)) {
+    base::StringToInt(base::TrimWhitespaceASCII(text, base::TRIM_ALL),
+                      &priority);
   }
+  return priority;
+}
 
-  static std::string AskPage(std::string_view script) {
-    base::test::TestFuture<std::string> answer;
-    [View() callAsyncJavaScript:base::SysUTF8ToNSString(script)
-                      arguments:nil
-                        inFrame:nil
-                 inContentWorld:WKContentWorld.pageWorld
-              completionHandler:base::CallbackToBlock(base::BindOnce(
-                                    [](base::OnceCallback<void(std::string)>
-                                           done,
-                                       id value, NSError* error) {
-                                      std::move(done).Run(base::SysNSStringToUTF8(
-                                          error ? error.description : value));
-                                    },
-                                    answer.GetCallback()))];
-    return answer.Take();
+double ProtectedMediaWebKitTest::InPage(std::string_view script) {
+  WKWebView* view = View();
+  if (!view) {
+    ADD_FAILURE() << "Playback page unavailable";
+    return -1;
   }
+  base::test::TestFuture<double> answer;
+  [view evaluateJavaScript:base::SysUTF8ToNSString(script)
+         completionHandler:base::CallbackToBlock(base::BindOnce(
+                               [](base::OnceCallback<void(double)> done,
+                                  id value, NSError* error) {
+                                 std::move(done).Run([value doubleValue]);
+                               },
+                               answer.GetCallback()))];
+  return answer.Get();
+}
 
-  static double PageTime() { return InPage("video.currentTime"); }
+std::string ProtectedMediaWebKitTest::AskPage(std::string_view script) {
+  base::test::TestFuture<std::string> answer;
+  [View() callAsyncJavaScript:base::SysUTF8ToNSString(script)
+                    arguments:nil
+                      inFrame:nil
+               inContentWorld:WKContentWorld.pageWorld
+            completionHandler:base::CallbackToBlock(base::BindOnce(
+                                  [](base::OnceCallback<void(std::string)> done,
+                                     id value, NSError* error) {
+                                    std::move(done).Run(base::SysNSStringToUTF8(
+                                        error ? error.description : value));
+                                  },
+                                  answer.GetCallback()))];
+  return answer.Take();
+}
 
-  bool PageRests() {
-    return Wait(5, [] { return InPage("endWait || video ? 1 : 0") == 0; }) &&
-           Wait(30, [] {
-             const int priority = PagePriority();
-             return priority > 0 && priority < kInUse;
-           });
+double ProtectedMediaWebKitTest::PageTime() {
+  return InPage("video.currentTime");
+}
+
+bool ProtectedMediaWebKitTest::PageRests() {
+  return Wait(5, [] { return InPage("endWait || video ? 1 : 0") == 0; }) &&
+         Wait(30, [] {
+           const int priority = PagePriority();
+           return priority > 0 && priority < kInUse;
+         });
+}
+
+double ProtectedMediaWebKitTest::Difference() {
+  const double before = PageTime();
+  const double element = Time();
+  const double after = PageTime();
+  return std::max({element - after, before - element, 0.0});
+}
+
+bool ProtectedMediaWebKitTest::HasNothingPending() {
+  return ProtectedMediaDocument::GetForCurrentDocument(
+             tab()->GetPrimaryMainFrame())
+      ->HasRoomFor(16 * 1024 * 1024);
+}
+
+std::vector<Asked> ProtectedMediaWebKitTest::For(std::string_view url) {
+  const GURL parsed(url);
+  base::AutoLock lock(lock_);
+  std::vector<Asked> found;
+  std::ranges::copy_if(
+      asked_, std::back_inserter(found), [&](const Asked& asked) {
+        return asked.host == parsed.host() && asked.path == parsed.path();
+      });
+  return found;
+}
+
+size_t ProtectedMediaWebKitTest::AskedOutsideThePlayer() {
+  base::AutoLock lock(lock_);
+  return std::ranges::count_if(asked_, [](const Asked& asked) {
+    return asked.host != "open.spotify.com";
+  });
+}
+
+void ProtectedMediaWebKitTest::Record(
+    const net::test_server::HttpRequest& request) {
+  Asked asked;
+  asked.path = std::string(request.GetURL().path());
+  asked.headers.insert(request.headers.begin(), request.headers.end());
+  asked.host = GURL("https://" + asked.header("Host")).GetHost();
+  base::AutoLock lock(lock_);
+  asked_.push_back(std::move(asked));
+}
+
+std::unique_ptr<net::test_server::HttpResponse>
+ProtectedMediaWebKitTest::Respond(
+    const net::test_server::HttpRequest& request) {
+  const std::string path(request.GetURL().path());
+  if (path == "/never.mp4") {
+    return std::make_unique<net::test_server::HungResponse>();
   }
-
-  double Difference() {
-    const double before = PageTime();
-    const double element = Time();
-    const double after = PageTime();
-    return std::max({element - after, before - element, 0.0});
-  }
-
-  bool HasNothingPending() {
-    return ProtectedMediaDocument::GetForCurrentDocument(
-               tab()->GetPrimaryMainFrame())
-        ->HasRoomFor(16 * 1024 * 1024);
-  }
-
-  std::vector<Asked> For(std::string_view url) {
-    const GURL parsed(url);
-    base::AutoLock lock(lock_);
-    std::vector<Asked> found;
-    std::ranges::copy_if(asked_, std::back_inserter(found),
-                         [&](const Asked& asked) {
-                           return asked.host == parsed.host() &&
-                                  asked.path == parsed.path();
-                         });
-    return found;
-  }
-
-  size_t AskedOutsideThePlayer() {
-    base::AutoLock lock(lock_);
-    return std::ranges::count_if(asked_, [](const Asked& asked) {
-      return asked.host != "open.spotify.com";
-    });
-  }
-
-  net::EmbeddedTestServer server_{net::EmbeddedTestServer::TYPE_HTTPS};
-  Wire wire_;
-
- private:
-  void Record(const net::test_server::HttpRequest& request) {
-    Asked asked;
-    asked.path = std::string(request.GetURL().path());
-    asked.headers.insert(request.headers.begin(), request.headers.end());
-    asked.host = GURL("https://" + asked.header("Host")).GetHost();
-    base::AutoLock lock(lock_);
-    asked_.push_back(std::move(asked));
-  }
-
-  static std::unique_ptr<net::test_server::HttpResponse> Respond(
-      const net::test_server::HttpRequest& request) {
-    const std::string path(request.GetURL().path());
-    if (path == "/never.mp4") {
-      return std::make_unique<net::test_server::HungResponse>();
-    }
-    auto response =
-        path == "/slow.mp4"
-            ? std::make_unique<net::test_server::DelayedHttpResponse>(
-                  base::Seconds(3))
-            : std::make_unique<net::test_server::BasicHttpResponse>();
-    if (path == "/refused") {
-      response->set_code(net::HTTP_FORBIDDEN);
-      return response;
-    }
-    if (path == "/to-player") {
-      response->set_code(net::HTTP_FOUND);
-      response->AddCustomHeader("Location", kPlayer);
-      return response;
-    }
-    if (!path.ends_with(".mp4")) {
-      response->set_content_type("text/html");
-      response->AddCustomHeader("Set-Cookie",
-                                "seen=1; SameSite=None; Secure; Path=/");
-      response->set_content(kPage);
-      return response;
-    }
-    response->set_content_type("audio/mp4");
-    response->AddCustomHeader("Cache-Control", "public, max-age=3600");
-    response->AddCustomHeader("ETag", "\"whole\"");
-    if (path != "/no-cors.mp4") {
-      response->AddCustomHeader("Access-Control-Allow-Origin",
-                                "https://open.spotify.com");
-    }
-    if (path == "/redirect.mp4") {
-      response->set_code(net::HTTP_FOUND);
-      response->AddCustomHeader("Location",
-                                "https://other.example/media.mp4");
-      return response;
-    }
-    std::string content = path == "/init.mp4" ? Init()
-                          : path == "/big.mp4"
-                              ? Init() + Box("free", std::string(
-                                             kMaxProtectedMediaSegment, ' '))
-                              : Media();
-    std::vector<net::HttpByteRange> ranges;
-    auto range = request.headers.find("Range");
-    if (path != "/ignores-range.mp4" && range != request.headers.end() &&
-        net::HttpUtil::ParseRangeHeader(range->second, &ranges)) {
-      const size_t first = ranges[0].first_byte_position();
-      const size_t last =
-          ranges[0].last_byte_position() - (path == "/short.mp4" ? 1 : 0);
-      response->set_code(net::HTTP_PARTIAL_CONTENT);
-      response->AddCustomHeader(
-          "Content-Range",
-          base::StrCat({"bytes ", base::NumberToString(first), "-",
-                        base::NumberToString(last), "/",
-                        base::NumberToString(content.size())}));
-      content = content.substr(first, last - first + 1);
-    }
-    response->set_content(std::move(content));
+  auto response = path == "/slow.mp4"
+                      ? std::make_unique<net::test_server::DelayedHttpResponse>(
+                            base::Seconds(3))
+                      : std::make_unique<net::test_server::BasicHttpResponse>();
+  if (path == "/refused") {
+    response->set_code(net::HTTP_FORBIDDEN);
     return response;
   }
-
-  base::test::ScopedFeatureList features_;
-  std::unique_ptr<headless::HeadlessModeHandle> headless_;
-  base::Lock lock_;
-  std::vector<Asked> asked_ GUARDED_BY(lock_);
-};
+  if (path == "/to-player") {
+    response->set_code(net::HTTP_FOUND);
+    response->AddCustomHeader("Location", kPlayer);
+    return response;
+  }
+  if (!path.ends_with(".mp4")) {
+    response->set_content_type("text/html");
+    response->AddCustomHeader("Set-Cookie",
+                              "seen=1; SameSite=None; Secure; Path=/");
+    response->set_content(kPage);
+    return response;
+  }
+  response->set_content_type("audio/mp4");
+  response->AddCustomHeader("Cache-Control", "public, max-age=3600");
+  response->AddCustomHeader("ETag", "\"whole\"");
+  if (path != "/no-cors.mp4") {
+    response->AddCustomHeader("Access-Control-Allow-Origin",
+                              "https://open.spotify.com");
+  }
+  if (path == "/redirect.mp4") {
+    response->set_code(net::HTTP_FOUND);
+    response->AddCustomHeader("Location", "https://other.example/media.mp4");
+    return response;
+  }
+  std::string_view content = path == "/init.mp4" ? Init() : Media();
+  std::string big;
+  if (path == "/big.mp4") {
+    big = Init() + Box("free", std::string(kMaxProtectedMediaSegment, ' '));
+    content = big;
+  }
+  std::vector<net::HttpByteRange> ranges;
+  auto range = request.headers.find("Range");
+  if (path != "/ignores-range.mp4" && range != request.headers.end() &&
+      net::HttpUtil::ParseRangeHeader(range->second, &ranges)) {
+    const size_t first = ranges[0].first_byte_position();
+    const size_t last =
+        ranges[0].last_byte_position() - (path == "/short.mp4" ? 1 : 0);
+    response->set_code(net::HTTP_PARTIAL_CONTENT);
+    response->AddCustomHeader(
+        "Content-Range", base::StrCat({"bytes ", base::NumberToString(first),
+                                       "-", base::NumberToString(last), "/",
+                                       base::NumberToString(content.size())}));
+    content = content.substr(first, last - first + 1);
+  }
+  response->set_content(content);
+  return response;
+}
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, PlaysPausesSeeksAndEnds) {
   Start(Playlist(3));
@@ -695,33 +677,24 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, PlaysPausesSeeksAndEnds) {
   EXPECT_LE(PageTime(), 5);
 }
 
-class ProtectedMediaBlobTest : public ProtectedMediaWebKitTest {
- protected:
-  void StartBlob(const std::string& playlist, std::string_view attach) {
-    ASSERT_TRUE(content::ExecJs(
-        tab(),
-        content::JsReplace(
-            base::StrCat({R"(
-              window.element = document.createElement('audio');
-              element.seen = [];
-              for (const type of ['ended', 'error', 'webkitneedkey']) {
-                element.addEventListener(
-                    type, () => element.seen.push(type), true);
-              }
-              const type = 'application/vnd.apple.mpegurl';
-              const url = URL.createObjectURL(new Blob([$1], {type}));
-            )", attach, R"(
-              void element.play().catch(() => {});
-            )"}),
-            playlist)));
-  }
-
-  static constexpr char kSource[] = R"(
-    const source = document.createElement('source');
-    Object.assign(source, {type, src: url});
-    element.append(source);
-  )";
-};
+void ProtectedMediaBlobTest::StartBlob(const std::string& playlist,
+                                       std::string_view attach) {
+  ASSERT_TRUE(
+      content::ExecJs(tab(), content::JsReplace(base::StrCat({R"(
+            window.element = document.createElement('audio');
+            element.seen = [];
+            for (const type of ['ended', 'error', 'webkitneedkey']) {
+              element.addEventListener(
+                  type, () => element.seen.push(type), true);
+            }
+            const type = 'application/vnd.apple.mpegurl';
+            const url = URL.createObjectURL(new Blob([$1], {type}));
+          )",
+                                                              attach, R"(
+            void element.play().catch(() => {});
+          )"}),
+                                                playlist)));
+}
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaBlobTest, PlaysPausesAndEnds) {
   StartBlob(Playlist(3), kSource);
@@ -893,11 +866,6 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, WebKitOpensNoConnection) {
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, ThePageHearsOnlyItself) {
-  const auto heard = [&](std::string_view op) {
-    return std::ranges::any_of(wire_.reported, [op](const auto& message) {
-      return *message.FindString("op") == op;
-    });
-  };
   Start(Playlist(6));
   ASSERT_TRUE(WaitForTime(1));
   EXPECT_EQ(InPage(R"(
@@ -914,9 +882,9 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, ThePageHearsOnlyItself) {
     link.click();
     location.href = 'about:blank';
     window.open('about:blank') ? 1 : 0)"), 0);
-  EXPECT_TRUE(Wait(5, [&] { return heard("own"); }));
+  EXPECT_TRUE(Wait(5, [&] { return wire_.reported.contains("own"); }));
   Pass(1);
-  EXPECT_FALSE(heard("framed"));
+  EXPECT_FALSE(wire_.reported.contains("framed"));
   EXPECT_EQ(base::SysNSStringToUTF8(View().URL.absoluteString),
             "https://player.ararat.invalid/");
   EXPECT_TRUE(WaitForTime(Time() + 1));
@@ -1510,13 +1478,7 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, AsksForKeysAsWebKitDoes) {
             webkit);
 }
 
-class ProtectedMediaCrashTest : public ProtectedMediaWebKitTest {
- protected:
-  void KillWebKit() {
-    ASSERT_TRUE(Wait(10, [] { return WebContentProcesses().size() == 1; }));
-    ASSERT_EQ(kill(WebContentProcesses()[0], SIGKILL), 0);
-  }
-};
+using ProtectedMediaCrashTest = ProtectedMediaWebKitTest;
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaCrashTest, PlaysAgainAfterWebKitDies) {
   Start(Playlist(6, "https://media.example/slow.mp4"));
@@ -1634,7 +1596,7 @@ IN_PROC_BROWSER_TEST_P(ProtectedMediaEndingTest, TakesTheWaitingPageWithIt) {
       return;
   }
   EXPECT_TRUE(Wait(5, [] { return !View(); }));
-  EXPECT_TRUE(Wait(10, [] { return WebContentProcesses().empty(); }));
+  EXPECT_TRUE(Wait(10, [] { return WebKitProcesses().empty(); }));
 }
 
 std::string EndingName(
@@ -2256,5 +2218,4 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, MANUAL_PlaysForTenMinutes) {
   EXPECT_EQ(Seen(), "playing");
 }
 
-}  // namespace
-}  // namespace ararat
+}

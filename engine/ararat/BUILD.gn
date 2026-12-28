@@ -208,6 +208,7 @@ test("protected_media_browser_tests") {
   sources = [
     "ararat_protected_media_browsertest.cc",
     "ararat_protected_media_webkit_browsertest.mm",
+    "ararat_protected_media_webkit_test.h",
   ]
   defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
   deps = [
