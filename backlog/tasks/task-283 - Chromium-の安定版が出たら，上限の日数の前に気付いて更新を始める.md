@@ -4,7 +4,7 @@ title: Chromium の安定版が出たら，上限の日数の前に気付いて�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T12:41:42Z'
-updated_date: '2026-12-28T01:53:42Z'
+updated_date: '2026-12-28T01:58:36Z'
 labels: []
 dependencies:
   - TASK-282
@@ -28,4 +28,6 @@ ordinal: 289000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-28: 前提の誤りが分かった．見張りは毎日動き，issue を 5 件作っていたが，誰も読んでいなかった．先行配布の 160 も同じ重さで出る．Codex（stable-watch，medium）に出した
+
+2026-12-28: 直しが届いた（0df082bba）．全員向けの版と先行配布を分け，High と Critical の数を出し，1 日 2 回，owner に通知する．AGENTS.md に，セッションの始めと日次の全試験で流す決まりを足した．実物で確認: 今は遅れ 0，158 のピンなら 26 日・High 491・Critical 50 で終了 10．0.0.14 の束に入れた．workflow は main から動くので，効くのは 0.0.14 の公開の後．残り: 公開後に workflow を 1 回動かして確かめ，issue #1〜#5 を閉じる
 <!-- SECTION:NOTES:END -->
