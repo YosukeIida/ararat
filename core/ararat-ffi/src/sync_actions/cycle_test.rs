@@ -8502,8 +8502,12 @@ fn orphan_route(state: &str, pair: bool) {
                     copy.deny_bootstrap.store(code, SeqCst);
                     let result = b.advance_replica_recovery(None, copy.clone());
                     copy.deny_bootstrap.store(0, SeqCst);
-                    assert!(matches!(&result, Err(CoreError::Store { message })
-                        if message == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."), "{code}: {:?}", result.err());
+                    let expected = if code == 403 {
+                        "Ararat can’t verify the old sync group. Your edits stay on this Mac. Resume recovery to check again. If this continues, ask your sync server operator whether the group was retired. For the Ararat sync server, open an issue at github.com/YosukeIida/ararat/issues."
+                    } else {
+                        "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."
+                    };
+                    assert!(matches!(&result, Err(CoreError::Store { message }) if message == expected), "{code}: {:?}", result.err());
                 }
             }
             if interruption.ends_with("remove") || interruption == "corrupt" {
