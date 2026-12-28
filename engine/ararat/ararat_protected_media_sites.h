@@ -6,6 +6,7 @@
 #ifndef ARARAT_ARARAT_PROTECTED_MEDIA_SITES_H_
 #define ARARAT_ARARAT_PROTECTED_MEDIA_SITES_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -27,6 +28,7 @@ inline constexpr char kSafariUserAgent[] =
     "(KHTML, like Gecko) Version/26.1 Safari/605.1.15";
 inline constexpr char kFairPlayKeySystem[] = "com.apple.fps";
 inline constexpr char kProtectedMediaScheme[] = "ararat-media";
+inline constexpr size_t kMaxProtectedMediaPlaylistUrl = 1024 * 1024;
 
 struct ProtectedMediaSources {
   base::flat_set<std::string> hosts;

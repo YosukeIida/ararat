@@ -17,9 +17,12 @@
 #include "ararat/core/ararat_protected_media_audio_renderer.h"
 #include "ararat/core/ararat_protected_media_demuxer.h"
 #include "ararat/core/ararat_protected_media_sites.h"
+#include "base/base64.h"
 #include "base/functional/bind.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
+#include "base/strings/strcat.h"
+#include "base/threading/sequence_bound.h"
 #include "content/public/renderer/render_frame.h"
 #include "content/public/renderer/render_frame_observer.h"
 #include "content/public/renderer/render_frame_observer_tracker.h"
@@ -29,6 +32,7 @@
 #include "media/base/renderer_factory.h"
 #include "media/base/renderer_factory_selector.h"
 #include "media/filters/demuxer_manager.h"
+#include "media/filters/hls_data_source_provider.h"
 #include "media/mojo/clients/mojo_cdm.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
@@ -63,6 +67,48 @@ constexpr char kSafariRecordScript[] =
 #include "ararat/core/ararat_safari_record.inc"
     ;
 
+class PlaylistReader {
+ public:
+  using DoneCallback = base::OnceCallback<void(const GURL&)>;
+
+  PlaylistReader(base::SequenceBound<media::HlsDataSourceProvider> source,
+                 const GURL& url,
+                 DoneCallback done)
+      : source_(std::move(source)), done_(std::move(done)) {
+    source_.AsyncCall(&media::HlsDataSourceProvider::ReadFromUrl)
+        .WithArgs(media::HlsDataSourceProvider::UrlDataSegment(
+                      url, std::nullopt,
+                      media::DataSource::CacheMode::kHitCache),
+                  base::BindOnce(&PlaylistReader::OnRead,
+                                 weak_factory_.GetWeakPtr()));
+  }
+
+ private:
+  void OnRead(media::HlsDataSourceProvider::ReadResult result) {
+    if (!result.has_value()) {
+      done_.Reset();
+      return;
+    }
+    std::unique_ptr<media::HlsDataSourceStream> stream =
+        std::move(result).value();
+    if (stream->CanReadMore() &&
+        stream->buffer_size() <= kMaxProtectedMediaPlaylistUrl) {
+      source_.AsyncCall(&media::HlsDataSourceProvider::ReadFromExistingStream)
+          .WithArgs(std::move(stream),
+                    base::BindOnce(&PlaylistReader::OnRead,
+                                   weak_factory_.GetWeakPtr()));
+      return;
+    }
+    std::move(done_).Run(
+        GURL(base::StrCat({"data:application/vnd.apple.mpegurl;base64,",
+                           base::Base64Encode(stream->data())})));
+  }
+
+  base::SequenceBound<media::HlsDataSourceProvider> source_;
+  DoneCallback done_;
+  base::WeakPtrFactory<PlaylistReader> weak_factory_{this};
+};
+
 class ProtectedMediaFrame
     : public content::RenderFrameObserver,
       public content::RenderFrameObserverTracker<ProtectedMediaFrame> {
@@ -96,6 +142,13 @@ class ProtectedMediaFrame
     return host_ ? host_.get() : nullptr;
   }
 
+  void Read(base::SequenceBound<media::HlsDataSourceProvider> source,
+            const GURL& url,
+            PlaylistReader::DoneCallback done) {
+    playlist_ = std::make_unique<PlaylistReader>(std::move(source), url,
+                                                 std::move(done));
+  }
+
  private:
   explicit ProtectedMediaFrame(content::RenderFrame* frame)
       : content::RenderFrameObserver(frame),
@@ -105,6 +158,7 @@ class ProtectedMediaFrame
 
   std::optional<blink::DocumentToken> document_;
   mojo::Remote<mojom::ProtectedMediaHost> host_;
+  std::unique_ptr<PlaylistReader> playlist_;
   base::WeakPtrFactory<ProtectedMediaFrame> weak_factory_{this};
 };
 
@@ -289,13 +343,26 @@ class ProtectedMediaRendererFactory : public media::RendererFactory {
   const scoped_refptr<DemuxerSlot> demuxer_;
 };
 
+void CreatePlayer(
+    base::WeakPtr<ProtectedMediaFrame> frame,
+    scoped_refptr<DemuxerSlot> slot,
+    mojo::PendingReceiver<mojom::ProtectedMediaPlayer> player,
+    mojo::PendingRemote<mojom::ProtectedMediaPlayerClient> client,
+    const GURL& playlist) {
+  mojom::ProtectedMediaHost* host =
+      frame && slot->data.MaybeValid() ? frame->Host() : nullptr;
+  if (host) {
+    host->CreatePlayer(std::move(player), std::move(client), playlist);
+  }
+}
+
 std::unique_ptr<media::Demuxer> CreateDemuxer(
     base::WeakPtr<ProtectedMediaFrame> frame,
     const GURL& url,
     scoped_refptr<DemuxerSlot> slot,
-    media::Demuxer::EncryptedMediaInitDataCB encrypted_media_init_data_cb) {
-  mojom::ProtectedMediaHost* host = frame ? frame->Host() : nullptr;
-  if (!host) {
+    media::Demuxer::EncryptedMediaInitDataCB encrypted_media_init_data_cb,
+    base::SequenceBound<media::HlsDataSourceProvider> source) {
+  if (!frame || !frame->Host()) {
     return nullptr;
   }
   mojo::PendingRemote<mojom::ProtectedMediaPlayer> player;
@@ -305,7 +372,13 @@ std::unique_ptr<media::Demuxer> CreateDemuxer(
       std::move(player), client.InitWithNewPipeAndPassReceiver(),
       std::move(encrypted_media_init_data_cb));
   slot->data = demuxer->GetWeakPtr();
-  host->CreatePlayer(std::move(player_receiver), std::move(client), url);
+  auto create = base::BindOnce(&CreatePlayer, frame, slot,
+                               std::move(player_receiver), std::move(client));
+  if (url.SchemeIsBlob()) {
+    frame->Read(std::move(source), url, std::move(create));
+  } else {
+    std::move(create).Run(url);
+  }
   return demuxer;
 }
 
@@ -328,7 +401,8 @@ void AddRendererFactory(content::RenderFrame* frame,
     recorder->RecordFrameSource(SourceOf(url));
     return;
   }
-  if (!IsHlsDataUrl(url) && !records) {
+  const bool may_be_playlist = IsHlsDataUrl(url) || url.SchemeIsBlob();
+  if (!may_be_playlist && !records) {
     return;
   }
   mojom::ProtectedMediaHost* host = ProtectedMediaFrame::For(frame)->Host();
@@ -338,7 +412,7 @@ void AddRendererFactory(content::RenderFrame* frame,
   if (records) {
     host->RecordSource(SourceOf(url));
   }
-  if (!IsHlsDataUrl(url)) {
+  if (!may_be_playlist) {
     return;
   }
   auto slot = base::MakeRefCounted<DemuxerSlot>();

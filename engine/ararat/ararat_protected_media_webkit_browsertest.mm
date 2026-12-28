@@ -617,6 +617,105 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, PlaysPausesSeeksAndEnds) {
   EXPECT_LE(PageTime(), 5);
 }
 
+class ProtectedMediaBlobTest : public ProtectedMediaWebKitTest {
+ protected:
+  void StartBlob(const std::string& playlist, std::string_view attach) {
+    ASSERT_TRUE(content::ExecJs(
+        tab(),
+        content::JsReplace(
+            base::StrCat({R"(
+              window.element = document.createElement('audio');
+              element.seen = [];
+              for (const type of ['ended', 'error', 'webkitneedkey']) {
+                element.addEventListener(
+                    type, () => element.seen.push(type), true);
+              }
+              const type = 'application/vnd.apple.mpegurl';
+              const url = URL.createObjectURL(new Blob([$1], {type}));
+            )", attach, R"(
+              void element.play().catch(() => {});
+            )"}),
+            playlist)));
+  }
+
+  static constexpr char kSource[] = R"(
+    const source = document.createElement('source');
+    Object.assign(source, {type, src: url});
+    element.append(source);
+  )";
+};
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaBlobTest, PlaysPausesAndEnds) {
+  StartBlob(Playlist(3), kSource);
+  ASSERT_TRUE(WaitForTime(1.5)) << Seen();
+  EXPECT_LE(Difference(), 1);
+  EXPECT_TRUE(tab()->IsCurrentlyAudible());
+  EXPECT_TRUE(content::ExecJs(tab(), "element.pause()"));
+  ASSERT_TRUE(Wait(5, [] { return InPage("video.paused") == 1; }));
+  const double paused = PageTime();
+  Pass(1);
+  EXPECT_EQ(PageTime(), paused);
+  EXPECT_TRUE(content::ExecJs(tab(), "element.currentTime = 9; element.play()"));
+  ASSERT_TRUE(Wait(15, [&] { return Seen().contains("ended"); })) << Seen();
+  EXPECT_NEAR(Time(), 3 * kSegmentSeconds, 0.5);
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaBlobTest, AsksForTheKey) {
+  StartBlob(Playlist(3, kMedia, kKey), kSource);
+  EXPECT_TRUE(Wait(10, [&] { return Seen().contains("webkitneedkey"); }))
+      << Seen();
+  EXPECT_FALSE(Seen().contains("error"));
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaBlobTest, PlaysAfterTheUrlIsRevoked) {
+  StartBlob(Playlist(3), R"(
+    element.onloadedmetadata = () => URL.revokeObjectURL(url);
+    element.src = url;
+  )");
+  EXPECT_TRUE(WaitForTime(1)) << Seen();
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaBlobTest, OnlyTheLastTrackPlays) {
+  StartBlob(Playlist(20), "element.src = url;");
+  StartBlob(Playlist(3), "element.src = url;");
+  ASSERT_TRUE(WaitForTime(1)) << Seen();
+  EXPECT_NEAR(InPage("video.duration"), 3 * kSegmentSeconds, 0.5);
+  EXPECT_LE(Difference(), 1);
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaBlobTest, RefusesWhatADataUrlMayNotHold) {
+  const std::string elsewhere =
+      Playlist(3, "https://other.example/media.mp4");
+  const std::string long_list =
+      Playlist(3, kMedia, "#" + std::string(1024 * 1024, 'x') + "\n");
+  for (const std::string& playlist : {elsewhere, long_list}) {
+    StartBlob(playlist, "element.src = url;");
+    EXPECT_TRUE(WaitForError());
+    EXPECT_FALSE(View());
+  }
+  EXPECT_EQ(AskedOutsideThePlayer(), 0u);
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaBlobTest, LeavesOtherBlobsToChromium) {
+  EXPECT_EQ(Run(R"(
+    const bytes = await (await fetch('https://media.example/media.mp4'))
+                            .arrayBuffer();
+    const plays = (element) => new Promise((resolve) => {
+      element.ontimeupdate = () => element.currentTime > 0.5 && resolve('plays');
+      element.onerror = () => resolve('error');
+      element.play();
+    });
+    const file = new Audio(URL.createObjectURL(
+        new Blob([bytes], {type: 'audio/mp4'})));
+    const source = new MediaSource();
+    const streamed = new Audio(URL.createObjectURL(source));
+    await new Promise((resolve) => source.onsourceopen = resolve);
+    source.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"').appendBuffer(bytes);
+    return [await plays(file), await plays(streamed)].join();
+  )"), "plays,plays");
+  EXPECT_FALSE(View());
+}
+
 IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, ChromiumFetchesWhatIsListed) {
   Open("https://media.example/cookie");
   Open(kPlayer);

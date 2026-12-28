@@ -2,25 +2,27 @@ Reuses Compass, commit 647cb87e, BSD-3-Clause (third_party/compass/LICENSE):
 patches/media-filters-demuxer_manager.{h,cc}.patch.
 Copyright 2026 The Compass Authors.
 Changes: the factory holds the URL itself, so nothing keeps the data: URL here;
+it is given the reader of Chromium's own HLS demuxer, for a playlist in a blob: URL;
 no audio tracks are passed to the element.
 
 diff --git a/media/filters/demuxer_manager.h b/media/filters/demuxer_manager.h
 --- a/media/filters/demuxer_manager.h
 +++ b/media/filters/demuxer_manager.h
-@@ -142,6 +142,12 @@
+@@ -142,6 +142,13 @@
    bool IsLiveContent() const;
    bool IsManifestDemuxerURL() const;
  
 +  using EmbedderHlsDemuxerFactory =
 +      base::RepeatingCallback<std::unique_ptr<Demuxer>(
-+          Demuxer::EncryptedMediaInitDataCB)>;
++          Demuxer::EncryptedMediaInitDataCB,
++          base::SequenceBound<HlsDataSourceProvider>)>;
 +  static void SetNextEmbedderHlsDemuxerFactory(
 +      EmbedderHlsDemuxerFactory factory);
 +
   private:
    // Demuxer creation and helper methods
    std::unique_ptr<Demuxer> CreateChunkDemuxer();
-@@ -206,6 +212,7 @@
+@@ -206,6 +213,7 @@
    // Holds an optional demuxer that can be passed in at time of creation,
    // which becomes the default demuxer to use.
    std::unique_ptr<Demuxer> demuxer_override_;
@@ -71,15 +73,16 @@ diff --git a/media/filters/demuxer_manager.cc b/media/filters/demuxer_manager.cc
  DemuxerManager::~DemuxerManager() {
    if (demuxer_override_) {
      DemuxerType type = demuxer_override_->GetDemuxerType();
-@@ -251,6 +265,19 @@
+@@ -251,6 +265,20 @@
  #if BUILDFLAG(ENABLE_HLS_DEMUXER)
    if (hls_fallback_ || IsManifestDemuxerURL()) {
      std::unique_ptr<Demuxer> demuxer;
 +    if (embedder_hls_demuxer_factory_) {
-+      demuxer =
-+          embedder_hls_demuxer_factory_.Run(base::BindPostTaskToCurrentDefault(
++      demuxer = embedder_hls_demuxer_factory_.Run(
++          base::BindPostTaskToCurrentDefault(
 +              base::BindRepeating(&DemuxerManager::OnEncryptedMediaInitData,
-+                                  weak_factory_.GetWeakPtr())));
++                                  weak_factory_.GetWeakPtr())),
++          client_->GetHlsDataSourceProvider());
 +    }
 +    if (demuxer) {
 +      data_source_info_ = nullptr;

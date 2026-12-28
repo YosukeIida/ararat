@@ -40,7 +40,6 @@
 namespace ararat {
 namespace {
 
-constexpr size_t kMaxPlaylistUrl = 1024 * 1024;
 constexpr size_t kMaxCdms = 32;
 constexpr size_t kMaxKeyRequests = 64;
 constexpr size_t kMaxRequests = 64;
@@ -292,7 +291,8 @@ void ProtectedMediaDocument::CreatePlayer(
     return;
   }
   auto* record = ProtectedMediaRecord::Get();
-  if (!IsHlsDataUrl(playlist) || playlist.spec().size() > kMaxPlaylistUrl) {
+  if (!IsHlsDataUrl(playlist) ||
+      playlist.spec().size() > kMaxProtectedMediaPlaylistUrl) {
     if (record) {
       record->Fail("playlist");
     }
