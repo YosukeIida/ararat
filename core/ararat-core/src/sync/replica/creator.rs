@@ -270,7 +270,7 @@ impl<'a> Creator<'a> {
         let state = replica.state().clone();
         let result = replica.persist_anchored(change, independent.clone(), |tx| {
             let local = storage::load(tx)?;
-            if installed(tx)? != prior || store.sync_enabled() || local.profile_bindings != current.profile_bindings
+            if installed(tx)? != prior || local.profile_bindings != current.profile_bindings
                 || records::project(&local)? != records::project(&current)? || local_keys(tx)? != preview.saved_local
             {
                 return Err(changed());

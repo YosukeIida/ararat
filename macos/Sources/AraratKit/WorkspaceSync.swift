@@ -281,9 +281,7 @@ public struct WorkspaceSyncStatus: Sendable {
         return changed
     }
     public var progress = "Checking…"
-    enum CheckPurpose { case receive, recovery, replacement }
-    var checkPurpose = CheckPurpose.receive
-    var check: SyncCheckProgress?
+    var checkingReplacement = false
     public static let restored = "This Mac was restored and can’t send edits yet"
     private var sendingStopped: Bool {
         authorizationRefused || (pending?.paused == true && restoredWriter == nil)
@@ -292,42 +290,16 @@ public struct WorkspaceSyncStatus: Sendable {
         sendingStopped || resetReview != nil || reset != nil ||
             failureKind == .reviewRequired || restoredWriter != nil || rejected
     }
-    public var checkingHistory: Bool { receiving && historyHeading != nil && reset == nil && !sendingStopped }
     public func waitingEdits(_ count: UInt64) -> String {
         let one = count == 1
         var text = one ? "1 edit waiting" : "\(count) edits waiting"
         if let items = pending?.items, items > count {
             text += " (\(items) tabs and folders left to send)"
         }
-        guard checkingHistory, !sendPaused, !stalled else { return text }
-        return text + (one ? ". It’ll be sent when the check finishes." : ". They’ll be sent when the check finishes.")
+        return text
     }
     package var replacementCheckHeading: String? {
-        checkPurpose == .replacement ? "Checking sync history…" : nil
-    }
-    var historyHeading: String? {
-        guard let check else { return nil }
-        switch checkPurpose {
-        case .receive: return check.step == "short" ? nil : "Checking history…"
-        case .recovery: return "Checking history for recovery…"
-        case .replacement: return replacementCheckHeading
-        }
-    }
-    public var historyDetail: String? {
-        guard let check, historyHeading != nil else { return nil }
-        let count = check.step != "proofs" && check.target > 0 && check.checked <= check.target
-            ? "\(check.checked) of \(check.target) \(check.target == 1 ? "change" : "changes") checked." : nil
-        let detail: String
-        switch checkPurpose {
-        case .receive:
-            if check.step == "proofs" { return nil }
-            detail = "You can quit Ararat or close your Mac. The check will continue from here."
-        case .recovery:
-            detail = "If you quit, you’ll need to enter your recovery phrase again. The check continues from here."
-        case .replacement:
-            return count
-        }
-        return [count, detail].compactMap { $0 }.joined(separator: " ")
+        checkingReplacement ? "Checking sync history…" : nil
     }
     fileprivate(set) var receiveStarted: ContinuousClock.Instant?
     public var receiving: Bool { receiving(at: .now) }
@@ -356,7 +328,7 @@ public struct WorkspaceSyncStatus: Sendable {
     public var restoreReadFailed: Bool { restores.readError != nil }
     public var restoreReadMessage: String? {
         guard let reason = restores.readError else { return nil }
-        if error != nil && !checkingHistory && resetReview == nil { return nil }
+        if error != nil && resetReview == nil { return nil }
         return restoreNotice == nil ? reason : "Couldn’t read restore notices. Reopen Sync settings to try again."
     }
 
@@ -582,7 +554,6 @@ public struct WorkspaceSyncStatus: Sendable {
         if restoredWriter?.removed == true && error == nil { return SyncIssue(progress)?.message() ?? progress }
         if sendingStopped { return "Sending stopped" }
         if receiving {
-            if let historyHeading { return historyHeading }
             if publishing { return "First sync" }
             return (pending?.queued ?? 0) > 0 ? "Waiting to send" : "Receiving edits…"
         }
@@ -1050,7 +1021,6 @@ public final class WorkspaceSync: @unchecked Sendable {
             pendingRead = nil
             let recovered = next.recovery == .installed && displayed.recovery != .installed
             let changed = next.receiveStarted != displayed.receiveStarted
-            if !changed { next.check = displayed.check }
             if next.canSetUp && !store.replicaActive() {
                 restoreRead?.cancel()
             } else {
@@ -1084,10 +1054,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     @MainActor private func watchProgress() {
         progressRead?.cancel()
         progressRead = nil
-        guard !observers.isEmpty, let start = displayed.receiveStarted else {
-            displayed.check = nil
-            return
-        }
+        guard !observers.isEmpty, let start = displayed.receiveStarted else { return }
         progressRead = Task { [weak self] in
             try? await Task.sleep(until: start + .seconds(3), clock: .continuous)
             guard !Task.isCancelled else { return }
@@ -1452,7 +1419,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             throw invalid("Finish the previous change first.")
         }
         closePreview()
-        let started = beginFirstFetch(.recovery)
+        let started = beginFirstFetch()
         defer { endFirstFetch(started) }
         recoveryAction = try start()
         do { return try reviewRecovery(lost: []) }
@@ -2319,9 +2286,8 @@ public final class WorkspaceSync: @unchecked Sendable {
         pendingJoin = step
     }
 
-    private func beginFirstFetch(_ purpose: WorkspaceSyncStatus.CheckPurpose = .receive) -> Bool {
+    private func beginFirstFetch() -> Bool {
         guard status.receiveStarted == nil else { return false }
-        status.checkPurpose = purpose
         status.receiveStarted = .now
         emit(.status(status))
         return true
@@ -2329,7 +2295,6 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private func endFirstFetch(_ started: Bool) {
         guard started else { return }
-        status.checkPurpose = .receive
         status.receiveStarted = nil
         emit(.status(status))
     }
@@ -2637,10 +2602,10 @@ public final class WorkspaceSync: @unchecked Sendable {
         let review: Replacement
         if status.failureKind == .replacementHistoryNotCovered || status.phraseCopy { status.error = nil }
         status.phraseCopy = false
-        status.checkPurpose = .replacement
+        status.checkingReplacement = true
         emit(.status(status))
         defer {
-            status.checkPurpose = .receive
+            status.checkingReplacement = false
             emit(.status(status))
         }
         do {
@@ -2692,10 +2657,10 @@ public final class WorkspaceSync: @unchecked Sendable {
             if findDamage(after: error) { throw ReplacementRequired() }
             throw error
         }
-        status.checkPurpose = .replacement
+        status.checkingReplacement = true
         emit(.status(status))
         defer {
-            status.checkPurpose = .receive
+            status.checkingReplacement = false
             announceInstalls()
             emit(.status(status))
         }

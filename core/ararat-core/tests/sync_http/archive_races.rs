@@ -667,7 +667,7 @@ fn t4_old_database() {
     db.execute_batch("PRAGMA user_version=11").unwrap();
     drop(db);
     let (store, mut ws) = Store::open_pinned(&path, None, pins).unwrap();
-    assert!(!store.sync_enabled());
+    assert!(!store.replica_active());
     ws.auto_archive(NOW * 1000).unwrap();
     assert!(ws.is_archived(&id));
 }

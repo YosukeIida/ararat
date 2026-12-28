@@ -28,7 +28,6 @@ fn pinned_browser_preserves_an_existing_local_workspace_without_accessing_pins()
     let before = records();
     let (opened, mut local) = Store::open_pinned(&path, Some(false), pins.clone()).unwrap();
     assert_eq!(records(), before);
-    assert!(!opened.sync_enabled());
     assert!(!opened.replica_active());
     opened
         .write_confirmed(local.create_space("w", "Home", "home").unwrap())

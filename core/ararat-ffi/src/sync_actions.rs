@@ -1,4 +1,3 @@
-mod cycle;
 #[cfg(test)]
 mod cycle_test;
 mod session;

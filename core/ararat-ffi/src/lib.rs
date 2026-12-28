@@ -375,7 +375,7 @@ impl WorkspaceStore {
     fn delete_archive_now(&self, workspace: &mut Workspace, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
         let mut view = workspace.clone();
         let ops = view.delete_listed_archive_item(&id, &self.store.waiting_clear(),
-            !self.store.replica_active() && !self.store.sync_enabled())?;
+            !self.store.replica_active())?;
         self.store.write_confirmed(ops.clone())?;
         let mut live = self.live.lock().unwrap();
         self.sync_page_changes.lock().unwrap().discard(&mut live, ops.iter().filter_map(|op| match op {
@@ -1300,7 +1300,7 @@ impl WorkspaceStore {
     }
 
     pub fn delete_archive_row(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
-        if self.private || !self.store.replica_active() && !self.store.sync_enabled() {
+        if self.private || !self.store.replica_active() {
             return self.delete_archive_item(window_id, id);
         }
         if !self.store.replica_active() {

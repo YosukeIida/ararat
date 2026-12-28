@@ -483,9 +483,6 @@ struct SyncConnectionStatus: View {
         Label(status.connectionStatus, systemImage: status.active ? "arrow.triangle.2.circlepath" : "pause.circle")
             .font(.headline)
             .textSelection(.enabled)
-        if status.checkingHistory, let detail = status.historyDetail {
-            Text(detail).textSelection(.enabled)
-        }
         if let pending = status.pending {
             let held = pending.blocked + pending.oversized + pending.dependent
             let queued = reviewedEdits ?? pending.queued
@@ -516,7 +513,7 @@ struct SyncConnectionStatus: View {
                 }
             }
         }
-        if let error = status.error, !status.checkingHistory, status.rotationLimit == nil, error != status.operationMessage {
+        if let error = status.error, status.rotationLimit == nil, error != status.operationMessage {
             let waiting = status.connectionStatus == "Waiting to send" ||
                 status.active && (error == "Relay request failed" || error == "Relay returned HTTP 429")
             let reason = switch status.failureKind {
