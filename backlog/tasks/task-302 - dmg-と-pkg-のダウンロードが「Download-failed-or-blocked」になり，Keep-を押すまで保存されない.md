@@ -1,0 +1,31 @@
+---
+id: TASK-302
+title: dmg と pkg のダウンロードが「Download failed or blocked」になり，Keep を押すまで保存されない
+status: In Progress
+assignee: []
+created_date: '2026-12-28T08:31:11Z'
+updated_date: '2026-12-28T08:31:17Z'
+labels: []
+dependencies: []
+priority: high
+ordinal: 308000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+0.0.13 からの後退．TASK-285 で Safe Browsing を無効にした副作用で，Chromium の端末内の規則（危険な種類のファイルは確認を求める）が dmg と pkg に当たる．リンクをクリックしても失敗か遮断と表示され，理由の文が出ない．0.0.12 では確認なしで保存できた．記録: docs/reviews/2026-12-28-download-requests.ja.md
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 利用者がクリックして始めた dmg，pkg，zip のダウンロードが，0.0.12 と同じく確認なしで保存され，隔離の印が付く
+- [ ] #2 利用者の操作なしで始まった危険な種類のダウンロードは止まり，理由と，残すか捨てるかが画面で分かる
+- [ ] #3 Google Safe Browsing への要求は 0 件のまま
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-28: Codex（download-keep，medium）に出した．0.0.15 に入れる
+<!-- SECTION:NOTES:END -->
