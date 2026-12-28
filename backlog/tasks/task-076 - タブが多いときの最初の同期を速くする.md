@@ -1,10 +1,10 @@
 ---
 id: TASK-076
 title: タブが多いときの最初の同期を速くする
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-17T12:24:53Z'
-updated_date: '2026-12-28T16:01:34Z'
+updated_date: '2026-12-28T21:25:21Z'
 labels: []
 dependencies: []
 priority: medium
@@ -19,7 +19,7 @@ ordinal: 82000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 20,000 タブの最初の同期で，同じ暗号文を 2 回取得しない
+- [x] #1 20,000 タブの最初の同期で，同じ暗号文を 2 回取得しない
 - [x] #2 2,000，5,000，20,000 タブの時間と取得量が，前と比べて報告されている
 - [x] #3 古い一覧や改ざんされた応答を使わないことが試験で確かめられている
 <!-- AC:END -->
@@ -44,4 +44,6 @@ ordinal: 82000
 2026-12-29: 要の行を守る試験 3 件が届いた（reference-reuse-tests，85112d288．外すと落ちる事を確認．core 1,409 件合格）．0.0.16 の束の全試験が終わったら合流する．#1 は今の版では不要（各項目を 1 回しか取らない），#2 は docs/sync-speed.ja.md の表，#3 はレビューで確認
 
 2026-12-29: 0.0.16 の束に入れた
+
+2026-12-29: ��#1: 今の版は各項目を 1 回しか取得しない（docs/sync-speed.ja.md）
 <!-- SECTION:NOTES:END -->

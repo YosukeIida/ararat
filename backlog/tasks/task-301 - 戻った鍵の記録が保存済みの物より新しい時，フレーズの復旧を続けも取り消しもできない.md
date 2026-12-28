@@ -1,10 +1,10 @@
 ---
 id: TASK-301
 title: 戻った鍵の記録が保存済みの物より新しい時，フレーズの復旧を続けも取り消しもできない
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-28T03:24:58Z'
-updated_date: '2026-12-28T15:39:48Z'
+updated_date: '2026-12-28T21:25:21Z'
 labels: []
 dependencies:
   - TASK-284
@@ -41,4 +41,6 @@ TASK-284 のレビュー（reports/recovery-pin-review-final.txt）で見つか�
 2026-12-29: 仕上げ（ad5546118）を 0.0.16 の束に入れた．中継の 7 件と Swift 全件を流している
 
 2026-12-29: 0.0.16 の束（9bdaa0d76）で Swift 1,676 件と，中継の 7 件（moved_* と orphan_phrase_lost_plan_conflict）が合格．残り: 0.0.16 の全検査
+
+2026-12-29: 0.0.16 で公開（Stable，fc15b1366，build 202612282112，全検査 gate066 合格）
 <!-- SECTION:NOTES:END -->
