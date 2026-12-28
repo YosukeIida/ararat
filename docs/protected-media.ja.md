@@ -1418,7 +1418,52 @@ out/Ararat/protected_media_browser_tests
 | 通知の文と設定の画面 | 既存の検査（`macos/Sources/Ararat/ToastsCheck.swift`，`SiteControlsCheck.swift`，`SettingsScreenCheck.swift`）に加える | 不要 |
 | FairPlayの鍵の取得，Spotifyの実際の再生，アカウントへの影響，端末の識別の消去 | できない．アカウントとライセンスサーバーが必要である．VMではFairPlayが動かない見込みである | 必要（段階3，段階4，段階6） |
 | スリープ，メディアキー，Now Playing，App Nap，外部ディスプレイ | できない | 必要（段階2，段階6） |
-| 1時間の連続の再生 | できない | 必要（段階6） |
+| 1時間の連続の再生 | 手元の無音のAACで，停止，時刻の差，メモリの増加を計測する | Spotifyでの再生は必要（段階6） |
+
+#### 段階6の前に手元で行う安定性の検査
+
+エンジンの開発者は，段階2と同じ手元のHTTPSサーバーで，音の再生が止まる条件と，曲を替えても残る処理を調べる．`ararat_protected_media_stability_browsertest.mm`は，タブの音声要素に`blob:`のHLSを指定する．検査中はプロキシを使わず，443番への接続先をすべて手元のサーバーに指定する．配信サイトへの接続とログインは不要である．
+
+7節の手順で`protected_media_browser_tests`をビルドした後，Araratのworktreeで次を実行する．`src`には，ビルドに使ったChromiumのソースディレクトリを指定する．
+
+```sh
+src=/Volumes/PRO-G40/chromium-build-drm/src
+mkdir -p "$PWD/.scratch"
+out=$(mktemp -d "$PWD/.scratch/audio.XXXXXXXX")
+mkdir "$out/home"
+CFFIXED_USER_HOME="$out/home" "$src/out/Ararat/protected_media_browser_tests" \
+  --use-mock-keychain --run-manual --test-launcher-jobs=1 \
+  --test-launcher-retry-limit=0 --test-launcher-timeout=4500000 \
+  --test-launcher-print-test-stdio=always \
+  --gtest_filter='ProtectedMediaStabilityTest.*:ProtectedMediaRecoveryTest.*' \
+  --stability-csv-dir="$out" --stability-seconds=3600 \
+  --stability-skips=100 --stability-rotations=100
+```
+
+時間と回数の3引数を省くと，連続再生は30秒，曲送りと鍵の交替は各5回になる．指定できる範囲は6〜3,600秒，各1〜1,000回である．`--run-manual`を外すと，異常からの復帰だけを検査する．
+
+| 検査 | 操作と判定 |
+| --- | --- |
+| `ProtectedMediaStabilityTest.MANUAL_ContinuousPlayback` | 1時間の検査では，再生60秒ごとに，タブを隠す，12秒進める，12秒戻す，240秒シークする（前後交互），0.5秒停止して再開する，タブを表示する操作を順に繰り返す．通常再生中にWebKitの再生速度が0になる，1秒間に時刻が0.5秒未満しか進まない，タブが再生中の扱いから外れる，のいずれかを停止とする．停止は0回，報告の最大間隔は2秒以内，要素との時刻の差は最大1秒以内を合格とする（3.8節，段階2の結果）．シークと一時停止を含めた報告の最大間隔も別に記録する |
+| `ProtectedMediaStabilityTest.MANUAL_RepeatedSkips` | 曲の冒頭，中間，終了1.5秒前，区間の取得中，鍵の要求後の順で次の曲に送る．前の曲の要素が停止し，音源が外れた事を毎回確認する．最後の曲では，遅れた応答が届く時間を過ぎてもその曲だけが進む事を確認する．再生が安定した時に再生ページが1枚，CDM，session，未完了の要求，鍵の要求とタイマー，取得中の区間が各0件に戻る事を確認する |
+| `ProtectedMediaRecoveryTest.*` | 再生開始後にWebContentを終了させる（`WebContentExit`）．ほかの3件では，230秒へシークし，区間1件の応答を3秒遅らせる（`DelayedSegment`），503を返す（`FailedSegment`），応答前に接続を閉じる（`ServerDisconnect`）．遅延時は自動で，エラー時は同じ音声要素の再読み込みと再生を1回実行して，再生に戻るかと所要時間を記録する |
+| `ProtectedMediaStabilityTest.MANUAL_KeyRotationCounts` | `KeysGoThereAndBack`と同じ偽の再生ページで，次の鍵が使えるたびに前のsessionを閉じる．交替後は再生ページ，CDM，sessionが各1，未完了の要求とタイマーが0で，最後のsessionを閉じるとsessionが0になる事だけを確認する |
+
+連続再生と曲送りの最後に，別の文書を開き，再生ページが残っていない事を確認する．ブラウザが保持する件数は`ararat_protected_media_test_counts.cc`で取得する．このファイルだけに`-fno-access-control`を指定して，製品のクラスに検査用の関数を追加せずに件数を読む．
+
+手元には本物の証明書と鍵が無い．曲送りの鍵待ちは`webkitneedkey`までで，ライセンスの応答待ち，実際の鍵の交替と復号，スピーカーからの出力は確認できない．この検査に合格しても，7節の段階6の判定は残る．
+
+#### メモリの増加の判定案
+
+連続再生と曲送りでは，開始時，1秒ごと，終了時に，browser，タブのrenderer，WebKitのWebContentとGPUのphysical footprintを`proc_pid_rusage`で取得する．`playback-*.csv`と`skips-*.csv`には経過時間（ms），完了した曲送りの回数，4プロセスのバイト数，処理中の件数だけを書く．PIDを特定できない時や取得に失敗した時は検査を失敗とする．
+
+起動時のメモリ確保を除くため，完走した検査の後半だけで，プロセスごとに最小二乗法で傾き`b`を求める．`x`は連続再生では経過時間（`ms / 60000`，単位は分），曲送りでは完了回数（`skips`）である．`x`が最終値の半分以上の行を使う．`y`は各行のバイト数を1,048,576で割った値（MiB），`x̄`と`ȳ`はそれぞれ後半の平均とする．
+
+```text
+b = Σ((x − x̄)(y − ȳ)) / Σ((x − x̄)²)
+```
+
+1時間の検査では`b ≤ 0.5 MiB/分`，100回の曲送りでは`b ≤ 0.3 MiB/回`を各プロセスの合格値とする案である．どちらも回帰直線で見た後半30分または50回の増加量が15 MiBに相当する．未完了の要求に確保できる全容量（16 MiB）に近い量が後半だけで残る場合を調査対象にした．実測による校正前なので，この値で自動判定はしない．超過時は同じ条件で再測定し，件数の推移と照合する．一度の大きなメモリ確保でも傾きは正になるため，傾きだけでメモリリークとは判定できない．
 
 ### 8.2 保守の見積もり
 
