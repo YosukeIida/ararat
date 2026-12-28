@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-28T21:57:05Z'
+updated_date: '2026-12-28T22:19:22Z'
 labels: []
 dependencies: []
 priority: medium
@@ -130,4 +130,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-29: 映像の方針を owner が決めた（decision-002）: ページは Chromium のまま，再生だけを WebKit に中継する．WebKit のページは，利用者が選ぶ予備．試作 317 → 318 の分だけ，映像の実装の保留を解いた．配信サービスでの確認と，develop に製品の code を入れる事は含まない
 
 2026-12-29: 段階 4 のレビュー: 消しすぎる道は無し．止める指摘 1（無効の起動で Local State が壊れると，表示なしで残る）と，待つ上限など 3 件 → protected-media-store-2．段階 5 → protected-media-settings（どちらも Codex xhigh）．「全部消す」は Preview より先に入れる
+
+2026-12-29: 段階 5 が届いた（protected-media-settings，9de6d71cc）．Settings › Websites に「Play Spotify with the macOS player」（既定は無効，再起動で反映，同期しない），理由 8 つの通知，Site controls，全部消す操作．Swift を流している．エンジンの試験と画面の写しは，段階 4 の仕上げと合わせてから
 <!-- SECTION:NOTES:END -->
