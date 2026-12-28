@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::sync::atomic::Ordering;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -338,9 +337,6 @@ impl Store {
         })
     }
 
-    pub fn sync_enabled(&self) -> bool {
-        self.sync_active.load(Ordering::Acquire)
-    }
 
     pub fn replica_clear_preview(&self, mut view: Workspace, profile: Option<&Profile>) -> Vec<String> {
         Self::archive_ids(&mut view, &self.waiting_clear(), |view, id| view.archive_visible_in(id, profile))

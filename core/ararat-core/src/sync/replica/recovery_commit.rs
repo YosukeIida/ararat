@@ -138,7 +138,6 @@ impl RecoveryCandidate<'_> {
         )?;
         if !preview.ready()
             || !store.replica_backup_matches(backup)?
-            || store.sync_enabled()
             || checked.approval != plan.approval
             || checked.parent != plan.parent
             || checked.auth.scope() != plan.auth.scope()

@@ -278,7 +278,6 @@ pub struct Store {
     error: Arc<Mutex<Option<String>>>,
     writer: Option<JoinHandle<()>>,
     pub(crate) pins: Option<Arc<dyn PinStorage>>,
-    pub(crate) sync_active: AtomicBool,
     pub(crate) relay_unknown: AtomicBool,
 }
 
@@ -446,7 +445,6 @@ impl Store {
         let read = conn.transaction()?;
         let mut workspace = load(&read)?;
         let mut revision = deletion_revision(&read)?;
-        let sync_active = sync_configured(&read)?;
         let replica_active = crate::sync::replica::installed(&read)?;
         let clear_queue = Arc::new(ClearQueue::default());
         if replica_active {
@@ -484,11 +482,11 @@ impl Store {
             let pins = pins.clone();
             thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, revision, pins.as_deref(), unrepaired, clear_queue))?
         };
-        Ok((Store { path: Some(path.to_owned()), replica: Default::default(), last_receive: Default::default(), replica_active: AtomicBool::new(replica_active), replica_db: Mutex::new(replica_db), clear_queue, tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active), relay_unknown: AtomicBool::new(false) }, workspace))
+        Ok((Store { path: Some(path.to_owned()), replica: Default::default(), last_receive: Default::default(), replica_active: AtomicBool::new(replica_active), replica_db: Mutex::new(replica_db), clear_queue, tx: Some(tx), error, writer: Some(writer), pins, relay_unknown: AtomicBool::new(false) }, workspace))
     }
 
     pub fn private() -> Store {
-        Store { path: None, replica: Default::default(), last_receive: Default::default(), replica_active: AtomicBool::new(false), replica_db: Default::default(), clear_queue: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false), relay_unknown: AtomicBool::new(false) }
+        Store { path: None, replica: Default::default(), last_receive: Default::default(), replica_active: AtomicBool::new(false), replica_db: Default::default(), clear_queue: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, relay_unknown: AtomicBool::new(false) }
     }
 
     // Returns at once; the ops are committed within BATCH_WINDOW, or retried until they are.
@@ -630,9 +628,6 @@ fn repair_at_launch(conn: &mut Connection) -> Result<(Workspace, i64), StoreErro
     Ok(repaired)
 }
 
-fn sync_configured(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<bool> {
-    tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_configuration)", [], |row| row.get(0))
-}
 
 fn launch_repair(tx: &rusqlite::Transaction<'_>, workspace: &Workspace) -> Result<Vec<Op>, StoreError> {
     if crate::sync::replica::installed(tx)? { return Ok(Vec::new()); }
