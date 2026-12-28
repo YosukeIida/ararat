@@ -152,6 +152,8 @@ extension WorkspaceSyncStatus {
             if let rotationLimit { return rotationLimit.message(for: .recover) }
             if offerNewPhrase || error == Self.alreadyJoined { return error }
             return "Recovering this Mac…"
+        case .retired:
+            return "This sync group has been retired. Click Cancel Recovery so you can start a new sync group without losing your edits on this Mac."
         case .review:
             return "Review the sync group again. Enter your recovery phrase to check the device list."
         case .needsApproval:

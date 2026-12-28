@@ -660,7 +660,11 @@ impl WorkspaceStore {
     }
 
     pub fn replica_installed(&self, bytes: Vec<u8>) -> Result<bool, CoreError> {
-        Ok(self.store.replica_installed(sync_fixed(sync_credential_device(bytes)?)?)?)
+        match self.store.replica_installed(sync_fixed(sync_credential_device(bytes)?)?) {
+            Err(StoreError(_, StoreFailure::RestoredWriter)) if self.store.moved_pairing()? =>
+                Err(invalid(ararat_core::sync::replica::RecoveryPlan::KEY_MISMATCH)),
+            result => Ok(result?),
+        }
     }
 
     pub fn active_replica_replacement(&self) -> Result<Option<Vec<u8>>, CoreError> {

@@ -815,7 +815,7 @@ func pairingMessagesOnlyAffectPairing() {
             "This Mac couldn’t finish pairing. Click Cancel Pairing, then create a new invitation on your other Mac.")
         let ordinary = SyncSettingsPane.statusMessage(reason)
         #expect(!ordinary.contains("Cancel Pairing"))
-        #expect(reason == "Unexpected CBOR tuple length" || ordinary.contains("contact support"))
+        #expect(reason == "Unexpected CBOR tuple length" || ordinary.contains("github.com/YosukeIida/ararat/issues"))
     }
     #expect(SyncSettingsPane.statusMessage("Relay request failed", pairing: true) ==
             SyncSettingsPane.statusMessage("Relay request failed"))
@@ -3325,6 +3325,26 @@ func recoveryPrecedesRejoinAndReplacement() async throws {
 }
 
 @Test @MainActor
+func retiredRecoveryOffersCancellationAfterRestart() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    store.recoverySteps = [.success(.retired), .success(.retired)]
+    for _ in 0..<2 {
+        let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+        let model = SyncSettingsModel(sync: sync)
+        model.rootMode = .recovery
+        model.attach()
+        defer { model.detach() }
+        sync.tick()
+        try await waitUntil { model.status.recovery == .retired }
+        #expect(model.status.operationMessage == "This sync group has been retired. Click Cancel Recovery so you can start a new sync group without losing your edits on this Mac.")
+        #expect(model.status.canCancelRecovery && model.status.recoveryAction == nil)
+        #expect(model.rootMode == nil && !model.status.offerNewPhrase)
+    }
+}
+
+@Test @MainActor
 func recoveryRefusalAndReviewSurviveRestart() async throws {
     let (path, platform, store, slot) = try statusParts()
     let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
@@ -3486,6 +3506,9 @@ func uncertainRecoveryStaysPendingUntilResumed() async throws {
     var locked = model.status
     locked.error = "Keychain locked"
     #expect(!locked.offerNewPhrase)
+    locked.error = "Ararat can’t verify the old sync group. Your edits stay on this Mac. Resume recovery to check again. If this continues, ask your sync server operator whether the group was retired. For the Ararat sync server, open an issue at github.com/YosukeIida/ararat/issues."
+    #expect(!locked.offerNewPhrase)
+    #expect(syncErrorText(locked) == locked.error)
     model.rootMode = .newPhrase
     model.run { _ -> Void in throw CoreError.Store(message: "Wrong phrase") }
     try await waitUntil { model.error == "Wrong phrase" }
