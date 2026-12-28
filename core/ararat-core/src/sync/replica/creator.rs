@@ -214,7 +214,7 @@ impl<'a> Creator<'a> {
             replica.anchor = Some(anchor);
             true
         } else if installed(db)? {
-            let old = retired(db, pins, store.retirement())?.ok_or_else(changed)?;
+            let old = admission_prior(db, pins, store.retirement(), recovering)?.ok_or_else(changed)?;
             if self.pairing.is_none() && !recovering { return Err(changed()); }
             old.check_rejoin(self.group, replica.image.revision()?, replica.image.pin.hash(), replica.image.pin.stored.local)?;
             replica.anchor = Some(db.query_row("SELECT anchor FROM sync_replica WHERE slot=0", [], |r| r.get(0))?);
@@ -282,7 +282,7 @@ impl<'a> Creator<'a> {
                 if restart.is_some() {
                     tx.execute_batch("DELETE FROM sync_rotation; DELETE FROM sync_profile_removals;")?;
                 } else {
-                    retired(tx, pins, store.retirement())?;
+                    admission_prior(tx, pins, store.retirement(), recovering)?;
                 }
                 if independent != Some(pins.read()?) { return Err(changed()); }
                 tx.execute("DELETE FROM sync_retirement", [])?;
@@ -317,7 +317,7 @@ fn restart_pin(
         None => saved.is_none(),
         Some((device, epoch)) => {
             image.phrase_copy(db, pins, &anchor, device, epoch)?
-                || retired_for(db, pins, Some(device), retirement)?.is_some()
+                || retired_for(db, pins, Some(device), retirement, false)?.is_some()
         }
     };
     if !eligible { return Err(invalid("This Mac cannot start a new sync group.")); }
@@ -357,7 +357,11 @@ pub(super) struct Retirement {
 }
 
 pub(super) fn retired(db: &Connection, pins: &dyn PinStorage, retirement: Option<Retirement>) -> Result<Option<Image>> {
-    Ok(retired_for(db, pins, None, retirement)?.map(|(image, _)| image))
+    admission_prior(db, pins, retirement, false)
+}
+
+pub(super) fn admission_prior(db: &Connection, pins: &dyn PinStorage, retirement: Option<Retirement>, recovering: bool) -> Result<Option<Image>> {
+    Ok(retired_for(db, pins, None, retirement, recovering)?.map(|(image, _)| image))
 }
 
 fn installed_image(db: &Connection) -> Result<(Image, Vec<u8>)> {
@@ -382,7 +386,7 @@ fn retirement_roster(db: &Connection, image: &Image) -> Result<Option<Roster>> {
     Ok((!roster.tip().members.contains_key(&local)).then_some(roster))
 }
 
-fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device>, retirement: Option<Retirement>) -> Result<Option<(Image, Option<Device>)>> {
+fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device>, retirement: Option<Retirement>, recovering: bool) -> Result<Option<(Image, Option<Device>)>> {
     if !installed(db)? {
         if pins.read()?.is_some() { return Err(invalid("Missing replica for independent pin")); }
         return Ok(None);
@@ -397,6 +401,7 @@ fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device
         return Ok(Some((image, None)));
     }
     let Some(roster) = retirement_roster(db, &image)? else {
+        if recovering && saved.as_ref() == Some(&anchor) { return Ok(Some((image, None))); }
         if saved.is_some() || credential.is_some() { return Err(invalid("Missing signed retirement")); }
         return Ok(Some((image, None)));
     };
@@ -551,7 +556,7 @@ impl Store {
             writer.check_pinned_roster(roster)?;
             let tx = db.unchecked_transaction()?;
             save_retirement(&tx, local, roster, entries)?;
-            retired_for(&tx, pins, Some(removed), None)?.ok_or_else(crate::storage::StoreError::join_changed)?;
+            retired_for(&tx, pins, Some(removed), None, false)?.ok_or_else(crate::storage::StoreError::join_changed)?;
             tx.commit()?;
             Ok(true)
         })
@@ -586,7 +591,7 @@ impl Store {
     }
 
     pub fn active_replacement(&self) -> Result<Option<Device>> {
-        self.with_replica_connection(|db, pins| Ok(retired_for(db, pins, None, self.retirement())?.and_then(|(_, active)| active)))
+        self.with_replica_connection(|db, pins| Ok(retired_for(db, pins, None, self.retirement(), false)?.and_then(|(_, active)| active)))
     }
 
     pub fn replica_removed(&self) -> Result<bool> {

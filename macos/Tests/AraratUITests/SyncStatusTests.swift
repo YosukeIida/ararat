@@ -68,7 +68,7 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     var stallCancellation = false
     var cancellationCalls = 0
     var cancelStep: SyncReplicaRecoveryStep = .cancelled
-    override func cancelReplicaRecovery(platform: SyncPlatform) throws -> SyncReplicaRecoveryStep {
+    override func cancelReplicaRecovery(previous: Data?, platform: SyncPlatform) throws -> SyncReplicaRecoveryStep {
         cancellationCalls += 1
         if stallCancellation {
             guard !Thread.isMainThread else { throw CoreError.Store(message: "Main thread blocked") }
@@ -155,6 +155,8 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
         return retired
     }
     var rejoined = false
+    var moved = false
+    override func movedPairing() throws -> Bool { try moved || super.movedPairing() }
     override func replicaInstalled(bytes: Data) throws -> Bool { try rejoined || super.replicaInstalled(bytes: bytes) }
     var rotationReads = 0
     override func replicaRotationStatus(bytes: Data) throws -> SyncReplicaRotation {
@@ -4077,6 +4079,28 @@ func recoveryCommitWinsWhileCancelling(step: SyncReplicaRecoveryStep) async thro
         if step == .pending { sync.tick() }
         try await waitUntil { model.status.recovery == .installed }
     }
+}
+
+@Test @MainActor
+func recoveryKeepsPreviousDeviceAfterKeysReturn() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let group = try #require(try slot.read(.group))
+    let saved = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: group)
+    let id = try syncCredentialDevice(bytes: saved.credentials)
+    platform.recoverySlot = slot
+    try slot.remove(.group)
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    try slot.save(group, as: .group)
+    store.moved = true
+    store.recoverySteps = [.success(.pending), .success(.installed)]
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    try sync.resumeRecovery()
+    try sync.resumeRecovery()
+    try await waitUntil { model.status.recovery == .installed }
+    #expect(model.status.previousDevice == id)
 }
 
 @Test(arguments: ["wrong", "cancel", "joined", "removed", "new", "late", "abort"]) @MainActor

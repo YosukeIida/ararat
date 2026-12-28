@@ -6681,7 +6681,7 @@ fn recover_through_ffi(rotate: bool, changed: bool) {
     assert!(mac.recovery_read().unwrap().is_some());
     assert!(mac.installed.lock().unwrap().is_none());
     assert!(!open(&path, mac.clone()).can_cancel_replica_recovery(mac.clone()).unwrap());
-    assert!(open(&path, mac.clone()).cancel_replica_recovery(mac.clone()).is_err());
+    assert!(open(&path, mac.clone()).cancel_replica_recovery(None, mac.clone()).is_err());
     mac.refuse_pin.store(!rotate, SeqCst);
     mac.interrupt_pin.store(rotate, SeqCst);
     assert!(next().is_err());
@@ -6898,7 +6898,7 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
         let confirm = || action.confirm(b.clone(), SyncInitialApproval { backup:backup.clone(), approval:ready.approval.clone(), choices:choices.clone(), creator:false },
             SyncReplicaRecoverySelection { lost:vec![], keep:vec![], reviewed:vec![] },other.clone()).unwrap();
         confirm();
-        b.cancel_replica_recovery(other.clone()).unwrap();
+        b.cancel_replica_recovery(None, other.clone()).unwrap();
         assert!(other.recovery_read().unwrap().is_none());
         assert!(other.pins.lock().unwrap().as_ref() == prior.as_ref());
         let check = restore_replica_group(current.credential_bytes().unwrap(), mac.clone()).unwrap();
@@ -7527,7 +7527,7 @@ fn interrupted_plan(case: &str) {
     let path = dir.join("recover.sqlite");
     let reopen = || open(&path, mac.clone());
     let next = || reopen().advance_replica_recovery(None, mac.clone());
-    let cancel = || reopen().cancel_replica_recovery(mac.clone());
+    let cancel = || reopen().cancel_replica_recovery(None, mac.clone());
     let backup = |name| dir.join(name).display().to_string();
     let lost = vec![group.device.keys.candidate().unwrap().id.to_vec()];
     let abort = case.contains("abort");
@@ -7837,7 +7837,7 @@ fn recovery_phrase_other_group() {
     assert!(matches!(result, Err(CoreError::Store { message })
         if message == "This Mac is still joining another sync group. Enter that group’s recovery phrase to finish."));
     assert!(mac.recovery_read().unwrap().unwrap() == saved);
-    assert!(matches!(b.cancel_replica_recovery(mac).unwrap(), SyncReplicaRecoveryStep::Cancelled));
+    assert!(matches!(b.cancel_replica_recovery(None, mac).unwrap(), SyncReplicaRecoveryStep::Cancelled));
 }
 
 #[test]
@@ -7895,7 +7895,7 @@ fn changed_phrase_recovery(case: &str) {
     mac.stop_after_plan.store(true, SeqCst);
     assert!(stage_recovery(&reopen(), &mac, &after, backup("stop"), vec![]).is_err());
     assert!(!mac.stop_after_plan.load(SeqCst));
-    assert!(matches!(reopen().cancel_replica_recovery(mac.clone()).unwrap(), SyncReplicaRecoveryStep::Review));
+    assert!(matches!(reopen().cancel_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Review));
     assert!(matches!(reopen().advance_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Review));
     stage_recovery(&reopen(), &mac, &after, backup("again"), vec![]).unwrap();
     drop(reopen());
@@ -7995,7 +7995,7 @@ fn changed_during_upload(steps: usize, cancel: bool) {
         return;
     }
     for attempt in 0..2 {
-        let result = if cancel && attempt == 0 { reopen().cancel_replica_recovery(mac.clone()) } else { next() };
+        let result = if cancel && attempt == 0 { reopen().cancel_replica_recovery(None, mac.clone()) } else { next() };
         assert!(matches!(result, Err(CoreError::Store { message }) if message == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."));
         assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
     }
@@ -8222,7 +8222,7 @@ fn orphan_recovery(case: &str) {
         assert!(stage_recovery(&open_b(), &mac, &current, dir.join("interrupted").display().to_string(), vec![]).is_err());
         assert!(mac.recovery_read().unwrap().is_some());
         db.execute_batch("DROP TRIGGER stop").unwrap();
-        assert!(matches!(open_b().cancel_replica_recovery(mac.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
+        assert!(matches!(open_b().cancel_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
     }
     let again = dir.join("again").display().to_string();
     let mut kb = if pair {
@@ -8563,7 +8563,7 @@ fn orphan_route(state: &str, pair: bool) {
             drop(b);
             if state.starts_with("lost_expired") { advance(1_900_000); }
             b = open(&path, copy.clone());
-            assert!(matches!(b.cancel_replica_recovery(copy.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
+            assert!(matches!(b.cancel_replica_recovery(None, copy.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
             assert!(copy.recovery_read().unwrap().is_none() && tabs(&b).contains(&created));
             let selection = if state == "lost_freeze" || state.ends_with("_remove") { lost } else { vec![] };
             stage_recovery(&b, &copy, &current(&ka), dir.join("retry").display().to_string(), selection)
@@ -8772,7 +8772,7 @@ fn cancel_recovery_case(rotate: bool, fault: &str) {
     let path = dir.join("recover.sqlite");
     let reopen = || open(&path, mac.clone());
     let next = || reopen().advance_replica_recovery(None, mac.clone());
-    let cancel = || reopen().cancel_replica_recovery(mac.clone());
+    let cancel = || reopen().cancel_replica_recovery(None, mac.clone());
     let lost = if rotate { vec![group.device.keys.candidate().unwrap().id.to_vec()] } else { vec![] };
     if fault == "freeze" { mac.lose_reply.lock().unwrap().replace("/freeze".into()); }
     let staged = stage_recovery(&b, &mac, &group, dir.join("backup").display().to_string(), lost.clone());
@@ -8902,7 +8902,7 @@ fn recovery_limit_case(rotate: bool, status: usize, unknown: bool) {
     assert_eq!(mac.limit_receipt.load(SeqCst), 0);
     assert!(mac.recovery_read().unwrap().is_some());
     assert!(!reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
-    assert!(reopen().cancel_replica_recovery(mac.clone()).is_err());
+    assert!(reopen().cancel_replica_recovery(None, mac.clone()).is_err());
     if status == 429 {
         advance(301_000);
         if unknown {
@@ -9151,6 +9151,22 @@ fn moved_phrase() { moved_workspace("phrase"); }
 
 #[test]
 #[ignore]
+fn moved_resume_phrase() { moved_workspace("resume_phrase"); }
+
+#[test]
+#[ignore]
+fn moved_cancel_phrase() { moved_workspace("cancel_phrase"); }
+
+#[test]
+#[ignore]
+fn moved_cancel_changed_phrase() { moved_workspace("changed_phrase"); }
+
+#[test]
+#[ignore]
+fn moved_cancel_retired_phrase() { moved_workspace("retired_phrase"); }
+
+#[test]
+#[ignore]
 fn moved_cancel() { moved_workspace("cancel"); }
 
 #[test]
@@ -9257,6 +9273,55 @@ fn moved_workspace(case: &str) {
         let lost = if case == "full" { vec![prior.clone()] } else { vec![] };
         stage_recovery(&copy, &mac, &now, backup("new"), lost).unwrap();
         drop(copy);
+        if matches!(case, "changed_phrase" | "retired_phrase") {
+            advance(1_900_000);
+            if case == "changed_phrase" {
+                remove_and_switch(&a, &owner, &now, &[]);
+            } else {
+                NEW_GENERATION.store(true, SeqCst);
+            }
+            let reopened = open(&path, mac.clone());
+            assert!(reopened.cancel_replica_recovery(None, mac.clone()).is_err());
+            assert!(mac.recovery_read().unwrap().is_some());
+            drop(reopened);
+            let previous = if case == "changed_phrase" {
+                *mac.pins.lock().unwrap() = old.pins.lock().unwrap().clone();
+                Some(kb)
+            } else {
+                use ararat_core::sync::membership::{OperatorAction, OperatorStatement};
+                let notice = OperatorStatement {
+                    kind: OperatorAction::Retire, origin: loopback().into(), generation: GENERATION,
+                    group: now.epoch.group(), roster: None,
+                };
+                let body = array([notice.value(), bytes(notice.sign(&OPERATOR))]);
+                *mac.reply.lock().unwrap() = Some(Box::new(move |q| {
+                    if q.url.ends_with("/v1/time") { return (200, array([uint(1_796_002_000), bytes([44; 16])])); }
+                    assert!(q.url.contains("/retired/"));
+                    (200, body.clone())
+                }));
+                None
+            };
+            let reopened = open(&path, mac.clone());
+            assert!(matches!(reopened.cancel_replica_recovery(previous, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
+            assert!(mac.recovery_read().unwrap().is_none());
+            assert!(tabs(&reopened).contains(&edit));
+            NEW_GENERATION.store(false, SeqCst);
+            return;
+        }
+        if matches!(case, "resume_phrase" | "cancel_phrase") {
+            let pin = old.pins.lock().unwrap().clone();
+            *mac.pins.lock().unwrap() = pin.clone();
+            if case == "cancel_phrase" {
+                let reopened = open(&path, mac.clone());
+                assert!(reopened.can_cancel_replica_recovery(mac.clone()).unwrap());
+                assert!(matches!(reopened.cancel_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
+                assert!(mac.recovery_read().unwrap().is_none());
+                assert_eq!(*mac.pins.lock().unwrap(), pin);
+                settle_copy(&reopened, &mac, &mut kb);
+                assert!(tabs(&reopened).contains(&edit));
+                return;
+            }
+        }
         for _ in 0..20 {
             match open(&path, mac.clone()).advance_replica_recovery(None, mac.clone()).unwrap() {
                 SyncReplicaRecoveryStep::Pending => (),
@@ -9977,7 +10042,7 @@ fn recovery_without_rotation_record_can_cancel_and_restart() {
         .execute("DELETE FROM sync_rotation WHERE slot=-1", []).unwrap();
     let reopen = || open(&path, mac.clone());
     assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
-    assert!(matches!(reopen().cancel_replica_recovery(mac.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
+    assert!(matches!(reopen().cancel_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
     assert!(mac.recovery_read().unwrap().is_none());
     assert!(tabs(&reopen()).contains(&created));
     stage_recovery(&reopen(), &mac, &group, dir.join("again").display().to_string(), vec![]).unwrap();
@@ -11880,9 +11945,15 @@ fn rejoin_after_relaunch(phrase: bool, restored: bool, cancelled: bool) {
     if let Some(keys) = &joining {
         assert!(b.restore_replica_join(keys.clone(), other.clone()).is_err());
     } else {
-        assert!(b.advance_replica_recovery(None, other.clone()).is_err());
-        assert!(b.cancel_replica_recovery(other.clone()).is_err());
-        assert!(other.recovery_read().unwrap().is_some());
+        let plan = other.recovery_read().unwrap().unwrap();
+        let step = b.advance_replica_recovery(None, other.clone());
+        if cancelled {
+            assert!(matches!(step, Ok(SyncReplicaRecoveryStep::Pending)));
+        } else {
+            assert!(step.is_err());
+        }
+        assert!(b.cancel_replica_recovery(None, other.clone()).is_err());
+        assert!(other.recovery_read().unwrap().unwrap() == plan);
     }
     assert!(*other.pins.lock().unwrap() == prior);
     assert!(b.store.replica_local().unwrap().is_archived(&kept));
@@ -11908,9 +11979,9 @@ fn rejoin_after_relaunch(phrase: bool, restored: bool, cancelled: bool) {
     split_test::same_contents(&a, &b);
     let shared = a.store.replica_local().unwrap();
     assert!(shared.is_archived(&kept));
-    assert!(shared.items.values().any(|item| matches!(
+    assert_eq!(shared.items.values().filter(|item| matches!(
         &item.kind, ararat_core::model::ItemKind::Tab { url, .. } if url == "https://unsent.test/"
-    )));
+    )).count(), 1);
     NEW_GENERATION.store(false, SeqCst);
 }
 

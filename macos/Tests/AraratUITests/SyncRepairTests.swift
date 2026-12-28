@@ -449,6 +449,29 @@ private extension RepairMac {
     }
 }
 
+@Test(arguments: ["both", "group", "different"]) @MainActor
+private func recoveryAfterKeysReturn(_ returned: String) async throws {
+    let mac = try RepairMac()
+    defer { mac.model.detach() }
+    try mac.recordMovedPairing()
+    try mac.slot.remove(.group)
+    try mac.slot.recoverySave(expected: nil, next: Data([9]))
+    if returned == "group" { try mac.platform.removePins() }
+    let data = returned == "different" ? Data([0]) : group
+    try mac.slot.save(data)
+    try mac.reopen()
+    await mac.tick()
+    #expect(try mac.slot.read() == data)
+    #expect(try mac.slot.recoveryRead() == Data([9]))
+    if returned == "different" {
+        #expect(throws: (any Error).self) { try mac.slot.recoverySave(expected: Data([9]), next: Data([10])) }
+    } else {
+        try mac.slot.recoverySave(expected: Data([9]), next: Data([10]))
+        #expect(try mac.slot.recoveryRead() == Data([10]))
+    }
+    #expect(mac.store.snapshot(windowId: "w").spaces.map(\.id) == mac.tabs)
+}
+
 @Test @MainActor
 private func cancelPairingBeforeTheRosterArrivesKeepsTheOriginalKeys() async throws {
     let mac = try RepairMac()
