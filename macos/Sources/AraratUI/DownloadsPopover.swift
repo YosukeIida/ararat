@@ -96,7 +96,7 @@ final class DownloadsButton: SidebarDockButton {
             let result = switch resultMark {
             case .complete: "Download complete"
             case .problem: "Download failed or blocked"
-            case .fileWarning: DownloadEntry.fileWarning
+            case .fileWarning: DownloadEntry.fileWarning.replacingOccurrences(of: "\n", with: " ")
             }
             status = status.map { $0 + ", " + result } ?? result
         }
@@ -352,9 +352,7 @@ final class DownloadRowView: NSView, NSDraggingSource {
         icon.setAccessibilityHidden(true)
         name.font = .systemFont(ofSize: 13); name.lineBreakMode = .byTruncatingMiddle
         status.font = .systemFont(ofSize: 11); status.textColor = .secondaryLabelColor
-        status.maximumNumberOfLines = 1
         status.cell?.isScrollable = false
-        status.lineBreakMode = .byTruncatingMiddle
         for view in [icon, name, status] { addSubview(view) }
         if !libraryPage {
             heightAnchor.constraint(equalToConstant: DownloadsPopover.rowHeight).isActive = true
@@ -419,6 +417,8 @@ final class DownloadRowView: NSView, NSDraggingSource {
         progress.isHidden = libraryPage || !transferring
         progressFraction = item.total > 0 ? Double(max(0, min(item.received, item.total))) / Double(item.total) : 0
         status.stringValue = item.status
+        status.maximumNumberOfLines = item.needsFileConfirmation ? 2 : 1
+        status.lineBreakMode = item.needsFileConfirmation ? .byWordWrapping : .byTruncatingMiddle
         if !libraryPage && transferring {
             let received = ByteCountFormatter.string(fromByteCount: item.received, countStyle: .file)
             let size = item.total > 0 ? "\(received) of \(ByteCountFormatter.string(fromByteCount: item.total, countStyle: .file))" : received

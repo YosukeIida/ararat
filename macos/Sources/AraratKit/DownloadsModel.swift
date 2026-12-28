@@ -16,7 +16,7 @@ public struct DownloadEntry: Equatable, Identifiable {
     public let secondsRemaining: Int?
     public let status: String
     public let actions: [String]
-    public static let fileWarning = "Risky type · Keep or Delete?"
+    public static let fileWarning = "Risky file type.\nKeep or Delete?"
     public var needsFileConfirmation: Bool { outcome == .fileWarning }
     fileprivate enum Outcome { case noResult, complete, failed, blocked, fileWarning }
     fileprivate let outcome: Outcome

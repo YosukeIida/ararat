@@ -59,13 +59,22 @@ private func download(_ id: String, start: Double = 0, running: Bool = false, re
     let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
     let model = DownloadsModel()
     sidebar.setDownloadsModel(model)
-    var item = download("app.dmg", actions: ["keep", "discard"], state: 0)
+    var item = download("app.dmg", actions: ["show", "keep", "discard"], state: 0)
     item["danger"] = 1
     model.update([item])
     let row = DownloadRowView(item: try #require(model.items.first), model: model)
-    #expect(row.status.stringValue == "Risky type · Keep or Delete?")
-    #expect(row.actionButtons.map(\.title) == ["Keep", "Delete"])
-    #expect(sidebar.libraryButton.accessibilityValue() as? String == "Risky type · Keep or Delete?")
+    #expect(row.status.stringValue == "Risky file type.\nKeep or Delete?")
+    #expect(row.actionButtons.map(\.title) == ["Show in Finder", "Keep", "Delete"])
+    #expect(sidebar.libraryButton.accessibilityValue() as? String == "Risky file type. Keep or Delete?")
+    for (libraryPage, width, height) in [(false, DownloadsPopover.contentWidth, DownloadsPopover.rowHeight),
+                                         (true, 240, DownloadsPageView.rowHeight)] {
+        let shown = DownloadRowView(item: try #require(model.items.first), model: model, libraryPage: libraryPage)
+        shown.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        shown.layoutSubtreeIfNeeded()
+        let text = shown.status.attributedStringValue.size()
+        #expect(text.width <= shown.status.bounds.width && text.height <= shown.status.bounds.height, "\(libraryPage) \(text) \(shown.status.bounds)")
+        #expect(shown.statusFits)
+    }
     item["danger"] = 2
     item["status"] = "Blocked: unsafe file"
     model.update([item])
