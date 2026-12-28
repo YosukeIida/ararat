@@ -88,7 +88,7 @@ class ProtectedMediaStabilityTest : public ProtectedMediaBlobTest {
   }
 
   void CheckDrained() {
-    const Counts expected{.pages = 1};
+    const Counts expected{.pages = 1, .hosts = 1, .players = 1};
     ASSERT_TRUE(Wait(5, [&] { return Current() == expected; }));
     EXPECT_TRUE(HasNothingPending());
     EXPECT_EQ(InPage("Number(!endWait && !keysOfCdms.size && !sessions.size)"),
@@ -117,7 +117,7 @@ class ProtectedMediaStabilityTest : public ProtectedMediaBlobTest {
     GTEST_LOG_(INFO) << "Footprint CSV " << file.BaseName().value();
     constexpr std::string_view header =
         "ms,skips,browser_bytes,renderer_bytes,webcontent_bytes,gpu_bytes,"
-        "pages,cdms,sessions,pending,key_requests,key_timers,fetches\n";
+        "pages,cdms,sessions,pending,key_requests,key_timers,fetches,hosts,players\n";
     ASSERT_TRUE(csv_.WriteAtCurrentPosAndCheck(base::as_byte_span(header)));
     began_ = base::TimeTicks::Now();
     ASSERT_NO_FATAL_FAILURE(Sample());
@@ -141,7 +141,7 @@ class ProtectedMediaStabilityTest : public ProtectedMediaBlobTest {
                       {",", base::NumberToString(usage.ri_phys_footprint)});
     }
     for (size_t count : {c.pages, c.cdms, c.sessions, c.pending, c.key_requests,
-                         c.key_timers, c.fetches}) {
+                         c.key_timers, c.fetches, c.hosts, c.players}) {
       base::StrAppend(&row, {",", base::NumberToString(count)});
     }
     row += '\n';
@@ -440,7 +440,8 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, MANUAL_KeyRotationCounts) {
       };
     };
   )"}));
-  const Counts active{.pages = 1, .cdms = 1, .sessions = 1};
+  const Counts active{
+      .pages = 1, .cdms = 1, .sessions = 1, .hosts = 1, .players = 1};
   for (int i = 0; i <= rotations; ++i) {
     SCOPED_TRACE(i);
     if (i) {
@@ -456,7 +457,7 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, MANUAL_KeyRotationCounts) {
     }));
   }
   ASSERT_TRUE(content::ExecJs(tab(), "element.current.close()"));
-  const Counts closed{.pages = 1, .cdms = 1};
+  const Counts closed{.pages = 1, .cdms = 1, .hosts = 1, .players = 1};
   EXPECT_TRUE(Wait(5, [&] { return Current() == closed; }));
   EXPECT_EQ(pages.Count("load"), 1);
   EXPECT_EQ(pages.created(), 1);

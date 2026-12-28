@@ -10,6 +10,7 @@ Counts ReadCounts(content::RenderFrameHost* frame) {
   Counts counts;
   if (auto* document = ProtectedMediaDocument::GetForCurrentDocument(frame)) {
     counts.pages = document->page_ != nullptr;
+    counts.hosts = document->receivers_.size();
     counts.cdms = document->cdms_.size();
     for (const auto& [id, cdm] : document->cdms_) {
       counts.sessions += cdm->sessions_.size();
@@ -17,6 +18,7 @@ Counts ReadCounts(content::RenderFrameHost* frame) {
     counts.pending = document->requests_.size();
     counts.key_requests = document->key_requests_.size();
     if (auto* player = document->player_.get()) {
+      counts.players = 1;
       counts.key_timers = player->key_timers_.size();
       counts.fetches = player->fetches_.size();
     }

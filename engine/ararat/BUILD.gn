@@ -141,6 +141,7 @@ source_set("protected_media_renderer") {
     "ararat_protected_media_audio_renderer.h",
     "ararat_protected_media_demuxer.cc",
     "ararat_protected_media_demuxer.h",
+    "ararat_protected_media_instances.h",
     "ararat_protected_media_renderer.cc",
     "ararat_protected_media_renderer.h",
     "ararat_safari_page.inc",
@@ -204,6 +205,11 @@ test("protected_media_unittests") {
   data_deps = [ "//content/shell:pak" ]
 }
 
+mojom("protected_media_test_mojom") {
+  testonly = true
+  sources = [ "ararat_protected_media_test.mojom" ]
+}
+
 source_set("protected_media_test_counts") {
   testonly = true
   sources = [
@@ -217,6 +223,7 @@ source_set("protected_media_test_counts") {
 test("protected_media_browser_tests") {
   sources = [
     "ararat_protected_media_browsertest.cc",
+    "ararat_protected_media_renderer_test_counts.cc",
     "ararat_protected_media_stability_browsertest.mm",
     "ararat_protected_media_webkit_browsertest.mm",
     "ararat_protected_media_webkit_test.h",
@@ -225,9 +232,11 @@ test("protected_media_browser_tests") {
   deps = [
     ":hooks",
     ":protected_media_browser",
+    ":protected_media_renderer",
     ":protected_media_sites",
     ":protected_media_tab",
     ":protected_media_test_counts",
+    ":protected_media_test_mojom",
     ":protected_media_test_support",
     "//base",
     "//base/test:test_support",
@@ -252,20 +261,24 @@ test("protected_media_browser_tests") {
     "//components/ukm:test_support",
     "//content/public/browser",
     "//content/public/common",
+    "//content/public/renderer",
     "//content/test:test_support",
     "//extensions:test_support",
     "//extensions/common",
     "//media",
+    "//mojo/public/cpp/bindings",
     "//net:test_support",
     "//services/media_session/public/mojom",
     "//services/metrics/public/cpp:ukm_builders",
     "//services/network/public/cpp",
     "//testing/gtest",
+    "//third_party/blink/public:blink",
     "//third_party/blink/public/common",
     "//third_party/re2",
     "//third_party/widevine/cdm:headers",
     "//ui/gfx:gfx_switches",
     "//url",
+    "//v8",
   ]
   frameworks = [
     "AppKit.framework",

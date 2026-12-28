@@ -9,6 +9,7 @@
 #include <optional>
 
 #include "ararat/core/ararat_protected_media_demuxer.h"
+#include "ararat/core/ararat_protected_media_instances.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/synchronization/lock.h"
@@ -53,6 +54,8 @@ class ProtectedMediaAudioRenderer : public media::Renderer,
   void SetClock(base::TimeDelta time, double rate);
   void SetBufferingState(media::BufferingState state);
 
+  [[no_unique_address]] CountMediaInstance<&ProtectedMediaInstances::renderers>
+      count_;
   base::WeakPtr<ProtectedMediaDemuxer> demuxer_;
   raw_ptr<media::RendererClient> client_ = nullptr;
   double playback_rate_ = 0;
