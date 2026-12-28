@@ -430,6 +430,66 @@ void AfterMediaRecovery(dispatch_block_t ready) {
   });
 }
 
+void ClearPlaybackData(Result done) {
+  const auto* command = base::CommandLine::ForCurrentProcess();
+  if ((command->HasSwitch("ararat-check") || command->HasSwitch("ararat-screen")) &&
+      !MediaStoreCheckEnabled())
+    return done(false);
+  Enqueue(^{
+    auto complete = ^(bool ok) {
+      done(ok);
+      Next();
+    };
+    if (@available(macOS 14.0, *)) {
+      if (Bundle().empty() || !WebKit()) return complete(false);
+      __block bool waiting = true;
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (std::exchange(waiting, false) && g_browser_process && !g_browser_process->IsShuttingDown())
+          complete(false);
+      });
+      [WebKit() fetchAllDataStoreIdentifiers:^(NSArray<NSUUID*>* identifiers) {
+        if (!std::exchange(waiting, false) || !g_browser_process || g_browser_process->IsShuttingDown())
+          return;
+        if (!identifiers) return complete(false);
+        auto selected = [NSMutableSet<NSUUID*> set];
+        auto records = Stores().Clone();
+        for (auto [key, value] : records) {
+          if (!Valid(key, value) || Field(value.GetDict(), "owner") != Bundle()) continue;
+          value.GetDict().Set("pending", true);
+          [selected addObject:[[NSUUID alloc] initWithUUIDString:base::SysUTF8ToNSString(key)]];
+        }
+        for (NSUUID* uuid in identifiers) {
+          const auto key = base::SysNSStringToUTF8(uuid.UUIDString.lowercaseString);
+          if (key[14] != (MediaStoreCheckEnabled() ? '8' : '4')) continue;
+          if (![selected containsObject:uuid]) records.Set("lost", true);
+          [selected addObject:uuid];
+        }
+        Save(std::move(records), ^(bool saved) {
+          if (!saved) return complete(false);
+          while (!Pages().empty()) (*Pages().begin()->second.begin())->Stop();
+          dispatch_async(dispatch_get_main_queue(), ^{
+            if (!g_browser_process || g_browser_process->IsShuttingDown()) return;
+            Remove(selected.allObjects, ^(bool removed) {
+              if (!removed) return complete(false);
+              Records kept;
+              for (auto [key, value] : Stores()) {
+                if (Valid(key, value)) kept.Set(key, value.Clone());
+              }
+              auto before = std::make_shared<Records>(Stores().Clone());
+              Save(std::move(kept), ^(bool ok) {
+                if (!ok) State()->SetDict(kMediaStores, std::move(*before));
+                complete(ok);
+              });
+            });
+          });
+        });
+      }];
+    } else {
+      complete(false);
+    }
+  });
+}
+
 void DeleteProfileMedia(const base::FilePath& path, bool finish, Result done) {
   if (!HasMediaStores()) return done(true);
   const auto name = path.BaseName().value();

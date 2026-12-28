@@ -15,6 +15,7 @@ _AraratCheckLoadUnpackedExtension
 _AraratCheckSeedHistoryVisit
 _AraratCheckTabHistoryFile
 _AraratClearBrowsingData
+_AraratClearPlaybackData
 _AraratClearSiteData
 _AraratEngineVersion
 _AraratExclusiveInputCount

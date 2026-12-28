@@ -272,6 +272,14 @@ bool CheckMediaStore(NSString* step) {
     return [existing containsObject:original] && [existing containsObject:kept];
   }
   if ([step isEqual:@"lost"]) return records().FindBool("lost").value_or(false);
+  if ([step isEqual:@"reset"]) {
+    auto disk = [&] {
+      base::ScopedAllowBlockingForTesting allow;
+      return AraratReadLocalState(root);
+    }();
+    return records().empty() && disk && !disk->FindByDottedPath(kMediaStores) &&
+           CheckMediaStore(@"empty");
+  }
   if ([step isEqual:@"empty"]) {
     if (target() || survivor() || !active->closed()) return false;
     auto* existing = Existing();

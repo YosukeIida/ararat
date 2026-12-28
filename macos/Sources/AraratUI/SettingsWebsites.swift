@@ -39,6 +39,28 @@ struct SettingsWebsitesSection: View {
                         get: { model.spotifyPlayback }, set: model.setSpotifyPlayback
                     )).labelsHidden().toggleStyle(.switch)
                 }.id(SettingsModel.spotifyID)
+                SettingsCardRow(hit: model.highlighted == SettingsModel.playbackClearID,
+                                marker: SettingsModel.rowMarker(SettingsModel.playbackClearID)) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(SettingsModel.playbackClearTitle)
+                        Group {
+                            switch model.playbackClear {
+                            case .idle: Text("All profiles on this Mac")
+                            case .clearing: Text("Clearing playback data…")
+                            case .failed: Text("Some playback data couldn’t be cleared. Try again.")
+                            case .cleared:
+                                if case .failed(_, _, true) = model.profileDeletionState {
+                                    Text("Playback data cleared. Retry the deletion in Profiles.")
+                                } else {
+                                    Text("Playback data cleared.")
+                                }
+                            }
+                        }.font(.caption).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    Button(role: .destructive) { model.clearPlaybackData() } label: {
+                        Text(model.playbackClear == .failed ? "Try Again…" : "Clear…").foregroundStyle(SettingsColor.destructive)
+                    }.fixedSize().disabled(model.playbackClear == .clearing)
+                }.id(SettingsModel.playbackClearID)
             }
             SettingsGroupCard(heading: "For every site", marker: SettingsModel.rowMarker(SettingsModel.websitesDefaultsCardID)) {
                 ForEach(Array(SitePermissionKind.allCases.enumerated()), id: \.offset) { index, kind in

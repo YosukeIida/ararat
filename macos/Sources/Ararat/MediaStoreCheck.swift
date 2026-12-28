@@ -90,8 +90,15 @@ enum MediaStoreCheck {
         if scenario == "lost" {
             guard case .failed(target, let message) = deletion.state,
                   message.contains("Some data could not be cleared."),
-                  deletion.pending?.directory == target else { return false }
-            return await check("unchanged")
+                  deletion.pending?.directory == target, await check("unchanged") else { return false }
+            let cleared = await withCheckedContinuation { done in
+                EngineSiteSettingsHost.shared.clearPlaybackData { done.resume(returning: $0) }
+            }
+            guard cleared, await check("reset") else { return false }
+            try deletion.retry()
+            while case .running = deletion.state { try await Task.sleep(for: .milliseconds(50)) }
+            guard case .deleted(target, _) = deletion.state else { return false }
+            return deletion.pending == nil
         }
         guard case .deleted(target, _) = deletion.state, deletion.pending == nil else { return false }
         if scenario == "unused" { return await check("empty") }

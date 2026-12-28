@@ -23,6 +23,7 @@ final class EngineSiteSettingsHost: SiteSettingsHost {
     }
 
     private typealias ApplyDefaults = @convention(c) (UnsafeRawPointer) -> Void
+    private typealias ClearPlayback = @convention(c) (@escaping @convention(block) (Bool) -> Void) -> Void
     private typealias Exceptions = @convention(c) () -> NSArray
     private typealias SetException = @convention(c) (UnsafeRawPointer, UnsafeRawPointer, UnsafeRawPointer, UnsafeRawPointer?) -> Bool
     private typealias ClearSiteData = @convention(c) (UnsafeRawPointer, UnsafeRawPointer, @escaping @convention(block) (UInt64) -> Void) -> Void
@@ -31,6 +32,12 @@ final class EngineSiteSettingsHost: SiteSettingsHost {
     private lazy var listExceptions: Exceptions? = Self.symbol("AraratSiteExceptions")
     private lazy var setException: SetException? = Self.symbol("AraratSetSiteException")
     private lazy var clearData: ClearSiteData? = Self.symbol("AraratClearSiteData")
+    private lazy var clearPlayback: ClearPlayback? = Self.symbol("AraratClearPlaybackData")
+
+    func clearPlaybackData(completion: @escaping (Bool) -> Void) {
+        guard let clearPlayback else { completion(false); return }
+        clearPlayback { ok in MainActor.assumeIsolated { completion(ok) } }
+    }
 
     private static func symbol<T>(_ name: String) -> T? {
         guard let symbol = dlsym(Launcher.handle, name) else {

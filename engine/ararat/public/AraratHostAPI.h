@@ -585,6 +585,8 @@ BOOL AraratSetSiteException(NSString* profile, NSString* origin, NSString* kind,
 // not a count, and is always called.
 __attribute__((visibility("default")))
 void AraratClearSiteData(NSString* profile, NSString* origin, void (^completion)(uint64_t failedDataTypes));
+__attribute__((visibility("default")))
+void AraratClearPlaybackData(void (^completion)(bool));
 // Replies on the UI thread with rows {id: sync GUID, name, selected}. An uncreated regular
 // profile gets unselected built-in choices. The list is empty for invalid, guest or system
 // profiles, or when no search service or choices are available.

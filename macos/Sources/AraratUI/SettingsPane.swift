@@ -190,6 +190,8 @@ enum SettingsRegistry {
         }
         rows.append(.init(id: SettingsModel.spotifyID, pane: .websites,
                           title: SettingsModel.spotifyTitle, subtitle: SettingsModel.spotifyDetail))
+        rows.append(.init(id: SettingsModel.playbackClearID, pane: .websites,
+                          title: SettingsModel.playbackClearTitle, subtitle: "All profiles on this Mac"))
         rows += model.siteRows.map { row in
             SettingsModel.Row(id: "website-site-\(row.id)", pane: .site(row.origin, row.profile),
                               title: row.display,

@@ -94,6 +94,9 @@ public final class SettingsModel: ObservableObject {
     @Published private(set) var siteProfiles: [String] = []
     var siteHost: SiteSettingsHost?
     @Published private(set) var spotifyPlayback = false
+    enum PlaybackClear { case idle, clearing, failed, cleared }
+    @Published private(set) var playbackClear = PlaybackClear.idle
+    var confirmPlaybackDataRemoval: ((@escaping () -> Void) -> Void)?
     var confirmSiteDataRemoval: ((String, @escaping () -> Void) -> Void)?
     var siteDefaultsApplied: (SiteDefaults) -> Void = { _ in }
     /// P5b: the General pane. The default-browser status is read through LaunchServices and
@@ -354,6 +357,8 @@ public final class SettingsModel: ObservableObject {
     /// A search result and its row share the row id, as the other panes' do.
     public static let websitesDefaultsCardID = "website-defaults"
     static let spotifyID = "website-spotify"
+    static let playbackClearID = "website-spotify-clear"
+    static let playbackClearTitle = "Clear Spotify playback data"
     static let spotifyTitle = "Play Spotify with the macOS player"
     static let spotifyDetail = "Spotify sees Ararat as Safari on open.spotify.com. Restart Ararat after changing this setting."
     public static let websitesSitesCardID = "website-sites"
@@ -867,6 +872,16 @@ public final class SettingsModel: ObservableObject {
         guard let siteHost else { return }
         siteHost.spotifyPlayback = enabled
         spotifyPlayback = siteHost.spotifyPlayback
+    }
+
+    func clearPlaybackData() {
+        guard let siteHost, playbackClear != .clearing else { return }
+        confirmPlaybackDataRemoval? { [weak self] in
+            self?.playbackClear = .clearing
+            siteHost.clearPlaybackData { [weak self] ok in
+                self?.playbackClear = ok ? .cleared : .failed
+            }
+        }
     }
 
     /// The engine is the source of the rows: the list is read again after every write and after a

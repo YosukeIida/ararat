@@ -19,7 +19,7 @@ public final class SettingsWindowController: NSWindowController {
     /// P5b: the default-browser row's status is LaunchServices', and the user may change it in
     /// System Settings while Settings is open, so the app's activation reads it again.
     private var activationObserver: NSObjectProtocol?
-    private enum ConfirmationKind { case siteDataRemoval, extensionRemoval, profileDeletion }
+    private enum ConfirmationKind { case siteDataRemoval, playbackDataRemoval, extensionRemoval, profileDeletion }
     private var confirmation: (kind: ConfirmationKind, alert: NSAlert, monitor: Any?,
                                answer: (NSApplication.ModalResponse) -> Void)?
     private var profileDeletionObservation: AnyCancellable?
@@ -52,6 +52,18 @@ public final class SettingsWindowController: NSWindowController {
             alert.addButton(withTitle: "Cancel")
             alert.addButton(withTitle: "Clear").hasDestructiveAction = true
             presentConfirmation(alert, kind: .siteDataRemoval, on: window) { response in
+                if response == .alertSecondButtonReturn { clear() }
+            }
+        }
+        model.confirmPlaybackDataRemoval = { [weak self] clear in
+            guard let self, let window = self.window, window.attachedSheet == nil, confirmation == nil else { return }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Clear all Spotify playback data?"
+            alert.informativeText = "This stops playback and clears playback data for all profiles in this app, including those in other data folders on this Mac. Spotify may register this Mac as a new device the next time you play."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Clear All").hasDestructiveAction = true
+            presentConfirmation(alert, kind: .playbackDataRemoval, on: window) { response in
                 if response == .alertSecondButtonReturn { clear() }
             }
         }

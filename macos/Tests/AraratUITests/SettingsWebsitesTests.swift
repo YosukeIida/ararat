@@ -28,6 +28,8 @@ private final class FakeSiteSettingsHost: SiteSettingsHost {
     var clearResult: UInt64 = 0
     var refuses = false
     var spotifyPlayback = false
+    var playbackClears: [(Bool) -> Void] = []
+    func clearPlaybackData(completion: @escaping (Bool) -> Void) { playbackClears.append(completion) }
 
     init(exceptions: [SiteException] = []) { self.exceptions = exceptions }
 
@@ -90,6 +92,40 @@ func spotifyPlaybackIsOffUntilChosenAndCanBeTurnedOffAgain() {
     reopened.setSpotifyPlayback(false)
     #expect(!host.spotifyPlayback)
     #expect(host.writes.isEmpty)
+}
+
+@Test @MainActor
+func clearingPlaybackDataWhileOffRequiresConfirmationAndAllowsRetry() throws {
+    _ = NSApplication.shared
+    let host = FakeSiteSettingsHost()
+    let model = websitesModel(websitesSnapshot(), WorkspaceAdapter(windowID: "playback-clear"))
+    model.siteHost = host
+    let controller = SettingsWindowController(model: model)
+    var alert: NSAlert?
+    var answer: ((NSApplication.ModalResponse) -> Void)?
+    controller.presentSheet = { sheet, _, completion in alert = sheet; answer = completion }
+    model.clearPlaybackData()
+    let sheet = try #require(alert)
+    #expect(sheet.informativeText.contains("all profiles"))
+    #expect(sheet.informativeText.contains("other data folders"))
+    #expect(sheet.informativeText.contains("new device"))
+    #expect(sheet.window.defaultButtonCell?.title == "Cancel")
+    #expect(sheet.buttons.last?.hasDestructiveAction == true)
+    answer?(.alertFirstButtonReturn)
+    #expect(host.playbackClears.isEmpty)
+    model.clearPlaybackData()
+    answer?(.alertSecondButtonReturn)
+    #expect(model.playbackClear == .clearing)
+    model.clearPlaybackData()
+    try #require(host.playbackClears.count == 1)
+    host.playbackClears[0](false)
+    #expect(model.playbackClear == .failed)
+    model.clearPlaybackData()
+    answer?(.alertSecondButtonReturn)
+    try #require(host.playbackClears.count == 2)
+    host.playbackClears[1](true)
+    #expect(model.playbackClear == .cleared)
+    #expect(!host.spotifyPlayback && host.clears.isEmpty)
 }
 
 // W2: the rows are the union of the engine's exceptions across regular profiles, one per site and

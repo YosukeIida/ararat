@@ -478,6 +478,10 @@ public final class SettingsCheckProbe: NSObject {
     /// The engine is the source of the site rows: the check re-reads the list through the same
     /// call the window makes on every open.
     public func readWebsites() { model.readWebsites() }
+    package var spotifyPlayback: Bool { model.spotifyPlayback }
+    package func setSpotifyPlayback(_ enabled: Bool) { model.setSpotifyPlayback(enabled) }
+    package func clearPlaybackData() { model.clearPlaybackData() }
+    package var playbackClearFailed: Bool { model.playbackClear == .failed }
     public func refreshSiteExceptions() { model.refreshSiteExceptions() }
     public var siteRows: [SettingsSiteRow] { model.siteRows }
     public var siteProfiles: [String] { model.siteProfiles }

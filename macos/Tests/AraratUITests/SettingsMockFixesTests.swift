@@ -223,6 +223,7 @@ func theSpacesRowsPutCountsAndKeycapsInTrailingColumnsOnATile() async throws {
 @MainActor
 private final class MockFixSiteHost: SiteSettingsHost {
     var spotifyPlayback = false
+    func clearPlaybackData(completion: @escaping (Bool) -> Void) { completion(true) }
     var exceptions: [SiteException]
     init(exceptions: [SiteException]) { self.exceptions = exceptions }
     var translationRules: [TranslationSiteRule] = []
