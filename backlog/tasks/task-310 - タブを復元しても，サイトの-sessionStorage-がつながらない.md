@@ -1,10 +1,10 @@
 ---
 id: TASK-310
 title: タブを復元しても，サイトの sessionStorage がつながらない
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-28T15:49:34Z'
-updated_date: '2026-12-28T23:01:46Z'
+updated_date: '2026-12-28T23:14:46Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,8 +19,8 @@ TASK-307 のレビュー（reports/session-cookies-review-final.txt）から．�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Restore windows and tabs で開き直したタブで，sessionStorage が前のまま読める
-- [ ] #2 別のタブと混ざらない
+- [x] #1 Restore windows and tabs で開き直したタブで，sessionStorage が前のまま読める
+- [x] #2 別のタブと混ざらない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -41,4 +41,6 @@ TASK-307 のレビュー（reports/session-cookies-review-final.txt）から．�
 2026-12-29: 再レビューはエンジンの試験に進んでよい（止める指摘なし）．中継の古い期待 2 件を直して合格．残り: エンジンの試験（history_files_unittests，AraratSessionStorageTest，AraratNewSessionStorageTest，content_browsertests，components_unittests），Swift，起動の遅れの計測．0.0.16 の全検査の間は重い build を流さないので，その後に行う
 
 2026-12-29: エンジンの試験: browser 45 段階，history_files 17 件，content 32 件が合格．components_unittests を build 中．残り: 起動の遅れの計測
+
+2026-12-29: エンジンの試験が全種類合格（browser 45 段階，content 32，components 16，history_files 17）．0.0.17 の束に入れた（f9fc18e66）．残り: 起動の遅れの計測，束の全試験，実際のアプリでの確認，全検査
 <!-- SECTION:NOTES:END -->
