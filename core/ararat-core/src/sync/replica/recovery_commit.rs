@@ -1254,9 +1254,9 @@ fn recovery_restart(case: &str) -> Result<()> {
                     fields[2] = bytes([7; 16]);
                 }
                 for case in ["offline", "phrase401", "phrase404", "phrase_stale", "phrase_joined",
-                             "blocked", "other", "older", "forged", "absent", "gone", "group404", "missing", "different", "published", "live", "retired", "joined"] {
+                             "blocked", "other", "origin", "provision", "older", "forged", "absent", "gone", "group404", "missing", "different", "published", "live", "retired", "joined"] {
                     if (lost || !rejoin || matches!(phase, "freeze" | "writing")) &&
-                        !matches!(case, "blocked" | "other" | "older" | "forged" | "published" | "retired") { continue; }
+                        !matches!(case, "blocked" | "other" | "origin" | "provision" | "older" | "forged" | "published" | "retired") { continue; }
                     open().unwrap().0.with_replica_connection(|db, pins| {
                         let mut record = Record::recovery(db, rejoin)?;
                         let pending = Pending(db, pins, None);
@@ -1272,7 +1272,9 @@ fn recovery_restart(case: &str) -> Result<()> {
                         Ok(())
                     })?;
                     let notice = OperatorStatement {
-                        kind: OperatorAction::Retire, origin: origin.into(), generation: if case == "older" { [42; 16] } else { generation },
+                        kind: if case == "provision" { OperatorAction::Provision } else { OperatorAction::Retire },
+                        origin: if case == "origin" { "https://other.example" } else { origin }.into(),
+                        generation: if case == "older" { [42; 16] } else { generation },
                         group: if case == "other" { [0; 16] } else { epoch.group() },
                         roster: match case { "missing" => None, "different" => Some([0; 32]), _ => Some(epoch.roster_tip()) },
                     };
@@ -1319,7 +1321,7 @@ fn recovery_restart(case: &str) -> Result<()> {
                         assert!(!retired && step.is_err(), "{phase} {case}");
                         if case == "phrase404" && !returned {
                             assert_eq!(step.err().unwrap().0, uncertain().0);
-                        } else if matches!(case, "absent" | "gone" | "group404" | "forged" | "blocked" | "other" | "older") {
+                        } else if matches!(case, "absent" | "gone" | "group404" | "forged" | "blocked" | "other" | "origin" | "provision" | "older") {
                             let retry = plan.advance_with(&open().unwrap().0, check, &keys, &public, dir.path(), early, previous, Some(&mut false), |_| panic!());
                             for result in [step, retry] {
                                 let message = result.err().unwrap().0;
