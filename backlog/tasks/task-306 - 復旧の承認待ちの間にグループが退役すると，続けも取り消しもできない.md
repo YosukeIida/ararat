@@ -4,9 +4,11 @@ title: 復旧の承認待ちの間にグループが退役すると，続けも�
 status: To Do
 assignee: []
 created_date: '2026-12-28T15:11:25Z'
-updated_date: '2026-12-28T15:11:30Z'
-labels: []
-dependencies: []
+updated_date: '2026-12-28T15:11:41Z'
+labels:
+  - hold:recovery-exit-finish
+dependencies:
+  - TASK-301
 priority: medium
 ordinal: 312000
 ---
