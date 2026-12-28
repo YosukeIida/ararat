@@ -31,7 +31,7 @@ inline constexpr char kProtectedMediaScheme[] = "ararat-media";
 inline constexpr size_t kMaxProtectedMediaPlaylistUrl = 1024 * 1024;
 
 struct ProtectedMediaSources {
-  base::flat_set<std::string> hosts;
+  base::flat_set<std::string> hosts = {"audio-ak.spotifycdn.com"};
   bool public_addresses_only = true;
 };
 ProtectedMediaSources& GetProtectedMediaSources();

@@ -1391,16 +1391,6 @@ TEST_F(ProtectedMediaRecordedTest, ACrashBeforeAnythingPlaysIsAFailure) {
   EXPECT_TRUE(IsProtectedMediaAvailable());
 }
 
-TEST_F(ProtectedMediaRecordedTest, ARefusalBeforeTheHostsAreKnownIsPlanned) {
-  GetProtectedMediaSources().hosts = {};
-  EXPECT_FALSE(Load()->remote.is_connected());
-  EXPECT_FALSE(Load()->remote.is_connected());
-  EXPECT_TRUE(Recorded().contains("playlist accepted=0\n"));
-  EXPECT_EQ(Stops(), 0);
-  EXPECT_FALSE(process()->ShutdownRequested());
-  EXPECT_TRUE(CreateCdm());
-}
-
 TEST_F(ProtectedMediaRecordedTest, APlaylistOverTheLimitIsAFailure) {
   for (const std::string& url : {Playlist(kMegabyte + 1), std::string()}) {
     Restart();

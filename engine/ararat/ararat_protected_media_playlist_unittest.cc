@@ -156,10 +156,62 @@ TEST_F(ProtectedMediaPlaylistTest, HasALimitOfSegments) {
   EXPECT_FALSE(Rebuild(Body(segments + "#EXTINF:1,\nhttps://a.example/m\n")));
 }
 
-TEST_F(ProtectedMediaPlaylistTest, NoHostIsAllowedUnlessItIsNamed) {
+TEST_F(ProtectedMediaPlaylistTest, TakesTheFormThatSpotifySends) {
+  GetProtectedMediaSources() = {};
+  constexpr std::string_view kUrl =
+      "https://audio-ak.spotifycdn.com/audio/a?__token__=exp=1~hmac=2";
+  constexpr std::string_view kSpotifyKey =
+      "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://made-up\","
+      "KEYFORMATVERSIONS=\"1\",KEYFORMAT=\"com.apple.streamingkeydelivery\"\n";
+  for (int clear : {0, 1, 3}) {
+    SCOPED_TRACE(clear);
+    std::string sent = base::StrCat(
+        {"#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+         "#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n"
+         "#EXT-X-MAP:URI=\"",
+         kUrl, "\",BYTERANGE=\"700@0\"\n"});
+    std::string played =
+        "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+        "#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n"
+        "#EXT-X-MAP:URI=\"ararat-media://7/0\"\n";
+    std::string fetched = base::StrCat({kUrl, " bytes=0-699\n"});
+    for (int i = 0; i < 36; ++i) {
+      if (i == clear) {
+        sent += kSpotifyKey;
+        played += kSpotifyKey;
+      }
+      const int start = 700 + i * 163033;
+      base::StrAppend(&sent, {"#EXTINF:9.98458,\n#EXT-X-BYTERANGE:163033@",
+                              base::NumberToString(start), "\n", kUrl, "\n"});
+      base::StrAppend(&played, {"#EXTINF:9.98458,\nararat-media://7/",
+                                base::NumberToString(i + 1), "\n"});
+      base::StrAppend(&fetched, {kUrl, " bytes=", base::NumberToString(start),
+                                 "-", base::NumberToString(start + 163032),
+                                 "\n"});
+    }
+    const auto playlist = Rebuild(sent + "#EXT-X-ENDLIST\n");
+    ASSERT_TRUE(playlist);
+    EXPECT_EQ(playlist->text, played + "#EXT-X-ENDLIST\n");
+    EXPECT_EQ(Listed(*playlist), fetched);
+  }
+}
+
+TEST_F(ProtectedMediaPlaylistTest, OnlyOneHostIsAllowed) {
   GetProtectedMediaSources() = {};
   EXPECT_TRUE(GetProtectedMediaSources().public_addresses_only);
-  EXPECT_FALSE(Rebuild(Body("#EXTINF:4,\nhttps://a.example/m\n")));
+  const auto allowed = [](std::string_view host) {
+    return Rebuild(Body(base::StrCat({"#EXTINF:4,\nhttps://", host, "/m\n"})))
+        .has_value();
+  };
+  EXPECT_TRUE(allowed("audio-ak.spotifycdn.com"));
+  for (std::string_view host :
+       {"spotifycdn.com", "x.audio-ak.spotifycdn.com",
+        "audio-ak.spotifycdn.com.", "audio-ak.spotifycdn.com.a.example",
+        "audio-ak-spotifycdn.com", "audio-akp.spotifycdn.com",
+        "audio-fa.spotifycdn.com", "audio-ak-spotify-com.akamaized.net",
+        "open.spotify.com"}) {
+    EXPECT_FALSE(allowed(host)) << host;
+  }
 }
 
 }  // namespace

@@ -26,12 +26,15 @@
 #include "ararat/core/ararat_protected_media_user_agent.h"
 #include "base/base64.h"
 #include "base/command_line.h"
+#include "base/containers/extend.h"
+#include "base/containers/to_vector.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/logging.h"
+#include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/numerics/byte_conversions.h"
 #include "base/path_service.h"
@@ -43,8 +46,10 @@
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/synchronization/lock.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/scoped_logging_settings.h"
@@ -82,6 +87,7 @@
 #include "content/public/test/test_utils.h"
 #include "extensions/common/extension.h"
 #include "extensions/test/test_extension_dir.h"
+#include "net/base/data_url.h"
 #include "net/http/http_byte_range.h"
 #include "net/http/http_util.h"
 #include "net/socket/stream_socket.h"
@@ -92,6 +98,7 @@
 #include "services/media_session/public/mojom/media_session.mojom.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/network_switches.h"
+#include "third_party/re2/src/re2/re2.h"
 #include "ui/gfx/switches.h"
 #include "url/gurl.h"
 
@@ -234,6 +241,7 @@ struct Asked {
 struct Wire {
   std::vector<base::DictValue> reported;
   bool hold_states = false;
+  bool holds_the_key = false;
   std::string load_instead;
   base::TimeTicks last_state;
   base::TimeDelta longest_silence;
@@ -248,13 +256,14 @@ class WatchedPage : public ProtectedMediaPage,
         page_(CreateProtectedMediaPage(context, this)) {}
 
   void Post(const std::string& json) override {
-    if (wire_->load_instead.empty() || !json.contains("\"load\"")) {
-      page_->Post(json);
-      return;
+    base::DictValue message = *base::JSONReader::ReadDict(json, 0);
+    const std::string op = *message.FindString("op");
+    if (op == "load" && !wire_->load_instead.empty()) {
+      message.Set("url", wire_->load_instead);
     }
-    base::DictValue load = *base::JSONReader::ReadDict(json, 0);
-    load.Set("url", wire_->load_instead);
-    page_->Post(base::WriteJson(load).value());
+    if (!wire_->holds_the_key || !ActsAsFairPlay(op, message)) {
+      page_->Post(base::WriteJson(message).value());
+    }
   }
   void AnswerSegment(int task, std::optional<std::string> bytes) override {
     page_->AnswerSegment(task, std::move(bytes));
@@ -287,17 +296,59 @@ class WatchedPage : public ProtectedMediaPage,
   }
 
  private:
+  bool ActsAsFairPlay(const std::string& op, base::DictValue& message) {
+    const auto tell = [&](base::DictValue answer) {
+      answer.Set("generation", message.FindInt("generation").value());
+      if (const std::string* session = message.FindString("session")) {
+        answer.Set("session", *session);
+      }
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&WatchedPage::OnPageMessage,
+                                    weak_factory_.GetWeakPtr(),
+                                    base::WriteJson(answer).value()));
+    };
+    if (op == "load") {
+      std::string type, charset, playlist, uri;
+      CHECK(net::DataURL::Parse(GURL(*message.FindString("url")), &type,
+                                &charset, &playlist));
+      CHECK(re2::RE2::PartialMatch(playlist, "URI=\"(skd://[^\"]+)\"", &uri));
+      CHECK(re2::RE2::Replace(&playlist, "#EXT-X-KEY:.*\n", ""));
+      message.Set("url",
+                  base::StrCat({"data:application/vnd.apple.mpegurl;base64,",
+                                base::Base64Encode(playlist)}));
+      const std::u16string wide = base::ASCIIToUTF16(uri);
+      std::vector<uint8_t> request =
+          base::ToVector(base::U32ToLittleEndian(2 * wide.size()));
+      base::Extend(request, base::as_byte_span(wide));
+      tell(base::DictValue().Set("op", "needkey").Set(
+          "data", base::Base64Encode(request)));
+      return false;
+    }
+    if (op == "create" || op == "update") {
+      tell(base::DictValue()
+               .Set("op", "reply")
+               .Set("seq", message.FindInt("seq").value())
+               .Set("ok", true));
+      tell(op == "create" ? base::DictValue().Set("op", "message").Set(
+                                "data", base::Base64Encode(kMarker))
+                          : base::DictValue().Set("op", "keys").Set("usable",
+                                                                    true));
+    }
+    return op == "create" || op == "update" || op == "close" || op == "drop";
+  }
+
   const raw_ref<Wire> wire_;
   const raw_ptr<Client> client_;
   std::unique_ptr<ProtectedMediaPage> page_;
+  base::WeakPtrFactory<WatchedPage> weak_factory_{this};
 };
 
 class ProtectedMediaWebKitTest : public InProcessBrowserTest {
  public:
   ProtectedMediaWebKitTest() {
     features_.InitAndEnableFeature(kProtectedMedia);
-    server_.SetCertHostnames(
-        {"open.spotify.com", "media.example", "other.example"});
+    server_.SetCertHostnames({"open.spotify.com", "media.example",
+                              "other.example", "audio-ak.spotifycdn.com"});
     server_.RegisterRequestMonitor(base::BindRepeating(
         &ProtectedMediaWebKitTest::Record, base::Unretained(this)));
     server_.RegisterRequestHandler(base::BindRepeating(&Respond));
@@ -545,6 +596,10 @@ class ProtectedMediaWebKitTest : public InProcessBrowserTest {
             ? std::make_unique<net::test_server::DelayedHttpResponse>(
                   base::Seconds(3))
             : std::make_unique<net::test_server::BasicHttpResponse>();
+    if (path == "/refused") {
+      response->set_code(net::HTTP_FORBIDDEN);
+      return response;
+    }
     if (path == "/to-player") {
       response->set_code(net::HTTP_FOUND);
       response->AddCustomHeader("Location", kPlayer);
@@ -876,7 +931,7 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, RefusesWhatItCannotVouchFor) {
   } kCases[] = {
       {"a host that is not allowed",
        Playlist(2, "https://other.example/media.mp4"), false},
-      {"an unknown tag", Playlist(2, kMedia, "#EXT-X-GAP\n"), false},
+      {"an unknown tag", Playlist(2, kMedia, "#EXT-X-ARARAT-MARKER\n"), false},
       {"another playlist",
        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://media.example/a\n",
        false},
@@ -908,6 +963,8 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, RefusesWhatItCannotVouchFor) {
     Start(refused.playlist);
     ASSERT_TRUE(WaitForError());
     EXPECT_EQ(Run("return element.outcome"), "NotSupportedError");
+    EXPECT_FALSE(
+        Run("return element.error.message").ExtractString().contains(kMarker));
     EXPECT_EQ(AskedOutsideThePlayer() > before, refused.asks_the_server);
   }
   EXPECT_TRUE(For("https://other.example/media.mp4").empty());
@@ -1659,15 +1716,20 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, SaysHowThePagePlays) {
   EXPECT_TRUE(WaitForRecord(" state playing=1 second=0 played=0\n"));
   EXPECT_FALSE(Recorded().contains("stopped"));
   EXPECT_TRUE(content::ExecJs(tab(), "window.before = element"));
-  GetProtectedMediaSources().hosts = {};
-  Start(Playlist(6, "https://other.example/ARARAT-MARKER.mp4"));
+  content::ScopedAllowRendererCrashes allow;
+  content::ExecuteScriptAsync(
+      tab(), content::JsReplace(
+                 "start($1)",
+                 Playlist(6, "https://other.example/ARARAT-MARKER.mp4",
+                          "#EXT-X-ARARAT-MARKER\n")));
   EXPECT_TRUE(WaitForRecord(" source hls-data while-playing=1\n"));
+  EXPECT_TRUE(WaitForRecord(" playlist-line count=1 unknown-tag\n"));
   EXPECT_TRUE(WaitForRecord(" playlist-host count=7 other-host-1\n"));
   EXPECT_TRUE(WaitForRecord(" playlist accepted=0\n"));
+  EXPECT_TRUE(WaitForRecord(" stopped playlist\n"));
+  EXPECT_TRUE(Wait(10, [&] { return tab()->IsCrashed(); }));
   EXPECT_FALSE(Recorded().contains("MARKER"));
   EXPECT_FALSE(Recorded().contains("other.example"));
-  EXPECT_FALSE(Recorded().contains("stopped"));
-  EXPECT_TRUE(WaitForTime(Time()));
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, SaysWhatThePageAsksFor) {
@@ -1956,6 +2018,179 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest,
   EXPECT_TRUE(Wait(10, [&] { return other->IsCrashed(); }));
 }
 
+class ProtectedMediaOnePlayTest : public ProtectedMediaRecordedTest {
+ public:
+  ProtectedMediaOnePlayTest() {
+    GetProtectedMediaSources() = {};
+    wire_.holds_the_key = true;
+  }
+
+ protected:
+  static std::string AsSpotifySends(int clear) {
+    constexpr char kUrl[] = "https://audio-ak.spotifycdn.com/media.mp4";
+    const size_t size = Segment(0).size();
+    std::string text = base::StrCat(
+        {"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n"
+         "#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+         "#EXT-X-MAP:URI=\"",
+         kUrl, "\",BYTERANGE=\"", base::NumberToString(Init().size()),
+         "@0\"\n"});
+    for (int i = 0; i < 36; ++i) {
+      if (i == clear) {
+        text += "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://ARARAT-MARKER\","
+                "KEYFORMATVERSIONS=\"1\","
+                "KEYFORMAT=\"com.apple.streamingkeydelivery\"\n";
+      }
+      base::StrAppend(
+          &text, {"#EXTINF:", base::NumberToString(kSegmentSeconds),
+                  ",\n#EXT-X-BYTERANGE:", base::NumberToString(size), "@",
+                  base::NumberToString(Init().size() + i * size), "\n", kUrl,
+                  "\n"});
+    }
+    return text + "#EXT-X-ENDLIST\n";
+  }
+
+  void Press(int clear, std::string_view license = "/license") {
+    constexpr char kPress[] = R"({
+      const type = 'application/vnd.apple.mpegurl';
+      const element = document.createElement('audio');
+      window.element?.pause();
+      window.element = element;
+      element.seen = [];
+      element.canPlayType('audio/mp4; codecs="mp4a.40.2"');
+      const keys = new WebKitMediaKeys('com.apple.fps.1_0');
+      const sessions = new Map();
+      const certificate = fetch('/certificate').then((r) => r.arrayBuffer());
+      const sizeOf = ({byteLength}) =>
+          new Uint8Array(new Uint32Array([byteLength]).buffer);
+      element.addEventListener('webkitneedkey', async ({initData}) => {
+        const id = initData.slice(4 + 2 * 'skd://'.length);
+        const data = await new Blob([
+            initData, sizeOf(id), id, sizeOf(await certificate),
+            await certificate]).arrayBuffer();
+        element.webkitSetMediaKeys(keys);
+        const session = keys.createSession('audio/mp4', new Uint8Array(data));
+        sessions.set(session.sessionId, session);
+        session.addEventListener('webkitkeymessage', async (event) => {
+          const answer =
+              await fetch($2, {method: 'POST', body: event.message});
+          sessions.get(event.target.sessionId)
+              .update(new Uint8Array(await answer.arrayBuffer()));
+        });
+      });
+      element.addEventListener('canplay', () => element.play(), {once: true});
+      const source = document.createElement('source');
+      const blob = new Blob([$1], {type});
+      element.append(
+          Object.assign(source, {type, src: URL.createObjectURL(blob)}));
+    })";
+    ASSERT_TRUE(content::ExecJs(
+        tab(), content::JsReplace(kPress, AsSpotifySends(clear), license)));
+  }
+
+  bool WaitForThirtySeconds() {
+    return Wait(20, [&] {
+      return re2::RE2::PartialMatch(
+          Recorded(), " state playing=1 second=\\d+ played=3\\d\n");
+    });
+  }
+
+  static testing::AssertionResult HasInOrder(
+      std::string_view text,
+      std::initializer_list<std::string_view> lines) {
+    for (std::string_view line : lines) {
+      const size_t at = text.find(base::StrCat({" ", line}));
+      if (at == std::string_view::npos) {
+        return testing::AssertionFailure() << "no \"" << line << "\" in turn";
+      }
+      text.remove_prefix(at + line.size());
+    }
+    return testing::AssertionSuccess();
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaOnePlayTest, RecordsItFromPressToQuit) {
+  Press(3);
+  ASSERT_TRUE(WaitForRecord(" key key-request=1 usable=1 "));
+  EXPECT_TRUE(content::ExecJs(tab(), "element.playbackRate = 4"));
+  ASSERT_TRUE(WaitForThirtySeconds());
+  EXPECT_TRUE(content::ExecJs(tab(), "element.pause()"));
+  EXPECT_TRUE(WaitForRecord(" state playing=0 "));
+  chrome::AttemptExit();
+  RunUntilBrowserProcessQuits();
+  EXPECT_FALSE(View());
+  base::ThreadPoolInstance::Get()->FlushForTesting();
+  const std::string text = Recorded();
+  EXPECT_TRUE(HasInOrder(
+      text,
+      {"can-play probably audio/mp4 mp4a.40.2\n",
+       "webkit-keys made com.apple.fps.1_0\n", "source blob while-playing=0\n",
+       "plays blob application/vnd.apple.mpegurl\n", "blob-is-playlist yes\n"}))
+      << text;
+  EXPECT_TRUE(HasInOrder(
+      text,
+      {"playlist characters=",
+       "playlist-line count=36 EXT-X-BYTERANGE length@offset\n",
+       "playlist-line count=1 EXT-X-ENDLIST\n",
+       "playlist-line count=1 EXT-X-KEY METHOD=SAMPLE-AES URI=skd "
+       "KEYFORMATVERSIONS=1 KEYFORMAT=com.apple.streamingkeydelivery\n",
+       "playlist-line count=1 EXT-X-MAP URI=https BYTERANGE=length@offset\n",
+       "playlist-line count=1 EXT-X-MEDIA-SEQUENCE\n",
+       "playlist-line count=1 EXT-X-PLAYLIST-TYPE VOD\n",
+       "playlist-line count=1 EXT-X-TARGETDURATION\n",
+       "playlist-line count=1 EXT-X-VERSION\n",
+       "playlist-line count=36 EXTINF\n", "playlist-line count=1 EXTM3U\n",
+       "playlist-line count=36 uri https\n",
+       "playlist-host count=37 audio-ak.spotifycdn.com\n",
+       "playlist accepted=1\n", "key-request number=1 bytes=",
+       "session key-request=1 bytes=", "key-message bytes=",
+       "key-response bytes=", "key key-request=1 usable=1 code=0 system=0\n",
+       "state playing=1 second=3", "state playing=0 second=3", "ended left\n"}))
+      << text;
+  EXPECT_TRUE(HasInOrder(
+      text, {"encrypted skd\n", "webkitneedkey\n", "webkit-set-keys set\n",
+             "webkit-session made audio/mp4\n", "session made\n",
+             "generate-request made skd\n"}))
+      << text;
+  EXPECT_TRUE(text.contains(" lines=116 ")) << text;
+  EXPECT_TRUE(text.contains(" starts-with-request=1\n")) << text;
+  EXPECT_TRUE(text.contains(" segment whole=1 net=0 http=206 bytes=")) << text;
+  EXPECT_TRUE(text.contains(" play started\n")) << text;
+  EXPECT_FALSE(text.contains("stopped")) << text;
+  EXPECT_FALSE(text.contains(kMarker)) << text;
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaOnePlayTest, WrongPressesLeaveItJudged) {
+  Press(0);
+  ASSERT_TRUE(WaitForRecord(" key key-request=1 usable=1 "));
+  ASSERT_TRUE(WaitForTime(1));
+  EXPECT_TRUE(content::ExecJs(tab(), "element.pause()"));
+  EXPECT_TRUE(WaitForRecord(" state playing=0 "));
+  EXPECT_TRUE(content::ExecJs(tab(), R"(
+    element.playbackRate = 4;
+    element.play();
+    element.currentTime = 60;
+  )"));
+  ASSERT_TRUE(WaitForThirtySeconds());
+  Press(0);
+  ASSERT_TRUE(WaitForRecord(" key key-request=2 usable=1 "));
+  tab()->GetController().Reload(content::ReloadType::NORMAL, false);
+  EXPECT_TRUE(content::WaitForLoadStop(tab()));
+  content::ScopedAllowRendererCrashes allow;
+  Press(0, "/refused");
+  EXPECT_TRUE(WaitForRecord(" stopped refused\n"));
+  EXPECT_TRUE(Wait(10, [&] { return tab()->IsCrashed(); }));
+  const std::string text = Recorded();
+  EXPECT_TRUE(HasInOrder(
+      text, {"playlist accepted=1\n", "key key-request=1 usable=1 ",
+             "state playing=0 ", "state playing=1 ", "played=3",
+             "playlist accepted=1\n", "ended replaced\n",
+             "key key-request=2 usable=1 ", "ended closed\n",
+             "load reload=1 by-page=0\n", "playlist accepted=1\n",
+             "refused net=0 http=403\n", "stopped refused\n"}))
+      << text;
+}
+
 IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, LogsNoContents) {
   logging::ScopedVmoduleSwitches verbose;
   verbose.InitWithSwitches("*ararat*=9");
@@ -1973,13 +2208,6 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRecordedTest, LogsNoContents) {
       "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://ARARAT-MARKER\"\n";
   Start(Playlist(2, kNamed));
   ASSERT_TRUE(WaitForTime(1));
-  GetProtectedMediaSources().hosts = {};
-  Start(Playlist(2, kNamed, "#EXT-X-ARARAT-MARKER\n"));
-  ASSERT_TRUE(WaitForError());
-  EXPECT_FALSE(
-      Run("return element.error.message").ExtractString().contains(kMarker));
-  EXPECT_TRUE(WaitForRecord("unknown-tag"));
-  GetProtectedMediaSources().hosts = {"media.example"};
   Start(Playlist(2, kNamed, kNamedKey));
   ASSERT_TRUE(Wait(10, [&] { return Seen().contains("webkitneedkey"); }));
   content::ScopedAllowRendererCrashes allow;

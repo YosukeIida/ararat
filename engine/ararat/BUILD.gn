@@ -249,6 +249,7 @@ test("protected_media_browser_tests") {
     "//services/network/public/cpp",
     "//testing/gtest",
     "//third_party/blink/public/common",
+    "//third_party/re2",
     "//third_party/widevine/cdm:headers",
     "//ui/gfx:gfx_switches",
     "//url",

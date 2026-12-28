@@ -305,7 +305,7 @@ void ProtectedMediaDocument::CreatePlayer(
     record->Add("playlist", {{"accepted", rebuilt.has_value()}});
   }
   if (!rebuilt) {
-    if (record && !GetProtectedMediaSources().hosts.empty()) {
+    if (record) {
       record->Fail("playlist");
     }
     return;
