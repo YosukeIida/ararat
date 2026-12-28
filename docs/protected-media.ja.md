@@ -239,9 +239,10 @@ Compassの側の確認として，2026-12-01の手での確認の記録がある
 | `removeDataStoreForIdentifier:`が，使用中，未作成，削除済みの識別子に返す結果 | 段階4の最初に，Araratのアプリの中で確認する | 3.7節は，エラーの後に識別子の一覧で不在を確認する形なので，一覧が取得できれば成り立つ．一覧も取得できなければ止める |
 | WebKitがmacOSのNow Playingに自分を登録し，メディアキーがWebKitに直接届く | 登録する事は，段階2の検査の間のWebKitの記録で確認した．メディアキーでの動きは，段階3の後半と段階6で，再生中にメディアキーとコントロールセンターを操作して確認する．段階2のbrowser testでは，ownerのMacのほかのアプリの再生に影響するので，操作していない | ページの表示と音が食い違う．3.8節の同期は段階2で入れた |
 | スリープからの復帰後に，要素の状態と音が一致する | 段階6．再生中に1分スリープさせる | 同じく3.8節の同期を加える |
+| SpotifyのページがHLSとMSEのどちらを選ぶかの条件 | 段階3の前半．公開の資料には無かった．ページが何を尋ね，何を設定したかを，決めた語だけで記録する | 5.3節の差のうち，記録に出た問い合わせに関わる物から直す |
 | Spotifyが`ManagedMediaSource`，`navigator.vendor`，`window.chrome`を見るか | 段階7．5.2節の「不明」の項目を1つずつ外して再生する | 外せない項目はSafariの層に残す |
 | Chromiumのrendererの選択を，patchなしの条件付きfactoryに替えられる | 段階1．呼び出しの順は3.4節のとおり成り立つ．動作は偽の再生ページで分かる | Compassと同じpatch 3個に戻す |
-| ログイン，Service Worker，設定を有効にする前のキャッシュがある状態で，Spotifyのページが再生の経路を選ぶ | 段階3．確認用のユーザーの新しい状態で行う．設定を無効にしてSpotifyを一度使った後の状態と，普段のプロファイルでは，段階6まで行わない | 5.1節に，サイトデータの消去を案内する文を加える |
+| ログイン，Service Worker，設定を有効にする前のキャッシュがある状態で，Spotifyのページが再生の経路を選ぶ | 段階3．空のデータのディレクトリで行う．設定を無効にしてSpotifyを一度使った後の状態と，普段のプロファイルでは，段階6まで行わない | 5.1節に，サイトデータの消去を案内する文を加える |
 | 各サービスの利用規約が，Safariを名乗る再生を認めるか | 規約の本文をownerが読む | ownerの判断になる |
 
 ## 3. Araratの設計（音だけ）
@@ -273,10 +274,11 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | `ararat_protected_media_page.{h,mm}` | 再生ページのinterface（ヘッダー．段階1で作成した）と，その本物．非表示の窓，WKWebView，メッセージの往復，scheme handler，content rule list，WebKitのprocessの終了の検出 | `media/webkit/browser/webkit_player_page.{h,mm}` | 380行 |
 | `ararat_protected_media_page.inc` | 再生ページのHTMLとJavaScript．C++の文字列として読み込む．読み込みごとの`<video>`と旧式の鍵のsessionだけを持つ | `media/webkit/browser/webkit_player.html` | 240行 |
 | `ararat_protected_media_data.{h,mm}` | プロファイルごとのWebKitのdata storeと，その所有の記録．作成，削除待ち，削除（3.7節） | 新規 | 260行 |
-| `ararat_protected_media_renderer.{h,cc}` | renderer processの側の登録．文書の判定の問い合わせ，Safariの層の実行，鍵の方式の差し替え（`com.apple.fps`の定義を含む．初期化データは`skd`，コーデックはAAC），rendererとdemuxerとCDMのfactoryの登録 | `media/webkit/renderer/webkit_renderer_hooks.{h,cc}`，`safari_page.{h,cc}`，`webkit_cdm_factory.{h,cc}`，`fairplay_key_system_info.{h,cc}` | 380行 |
+| `ararat_protected_media_renderer.{h,cc}` | renderer processの側の登録．文書の判定の問い合わせ，Safariの層の実行，鍵の方式の差し替え（`com.apple.fps`の定義を含む．受け付ける問い合わせはCompassと同じ），記録の時だけのページの観察，rendererとdemuxerとCDMのfactoryの登録 | `media/webkit/renderer/webkit_renderer_hooks.{h,cc}`，`safari_page.{h,cc}`，`webkit_cdm_factory.{h,cc}`，`fairplay_key_system_info.{h,cc}` | 380行 |
 | `ararat_protected_media_demuxer.{h,cc}` | 読まないdemuxer．メタデータが届くまで初期化を待つ．browserへの接続を持ち，エラーをpipelineに報告する | `media/webkit/renderer/webkit_url_demuxer.{h,cc}`，`webkit_mse_relay.{h,cc}`の`Connection` | 300行 |
 | `ararat_protected_media_audio_renderer.{h,cc}` | `media::Renderer`．時刻の外挿（上限あり），シーク，buffering state | `media/webkit/renderer/webkit_renderer.{h,cc}` | 300行 |
 | `ararat_safari_page.inc` | Safariの層．5.2節の表のとおり．既存の`ararat_translation_script.inc`と同じく，C++の文字列として読み込む | `media/webkit/renderer/safari_page.js` | 420行 |
+| `ararat_safari_record.inc` | 記録の引数を付けた起動でだけ，Safariの層の後に実行する．ページが呼ぶ再生と鍵のAPIを観察し，7節の「記録に入る物」の行にする | 無し（新しく書く） | 130行 |
 
 段階2までに作成した物（表のうち`_data`のほかの全部）は，数えると3,709行，試験は3,979行である．段階1の後は2,735行と2,577行だった．ほかに，起動の引数の機能の指定を1つにまとめる`ararat_enabled_features.{h,cc}`を加えた（7節の「既定で無効」）．目標の合計の約4,000行には，段階4の`_data`（約260行）を加えると，少し超える見込みである．改訂の前の目標の約3,500行から増えた分は，プレイリストの再構成，区間の取得，data storeの所有の記録である．
 
@@ -284,10 +286,10 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 
 | Compassの物 | 扱い | 理由 |
 | --- | --- | --- |
-| `safari_page.js`の旧式のEMEの部分 | 写して，5.2節の行を直す | Spotifyのページから見える動作を保ち，AACと`skd`だけの鍵の方式で動かすため |
+| `safari_page.js`の旧式のEMEの部分 | 写して，5.2節の行を直す | Spotifyのページから見える動作を保ち，`skd`の鍵の要求だけで動かすため |
 | `webkit_url_demuxer.*` | 写して削る | 音だけなので，映像のstreamと音声トラックの選択を外す |
 | `webkit_cdm.*` | 書き直す | `cdm.init`と証明書の設定を外す．sessionの所属と世代の確認，上限，記録の制限を加える（3.6節，4.4節，4.5節） |
-| `fairplay_key_system_info.*` | 写して削る | `cenc`と`sinf`，映像のコーデックを外す |
+| `fairplay_key_system_info.*` | 写して削る | AC-3とE-AC-3を外す．受け付ける初期化データの種類（`cenc`，`sinf`，`skd`）とコーデックは，5.3節の理由で同じにする |
 | `webkit_player.html` | 書き直す | MSEの操作，標準のEMEのsession，バイト列の取得を外す．`<video>`を読み込みごとに作成する（3.6節） |
 | `webkit_player_page.mm` | 書き直す | 独自のschemeでのページの読み込み，`_registerURLSchemeAsSecure:`，`CAContext`を外す．区間のscheme handlerとcontent rule listを加える（4.1節） |
 | `webkit_player_impl.*`，`webkit_player_factory_impl.*` | 書き直す | MSEの操作，GPUへの登録，開発用の全MSEの経路を外す．検査，世代，区間の取得を加える |
@@ -306,7 +308,7 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 
 | patch | 触るファイル | 目的 | 追加の目標 | 159での適用 |
 | --- | --- | --- | --- | --- |
-| `protected-media-skd-init-data.patch` | `media/base/eme_constants.{h,cc}`，`media/cdm/cdm_type_conversion.cc`，`components/cdm/renderer/external_clear_key_key_system_info.cc`，`third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc`，`third_party/blink/renderer/modules/encryptedmedia/media_key_session.cc` | 初期化データの種類に`skd`を加える．ページに届く`encrypted`イベントの種類を，Compassと同じ`skd`にするためである．ページが渡す文字列の`skd`は，`generateRequest`で，hookが受け入れた時だけ認識する（5.1節） | 19行 | Compassの5個は適用できた．158と159でファイルは一致する．`media_key_session.cc`はCompassが触らないファイルで，Araratのhunkを159で書いた |
+| `protected-media-skd-init-data.patch` | `media/base/eme_constants.{h,cc}`，`media/cdm/cdm_type_conversion.cc`，`components/cdm/renderer/external_clear_key_key_system_info.cc`，`third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc`，`third_party/blink/renderer/modules/encryptedmedia/media_key_session.cc` | 初期化データの種類に`skd`と`sinf`を加える．`skd`は，ページに届く`encrypted`イベントの種類を，Compassと同じ`skd`にするためである．ページが渡す文字列の`skd`は，`generateRequest`で，hookが受け入れた時だけ認識する（5.1節）．`sinf`は，`com.apple.fps`についての問い合わせに答えるための名前だけで，`generateRequest`では，どの文書でも拒否する | 29行 | Compassの5個は適用できた．158と159でファイルは一致する．`media_key_session.cc`はCompassが触らないファイルで，Araratのhunkを159で書いた |
 | `protected-media-hls-demuxer-hook.patch` | `media/filters/demuxer_manager.{h,cc}` | Chromium自身のHLS demuxerの前に，埋め込み側のdemuxerを試す | 35行 | Compassの2個は適用できた．158と159でファイルは一致する |
 | `protected-media-renderer-hooks.patch` | `content/renderer/media/media_factory.cc`，`chrome/renderer/chrome_content_renderer_client.cc`，`chrome/renderer/BUILD.gn`，`media/mojo/clients/BUILD.gn` | rendererとCDMのfactoryを差し込むhook，鍵の方式の差し替え，Safariの層の実行 | 26行 | Compassの4個は適用できた．Araratのhunkは書き直すので，実装の時に確認する |
 | `protected-media-browser-hooks.patch` | `chrome/browser/chrome_browser_interface_binders.cc`，`chrome/browser/universal_web_contents_observers.cc`．段階4で`chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc`を加える | frameのMojoの窓口の登録，WebContentsの作成の通知．段階4で，メディアのライセンスの消去への参加 | 12行 | 1個目はCompassのpatchが適用できた．残りの2個はCompassが触らないファイルで，未確認である |
@@ -318,7 +320,7 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | Compassが同じ経路のために変更するChromiumのファイル | 21個 | 数えた |
 | その追加の行 | 空白行を除いて289行，空白行を含めて314行．削除は2行 | 数えた．`git apply --numstat`の値は314と2である |
 | Araratが触るファイル | 14個（Compassの21個から9個を外し，2個を加える）．段階4で1個を加えて15個になる | 段階2の実装で数えた |
-| Araratの追加の行 | 98行（削除は4行） | 段階2の実装で数えた（`git apply --numstat`） |
+| Araratの追加の行 | 108行（削除は4行） | 5.3節の修正の後に数えた（`git apply --numstat`） |
 | 下の「戻し方」を全部使った時のファイル | 20個 | 上限の見込み |
 
 Compassの21個から外す9個は次のとおりである．
@@ -548,6 +550,7 @@ Compassには，WebKitが自分で止まった時の処理が無い．メディ�
 | 再生ページのエラーの文字列を固定の番号に変え，操作の名前や番号を記録する | 文字列は渡さない．鍵のエラーの番号だけをbrowserに渡し，rendererには渡さない．記録は，記録の引数を付けた起動でだけ，専用のファイルに書く（4.4節） | rendererの動作は番号で変わらない．段階3で，ownerがDevToolsを使わずに，決めた項目だけを記録するため |
 | 検査を`--ararat-check`に加える | エンジンのunit testとbrowser test | 8.1節 |
 | 鍵の要求を，初期化データの照合だけでsessionに結び付ける | browserが付けた番号と，初期化データの両方で結び付ける | 同じ曲の読み込み直しでは，前後の初期化データが同じである（3.6節） |
+| `com.apple.fps`の問い合わせに，`skd`とAACだけを受け付ける | `cenc`，`sinf`，`skd`と，AVC，HEVC，AACを受け付ける．鍵のsessionは`skd`だけのままである | 本物のWebKitもCompassも，`cenc`か`sinf`だけの問い合わせと，映像を含む問い合わせを受け付ける．Araratだけが拒否すると，ページが「FairPlayは使えない」と判断する可能性がある（5.3節） |
 | `skd`の文字列を，どの文書でも初期化データの種類として認識する | `generateRequest`が，対象の文書のmain worldのスクリプトから，同じ文書のsessionに対して呼ばれた時だけ認識する．Blinkの`media_key_session.cc`のhookを，rendererが設定する．最初は`media/base/eme_constants.cc`の文字列の変換にhookを置いた．そこから分かるのは，呼び出し元ではなく，呼び出された関数の文書である．同じoriginの子のframeや，拡張機能のisolated worldが，対象の文書のsessionを呼ぶ場合を区別できなかったので，触るファイルを1個増やして移した | `generateRequest('skd', …)`の，拒否する場所，文言，Promiseの順，入力のコピー，利用の記録を，変更前と同じにするため |
 | タブの消音と音量0を，再生ページの`muted`と`volume`にそのまま反映する | 音量を1e-9（−180 dB）にする．`muted`は使わない | WebKitは，画面に出ないページで音の出ない要素を再生しない（2.1節）．消音中に曲が進まなくなる．−180 dBは，24ビットの出力の最小の段階（約−144 dB）より小さいので，音にならない |
 | 再生ページをWebKitにリンクして作成する | 最初の再生ページを作成する時に，WebKitを`dlopen`し，classを名前で取得する | リンクすると，機能が無効の起動でもWebKitが読み込まれる |
@@ -691,7 +694,7 @@ FairPlayの端末の識別は，プロファイルごとのWebKitのdata store�
 
 Compassは，`--v=1`の時，browserと再生ページの間のメッセージを全文で記録する（`webkit_player_page.mm:418`，`:439-440`）．鍵の要求と鍵の応答が入る．再生ページのエラーの文字列も，rendererでそのまま記録する（`webkit_mse_relay.cc:107-111`，`webkit_url_demuxer.cc:252-256`）．
 
-Araratは，次の4つをまとめて制限する．再生ページとのメッセージ，再生ページの例外，エラーの文字列，区間の取得の結果である．記録するのは，操作の名前，結果の番号，バイト数，世代の番号だけにする．再生ページのエラーの文字列は，browserで捨て，rendererには失敗した事だけを渡す．実装は，Chromiumの記録（標準エラーと`--vmodule`）には何も書かない．段階3のために，起動の引数で機能`AraratProtectedMediaRecord`を加えた時だけ，ユーザーデータのディレクトリの`protected-media-record.txt`に，決めてある語，数値，真偽値と，利用者によらず同じ区間のホスト名だけを書く（`ararat_protected_media_record.cc`．行の一覧は7節の「記録に入る物」）．その引数が無い起動では，記録する部分を作成しない．URL，初期化データ，鍵の要求，鍵の応答，プレイリストの内容は，どの詳細度の記録にも出さない．
+Araratは，次の4つをまとめて制限する．再生ページとのメッセージ，再生ページの例外，エラーの文字列，区間の取得の結果である．記録するのは，操作の名前，結果の番号，バイト数，世代の番号だけにする．再生ページのエラーの文字列は，browserで捨て，rendererには失敗した事だけを渡す．実装は，Chromiumの記録（標準エラーと`--vmodule`）には何も書かない．段階3のために，起動の引数で機能`AraratProtectedMediaRecord`を加えた時だけ，ユーザーデータのディレクトリの`protected-media-record.txt`に，決めてある語，数値，真偽値と，利用者によらず同じ区間のホスト名だけを書く（`ararat_protected_media_record.cc`．ページが渡した文字列は，rendererで語の表（`ararat_protected_media_sites.cc`）の番号に変え，表に無い物は`other`にするので，browserには文字列が届かない．行の一覧は7節の「記録に入る物」）．その引数が無い起動では，記録する部分を作成しない．URL，初期化データ，鍵の要求，鍵の応答，プレイリストの内容は，どの詳細度の記録にも出さない．
 
 Chromiumは，読み込みの時に，元のURLの先頭の約1,000バイトをMediaLogに入れる（`web_media_player_impl.cc` 159:944，`media/base/media_log_events.cc` 159:13-19）．`data:`のプレイリストでは，先頭の区間のURLが入る場合がある．これは，全部のサイトのメディアのURLに対するChromiumの今の動作であり，この設計が加える物ではない．メモリの中の記録（`chrome://media-internals`とDevToolsのMediaの画面）で，ディスクへの保存は確認していない．patchを増やさないために，変更しない．段階2の検査で，検査用の識別の文字列がAraratの記録に出ない事を確認する時，MediaLogは対象から外し，この理由を検査に書く．DCHECKが有効なbuildは，同じURLを`DVLOG`にも渡す（`web_media_player_impl.cc` 159:749）．配布するbuildはDCHECKが無効なので出ない．段階2の検査は，DCHECKが無効なbuildで行う．
 
@@ -765,7 +768,7 @@ Compassは，Safariのページで，Blinkの`AudioVideoTracks`をprocess全体�
 
 ### 5.2 `safari_page.js`の行ごとの扱い
 
-「必要」は，Compassの記録か，1.2節の経路から，Spotifyの再生に使われると分かる項目である．「不要」は，コードから，Spotifyの経路で実行されないと分かる項目である．「不明」は，Spotifyのページが見るかどうかを，接続せずに判断できない項目である．「書き直す」は，Araratの鍵の方式（初期化データは`skd`，コーデックはAAC）と3.6節の決まりに合わせて変える項目である．
+「必要」は，Compassの記録か，1.2節の経路から，Spotifyの再生に使われると分かる項目である．「不要」は，コードから，Spotifyの経路で実行されないと分かる項目である．「不明」は，Spotifyのページが見るかどうかを，接続せずに判断できない項目である．「書き直す」は，鍵のsessionが`skd`だけである事と，3.6節の決まりに合わせて変える項目である．
 
 | 行 | 内容 | 扱い | 理由 |
 | --- | --- | --- | --- |
@@ -777,7 +780,7 @@ Compassは，Safariのページで，Blinkの`AudioVideoTracks`をprocess全体�
 | 74-92 | `getStartDate()`，`fastSeek()` | 不明．入れる | Prime Video用と書かれている．本物のSafariには存在する |
 | 94-100 | 旧式のEMEの入口と，`requestMediaKeySystemAccess`の保持 | 必要 | Spotifyは`WebKitMediaKeys`だけを使う（commit 5e4182ce） |
 | 101 | `setMediaKeys`の保持 | 不要．削る | 3.6節の決まり7で呼ばなくなる |
-| 103-110 | 内部で要求するMediaKeysの構成 | 書き直す | 映像のコーデック（AVC，HEVC）を含むので，AACだけの鍵の方式では要求全体が拒否される（`third_party/blink/renderer/platform/media/key_system_config_selector.cc` 159:589-594，`:831-846`）．初期化データは`skd`だけ，音声はAACだけ，映像は指定しない構成にする |
+| 103-110 | 内部で要求するMediaKeysの構成 | 書き直す | 鍵のsessionは`skd`の音だけなので，初期化データは`skd`だけ，音声はAACだけ，映像は指定しない構成にする |
 | 112-115 | `createSession`が受け付ける型 | 必要 | ページが`createSession`と`isTypeSupported`に渡す |
 | 117-157 | 鍵の方式の判定，イベントの属性，バイト列の補助 | 必要 | 旧式のsessionとイベントが使う |
 | 159-163 | 初期化データの種類の記録（`needKeyTypes`，`keyOf`） | 削る．387行の参照も一緒に削る | 定義だけを削ると，`forwardNeedKey`が387行で例外になり，`webkitneedkey`が1度も届かない．種類は`skd`だけなので，記録が不要である |
@@ -796,6 +799,56 @@ Compassは，Safariのページで，Blinkの`AudioVideoTracks`をprocess全体�
 
 最初の実装には，「必要」「書き直す」「不明」を入れる．段階7で「不明」を1つずつ外し，再生が変わらない項目を削除する．
 
+### 5.3 本物のWebKitとCompassとの差（2026-12-28）
+
+段階3の1回目の前半では，`data:`のHLSではなく`blob:`（MSE）が設定された．ページがどちらを選ぶ条件は，公開の資料に無く，不明である．そこで，対象の文書がページに見せる値を，同じMacのWebKit（macOS 27.2のWKWebView）と比べた．AraratとWebKitの列は，手元の偽のページで152項目を読んだ結果である．Compassの列は，commit 647cb87eのコードを読んだ結果で，動かしていない．Safariのアプリそのものでは計測していない．「直した」と書いた項目は，直した後にもう一度読み，WebKitと同じ答えになった事を確認した．Araratの起動の形は，段階3と同じ（2つの機能，`--use-mock-keychain`，空の`CFFIXED_USER_HOME`）である．
+
+| 見せる物 | WebKit | Ararat | Compass | hlsの選択を外しうるか |
+| --- | --- | --- | --- | --- |
+| `requestMediaKeySystemAccess('com.apple.fps')`で，初期化データが`cenc`だけか`sinf`だけ | 受け付ける | 拒否した．WebKitと同じに直した | 受け付ける | 外しうる．FairPlayが使えないと判断される |
+| 同じ問い合わせに，映像（AVC）を加えた物 | 受け付ける | 拒否した．WebKitと同じに直した | 受け付ける | 外しうる．同上 |
+| 同じ問い合わせで，初期化データの種類を書かない物 | 拒否する | 受け付ける | 受け付ける（同じChromiumの処理） | 外しにくい．受け付ける側の差である |
+| 同じ問い合わせで，`contentType`がHLSの物 | 受け付ける | 拒否する | 拒否する見込み（Chromiumのコンテナの判定は変えていない） | 不明．Compassと同じなので優先度は低い |
+| `mediaCapabilities.decodingInfo`に`com.apple.fps`を付けた物 | `supported`は真 | 音の`skd`は真，`sinf`は偽だった（1行目の修正で真になる） | 映像も受け付けるpatchがある（`patches/third_party-blink-renderer-modules-media_capabilities-media_capabilities.cc.patch`） | 音では外しにくい．記録で見る |
+| `com.widevine.alpha`，`com.microsoft.playready` | 拒否する | 拒否する | 拒否する | 差は無い |
+| `WebKitMediaKeys`の作成（`com.apple.fps`，`.1_0`，`.2_0`，`.3_0`） | 作成できる | 作成できる．文字列にすると`[object Object]`になる | 同じclassなので`[object Object]`になる | 外しにくい |
+| `WebKitMediaKeys.isTypeSupported` | HLS，MP4，`audio/mpeg`に真 | `audio/mpeg`だけ偽 | `audio/mpeg`だけ偽（`safari_page.js:112-115`） | 外しにくい |
+| `canPlayType`のHLS | `maybe`，コーデック付きは`probably` | 同じ | Chromiumの値のまま | 差は無い |
+| `MediaSource`と`ManagedMediaSource`の`isTypeSupported` | AAC，AVCに真．FLACとOpusのMP4に偽，E-AC-3に真 | AAC，AVCに真．FLACとOpusのMP4に真，E-AC-3に偽 | FLACとOpusはChromiumの値のまま．E-AC-3は，OSが対応すれば真（`patches/media-media_options.gni.patch`） | FLACは不明．真なので，MSEでのFLACを選ぶ理由になりうるが，Compassも同じである |
+| `HTMLMediaElement.audioTracks`，`videoTracks` | ある | 無い | ある（`safari_page.cc:42-48`） | 外しうる．根拠は無い．5.1節の理由で，ownerが決める |
+| User-Agent，`navigator.vendor`，`platform`，`window.chrome` | Safariの値，`chrome`は無い | 同じ | 同じ | 差は無い |
+| `navigator.userAgentData` | 無い | ある（ブランドは空） | ある（同じChromiumの処理） | 不明．Compassと同じなので優先度は低い |
+| `Sec-CH-UA`のヘッダー | 送らない | 送らない（browser testで確認） | 送らない | 差は無い |
+| `navigator.connection`，`keyboard`，`bluetooth`，`usb`，`getBattery`，`deviceMemory` | 無い | ある | ある（消す処理が無い） | 不明．同上 |
+| `webkitShowPlaybackTargetPicker`，`WebKitPlaybackTargetAvailabilityEvent`，`GestureEvent`，`webkitSupportsPresentationMode` | ある | 無い | 無い（加える処理が無い） | 不明．同上 |
+
+どの文書で働くかは，次のとおりであった．
+
+| 場所 | User-Agent | Safariの層，`WebKitMediaKeys`，`ManagedMediaSource`，`com.apple.fps` |
+| --- | --- | --- |
+| `https://open.spotify.com`のトップの文書 | Safari | 働く |
+| その中の，`open.spotify.com`と`accounts.spotify.com`のiframe | Safari | 働かない．`navigator.vendor`は`Google Inc.`で，`com.apple.fps`は拒否する．Widevineは，同じoriginのiframeでは使え，`accounts.spotify.com`のiframeでは，`allow`の指定が無いので`SecurityError`になる |
+| その中の，別サイトのiframe | Chromium | 働かない |
+| その文書のdedicated worker | Safari | 働かない（workerに`<video>`とEMEは無い） |
+| 一覧の外のトップの文書 | Chromium | 働かない |
+
+DevToolsの接続の前後で，152項目の値は変わらなかった．`--use-mock-keychain`は，ChromiumのCookieなどの暗号化の鍵だけを変え，WebKitには渡らない．空の`CFFIXED_USER_HOME`でも，非永続のdata storeのWKWebViewは動き，段階2の再生の検査も通る．永続のdata storeとの組み合わせは確認していない（2.1節の6）．
+
+Compassとの差を，1回目の結果の原因になりうる順に並べる．
+
+| 順 | 差 | 扱い |
+| --- | --- | --- |
+| 1 | `com.apple.fps`の問い合わせで，`cenc`か`sinf`だけの物と，映像を含む物を，Araratだけが拒否した | 直した．WebKitとCompassの両方と違い，拒否の側の差だからである．Spotifyがこの形で尋ねるかは不明で，`key-system`の行で分かる |
+| 2 | `AudioVideoTracks`を，Compassは有効にし，Araratは有効にしない | 直さない．5.1節の理由で，ownerが決める |
+| 3 | Safariを名乗る範囲が，Compassは`spotify.com`全部，Araratは`open.spotify.com`だけである．ログインの画面をChromiumとして使った後に，プレイヤーをSafariとして使う | 直さない．ownerが決めた範囲である |
+| 4 | 同じprocessのiframeに，CompassはSafariの層を入れ，Araratは入れない | 直さない．iframeの再生は`frame-source`の行で分かる |
+| 5 | `MediaKeys.setServerCertificate`を，Compassは受け付け，Araratは偽を返す | 直さない．使ったかは`certificate`の行で分かる |
+| 6 | `mediaCapabilities.decodingInfo`の，映像を含むFairPlayの問い合わせ | 直さない．`decoding-info`の行で分かる |
+| 7 | E-AC-3とAC-3を，Compassは受け付け，Araratは拒否する | 直さない．Spotifyの音の形式ではない．`type-supported`の行で分かる |
+| 8 | Prime Videoとdiscovery+が保存した値を消す処理，内部のMediaKeysの構成，Blinkの`setMediaKeys`の呼び出し | 直さない．方式の選択の前に，Spotifyのページからは見えない |
+
+記録に無い事が2つ残る．ページがこのほかの値（`userAgentData`など）を読んだ事と，サーバーが方式を決めている事は，記録からは分からない．
+
 ## 6. 映像を加える時の追加
 
 今は作成しない．加える時に増える物を一覧にする．
@@ -803,7 +856,7 @@ Compassは，Safariのページで，Blinkの`AudioVideoTracks`をprocess全体�
 | 種類 | 増える物 | 159での適用 |
 | --- | --- | --- |
 | MSEの中継 | `media/filters/chunk_demuxer.{h,cc}`のpatch（追加129行），`webkit_mse_relay.*`の観察者と保存，再生ページのMSEの操作，バイト列の受け渡し | 適用できた |
-| CDMとrenderer | `media/base/cdm_context.{h,cc}`（43行），`web_media_player_impl.cc`（17行），`pipeline_impl.cc`と`demuxer.{h,cc}`（14行），`sinf`の初期化データ，標準のEMEのsession，要素へのMediaKeysの関連付け（3.6節の決まり7を外す） | 適用できた |
+| CDMとrenderer | `media/base/cdm_context.{h,cc}`（43行），`web_media_player_impl.cc`（17行），`pipeline_impl.cc`と`demuxer.{h,cc}`（14行），`sinf`の鍵の要求，標準のEMEのsession，要素へのMediaKeysの関連付け（3.6節の決まり7を外す） | 適用できた |
 | 映像の合成 | `components/viz/service/display/`の5個と`display_embedder/output_presenter_gl.cc`（計200行），`ui/accelerated_widget_mac/`の3個（57行），`ui/gl/ca_renderer_layer_params.h`（4行），`chrome/gpu/`の2個（18行），`ui/external_layer/`（約300行） | 適用できた．先行のレビューでは，このうち6個が158.0.8127.107に適用できなかった |
 | サイトの対応 | MediaCapabilitiesのpatch（8行），frameの数の報告，`media_options.gni`のAC-3（6行），Safariの層の残り，サイトごとの確認 | 適用できた |
 | 非公開のAPI | `CAContext`と`CALayerHost`（Chromiumが既に使っている），`_setWindowOcclusionDetectionEnabled:`．映像は，画面に出ている窓と描画が必要なので，音だけの構成では足りない見込みである | 未確認 |
@@ -821,14 +874,14 @@ Araratの描画（C1，タブのviewをページのカードに置く方式．`d
 
 ## 7. 実装の順
 
-「Spotifyが鍵を出すか」を，段階3で確認する．それより前に必要な物は，段階0から段階2と，下の「段階3の前に満たす条件」である．永続のdata store，消し方，設定の画面，通知の文は，段階3の後に作成する．段階3は非永続のdata storeで行うので，WebKitの側に残る物は無い．Chromiumの側に残る物（Spotifyのログインとページのデータ）は，段階3のためだけに作成するmacOSのユーザーのホームフォルダの中に限る．
+「Spotifyが鍵を出すか」を，段階3で確認する．それより前に必要な物は，段階0から段階2と，下の「段階3の前に満たす条件」である．永続のdata store，消し方，設定の画面，通知の文は，段階3の後に作成する．段階3は非永続のdata storeで行うので，WebKitの側に残る物は無い．Chromiumの側に残る物（Spotifyのログインとページのデータ）は，段階3のためだけに作るデータのディレクトリの中に限る．
 
 | 段階 | 内容 | 合格条件 | アカウント | 止める条件 |
 | --- | --- | --- | --- | --- |
 | 0 | Chromium 159への更新が済んだエンジンで，4つのpatchの枠だけを入れる．hookは未設定のままにする | buildが通る．hookが未設定の時，既存の検査の結果が変わらない | 不要 | vizに触る必要が出る．patchのファイルが15個を超えた時は，止めずに，増えた理由と範囲を報告する |
 | 1 | Chromiumの側の全部．User-Agent，Safariの層，鍵の方式，URL用のdemuxer，renderer，Mojoの窓口，CDM，世代，上限，記録の制限．再生ページは，検査の時だけ使う偽の物（WKWebViewを使わず，通知と応答を検査が指示する）にする | 下の「段階1の合格条件」 | 不要 | 一覧の外の文書に変化が出て，1日で直らない |
 | 2 | 本物の再生ページ（非永続のdata store），プレイリストの再構成，区間の取得，content rule list．手元のサーバーの，暗号化していないHLSと，`skd`の鍵のタグを持つHLSを再生する | 下の「段階2の合格条件」 | 不要 | 画面に出さない窓でも，画面の外の窓でも，`_setWindowOcclusionDetectionEnabled:`を使っても音が続かない．WebKitからのhttpかhttpsの接続を0件にできない．手元のアドレスかプロキシ経由の接続に，HTTPの要求が届くのを止められない |
-| 3 | ownerが，Developer IDで署名したbuildと，この確認のために用意したアカウントで行う．この確認のためだけに作成したmacOSの標準ユーザーでログインして行い，プロキシは使わない．確認の後に，そのユーザーをホームフォルダごと消す．前半は記録だけで，2.2節の形（タグの名前，範囲の書き方，区間の数，URLのホスト名）を，記録の引数を付けたbuildが自分で書き，WebKitには渡さない．後半は，構文と許可するホストを確定したbuildで，1曲を再生し，`createSession`のデータが鍵の要求の初期化データで始まるか（真偽値）も記録する．手順は下の「段階3の手順」 | 同じ曲を，シークせず，曲送りせずに30秒再生する．鍵が使える状態の通知が届き，10秒を過ぎても実際の音が続く | 必要 | ライセンスサーバーが鍵の要求を拒否する．ログインで追加の確認か制限が出る．どちらの場合も，同じアカウントで再試行しない |
+| 3 | agentが，Developer IDで署名したbuildを，普段とは別のデータのディレクトリで開き，ownerが，この確認のために用意したアカウントでログインと再生だけを行う．プロキシは使わない．確認の後に，そのディレクトリを消す．前半は記録だけで，2.2節の形（タグの名前，範囲の書き方，区間の数，URLのホスト名）を，記録の引数を付けたbuildが自分で書き，WebKitには渡さない．後半は，構文と許可するホストを確定したbuildで，1曲を再生し，`createSession`のデータが鍵の要求の初期化データで始まるか（真偽値）も記録する．手順は下の「段階3の手順」 | 同じ曲を，シークせず，曲送りせずに30秒再生する．鍵が使える状態の通知が届き，10秒を過ぎても実際の音が続く | 必要 | ライセンスサーバーが鍵の要求を拒否する．ログインで追加の確認か制限が出る．どちらの場合も，同じアカウントで再試行しない |
 | 4 | 永続のdata store，所有の記録，プロファイルの削除，閲覧データの消去（3.7節） | 指定したデータが消え，対象でないプロファイルと，期間より前にしか使っていないdata storeが残る．2時間前から再生中のdata storeが，「直近の1時間」の消去で消える．複製したユーザーデータのディレクトリで起動しても，元のdata storeが残る．削除の途中の終了の後，次の起動で削除が完了する．WebKitの失敗と，所有の記録を失った状態が，Araratの画面の失敗の表示まで届く | Spotifyの端末の識別の確認にだけ必要 | 削除の後にdata storeのディレクトリが残り，再試行でも消えない |
 | 5 | 設定の切り替え，再生用のデータを全部消す操作（3.7節），通知の文，Site controls | 理由ごとの文が表示される．設定を切ると，サイトの動作が今と同じに戻る．全部消す操作の後，所有の記録を失った状態が解ける | 不要 | なし |
 | 6 | ownerが，同じアカウントで行う．1時間の連続の再生，曲送り，シーク，再起動の後の再生，4.2節の状態，クラッシュ | 下の「段階6の合格条件」 | 必要 | 制限が出る．1時間のうちに止まり，原因がSpotifyの側にある |
@@ -839,7 +892,7 @@ Araratの描画（C1，タブのviewをページのカードに置く方式．`d
 
 | 失敗の場所 | 進み方 |
 | --- | --- |
-| Spotifyのページが`data:`のHLSを設定しない | Safariとして扱われていない．5.1節の範囲と5.2節の項目を見直す．見直しても変わらなければ止める |
+| Spotifyのページが`data:`のHLSを設定しない | 「前半の判定」の(a)から(d)で場所を決め，5.1節の範囲，5.2節の項目，5.3節の差を見直す．見直しても変わらなければ止める |
 | `webkitneedkey`が届かない，またはWebKitが鍵の要求を作成しない | 非永続のdata storeが原因の可能性がある．段階4を先に実装し，永続のdata storeで再実行する |
 | ライセンスサーバーが拒否する | 止める |
 | 区間の取得が失敗する | 結果の番号で分ける．CORSの失敗なら，CDNが許可を出していない（2.2節）．プロキシなら，プロキシを使わない接続でやり直す |
@@ -855,7 +908,7 @@ Araratの描画（C1，タブのviewをページのカードに置く方式．`d
 | 区間の受け渡し | 範囲はbrowserが決め，応答の範囲と長さを検査する．取り消されたtaskには何も返さない（4.1節の4と5） | 2 |
 | 鍵の要求の対応 | 現在の世代の鍵の要求に，番号と初期化データの両方で当てはまらないsessionを作成しない（3.6節の決まり8） | 1 |
 | User-Agent | 一覧の外のホストへの，トップレベルとiframeのnavigationで，SafariのUser-Agentを送らない．一覧の中から外への，POSTのままの転送は止める（5.1節） | 1 |
-| ディスクに残さない | WebKitは非永続のdata storeだけを使い，アプリを終了すると消える．区間は，ChromiumのHTTPキャッシュに入れない．段階3は，この確認のためだけに作成したmacOSのユーザーで行い，後でホームフォルダごと消す | 2，3 |
+| ディスクに残さない | WebKitは非永続のdata storeだけを使い，アプリを終了すると消える．区間は，ChromiumのHTTPキャッシュに入れない．段階3は，この確認のためだけに作るデータのディレクトリで行い，後で消す | 2，3 |
 | 記録 | 内容を記録に出さない（4.4節）．段階3の記録は，決めた項目だけをbuildが書く（7節の「記録に入る物」） | 1，3の前 |
 | 最初の失敗で止める | 記録を付けた起動では，最初の失敗で，全部のSpotifyのページの世代，session，待っている要求，再生ページを終え，ページのprocessを終了させる．その後の読み込み，sessionの作成，鍵の応答は拒否する（「最初の失敗で止まる仕組み」） | 3の前 |
 | 上限 | 4.5節の表 | 1 |
@@ -900,7 +953,7 @@ Araratの描画（C1，タブのviewをページのカードに置く方式．`d
 | Araratの窓での終了 | macOS 27のVMでは，⌘Qとプロファイルの削除を確認した（下の「段階3の前の結果」）．macOS 26.4では確認していない | 段階5の前に，VMの検査で行う |
 | ライセンスの応答を待つ間の終了 | 手元では，本物の証明書とライセンスサーバーが無いので，鍵の要求がページに届いた後，応答を待つ状態を作成できない | 段階6 |
 | システム設定のプロキシ | Macの設定を変える必要があるので，検査していない．固定，PAC，プロファイル，拡張機能の設定と同じ判定を通る | 公開の前に，VMで行う |
-| macOSの診断の記録 | 異常終了の記録（`~/Library/Logs/DiagnosticReports`）に，URLや鍵の要求の中身が入らないかは確認していない．段階3では，確認用のユーザーのホームフォルダにでき，agentに渡さずに消す | 段階6 |
+| macOSの診断の記録 | 異常終了の記録（`~/Library/Logs/DiagnosticReports`）に，URLや鍵の要求の中身が入らないかは確認していない．段階3では，ownerの普段のホームフォルダにでき，自動では消えない | 段階6 |
 
 ### 段階2の合格条件
 
@@ -974,198 +1027,91 @@ lsof -nP -a -i -p <上のpid>
 
 ### 段階3の手順
 
-ownerが，この確認のためだけに作るmacOSのユーザー（管理者でない「通常」のユーザー．以下「確認用のユーザー」）で行う．普段のユーザーのAraratのデータ，Keychain，プロファイルは，別のユーザーの物なので使われない．Spotifyのアカウントも，この確認のために用意した物（以下「確認用のアカウント」）だけを使う．後始末は，確認用のユーザーをホームフォルダごと消す事である．
+agentが，普段のAraratとデータの場所を分けた，確認用のAraratを開く．ownerは，この確認のために用意したSpotifyのアカウントでのログインと，再生だけを行う．その後にagentが記録を読み，下の表で判定する．agentは，Spotifyのページを操作しない．
 
-守る事は4つである．
+守る事は3つである．
 
-- 手順は1回ずつ行う．「違った時」に当てはまったら，やり直さず，次の「終わり方」に進む．設定，手順，アカウントを変えて試し直さない．
-- agentに伝えるのは，判定の表の「伝える語」と，手順に「伝える」と書いた語と数値だけである．記録のファイルは写さず，確認用のユーザーの画面で読み，伝える語を紙に書く．アカウントの名前，メールアドレス，曲名，画面の写真，URLは伝えない．agentは，Spotifyへの接続，ログイン，再生を行わない．
-- DevToolsを使わず，拡張機能を入れない．拡張機能が遮断した通信も，ライセンスの拒否と数えて止まるためである．
-- Keychainのパスワードを求める画面，「Ararat couldn’t open Safe Storage」の画面，Apple Accountへのサインインを求める画面が出たら，何も入力せず，「Quit」か「キャンセル」で閉じて，終わり方に進む．「Retry」は押さない．
+- 再生ボタンを押すのは，前半と後半で1回ずつである．音が出なくても，押し直さず，ページを読み込み直さない．
+- 追加の確認，画像の確認，制限の通知が出たら，そこで止める．同じアカウントで試し直さない．
+- DevToolsを開かず，拡張機能を入れない．拡張機能が遮断した通信も，ライセンスの拒否と数えて止まるためである．DevToolsを開くと，記録に`devtools`の行が出る．
 
-**終わり方**（「違った時」に進む先）
-
-- 手順1から4で止めた時：手順20だけを行う．
-- 手順5から18で止めた時：手順19と20を行う．
-- 手順11と18で止めた時に伝える語は，判定の表で決まる．ほかの手順で止めた時は，手順の番号と，当てはまった「違った時」の語を伝える．Araratを起動した後なら，手順19の前に記録を見て，`stopped`の行があれば，その後の語も伝える．
-
-**記録を見る**：以下で「記録を見る」と書いた時は，確認用のユーザーのターミナルで，次を実行する．今の起動の記録だけが出る．
+確認用のAraratは，次の命令で開く．`T`は，この確認だけに使う空のディレクトリである．
 
 ```sh
-tail -r ~/Library/Application\ Support/*/protected-media-record.txt | sed '/ started /q' | tail -r
+T="$PWD/.scratch/protected-media"; mkdir -p "$T/home"
+CFFIXED_USER_HOME="$T/home" "<確認用のArarat.app>/Contents/MacOS/Ararat" \
+  --user-data-dir="$T/profile" --ararat-db="$T/workspace.sqlite" --use-mock-keychain \
+  --enable-features=AraratProtectedMedia,AraratProtectedMediaRecord
 ```
 
-**確認用のユーザーからログアウトする**：手順12と19で行う．アップルメニューの「“ararat-trial”をログアウト…」を選び，「再ログイン時にウインドウを再度開く」をオフにして，ログアウトする．ターミナルが確認を出したら，「プロセスを終了」を押す．進まない時は，option＋command＋escでAraratを強制終了し，もう一度ログアウトする．ファストユーザスイッチで戻るだけでは，確認用のユーザーを消せない．
-
-**agentが手順1の前に用意する物**：確認用のユーザーからは，普段のユーザーのファイルもクリップボードも使えない．そのため，agentは，`/Users/Shared/ararat-trial`を作り，署名と公証をした確認用の`Ararat.app`と，この節の写し`steps.md`を置く．`steps.md`の先頭には，エンジンの版（`(ararat …)`の中まで）と`CDHash`を書く．確認用のユーザーは，どちらも読むだけである．写しは次の命令で作る．
-
-```sh
-sed -n '/^### 段階3の手順/,/^### 段階6の合格条件/p' docs/protected-media.ja.md
-```
-
-#### 準備（普段のユーザー）
-
-1. **決めて，確認する**
-   - する事：「ownerが決める事」の6（アカウント），7（規約），9（WARP）を決める．ターミナルで，次の2つを1つずつ実行する．
-
-     ```sh
-     find /Library/Managed\ Preferences -iname '*ararat*'
-     ```
-
-     ```sh
-     tmutil destinationinfo
-     ```
-
-   - 見える物：1つ目は，何も出ない（Araratへの管理設定が無い）．2つ目は，`tmutil: No destinations configured.`が出る（Time Machineの保存先が無い）．
-   - 違った時：始めない．終わり方に進む．
-2. **接続と音を整える**
-   - する事：WARPを，9で決めた状態にする．Macの音量を小さくする．ターミナルで`scutil --proxy`を実行する．
-   - 見える物：`Enable : 1`で終わる行が無い．後半が終わるまで，WARPを入れたり切ったりしない．
-   - 違った時：始めない．終わり方に進む．プロキシを使う接続では，この確認を行わない．
-3. **録画，画面共有，ほかのアプリを止める**
-   - する事：画面収録と，画面を録画するアプリを止める．システム設定の「一般」の「共有」で，「画面共有」と「リモートマネージメント」をオフにする．普段のユーザーで動いているAraratと，音楽や動画のアプリを終了する．agentが動いているターミナルは，そのままでよい．
-   - 見える物：「画面共有」と「リモートマネージメント」がオフである．メニューバーに，録画中か共有中の印が無い．Dockで，終了したアプリに起動中の印が無い．手順20まで，この状態を変えない．
-   - 違った時：始めない．終わり方に進む．
-4. **確認用のユーザーを作る**
-   - する事：システム設定の「ユーザとグループ」で「ユーザを追加…」を押し，種類が「通常」のユーザーを作る．名前は`ararat-trial`にする．
-   - 見える物：一覧に`ararat-trial`が「通常」で出る．
-   - 違った時：「管理者」になっていたら，そのユーザーを消して作り直す．作れなければ，終わり方に進む．
+記録は`$T/profile/protected-media-record.txt`にできる．`--use-mock-keychain`では，Cookieの暗号化の鍵が固定の値になるので，`T`にあるログインの情報は守られていない．終わったら`T`を消す．
 
 #### 前半（鍵を求めずに，再生の方式を見る）
 
 許可するメディアのホストの一覧が空のbuildを使う．どのプレイリストもbrowserが拒否し，WebKitには何も渡らず，鍵の要求も起きない．
 
-5. **ログインして，この手順を開く**
-   - する事：先に，下の命令を紙に書く．メニューバーかコントロールセンターの「ファストユーザスイッチ」で`ararat-trial`を選び，ログインする（項目が無ければ，システム設定の「メニューバー」で表示する）．普段のユーザーは，動いているagentが終わるので，ログアウトしない．設定の案内が出たら，Apple Accountは「あとで設定」を選び，ほかも後回しにする．ターミナルで，紙に書いた命令を実行する．
+| 順 | する人 | する事 | 確認する事 |
+| --- | --- | --- | --- |
+| 1 | agent | `scutil --proxy`を実行し，確認用のAraratを開く | プロキシが無い．記録に`started engine=`が1行だけあり，buildした版と同じである |
+| 2 | owner | `https://open.spotify.com/`を開き，ログインする．プレイヤーが出たら，曲を1つ選べる画面まで進み，10秒間，何も押さない | 追加の確認が出ない |
+| 3 | owner | 再生ボタンを1回押し，10秒待って，agentに「押した」と伝える | 音は出ない見込みである |
+| 4 | agent | 記録を読み，「前半の判定」で決める | (a)から(e)のどれか1つに決まる |
 
-     ```sh
-     open -e /Users/Shared/ararat-trial/steps.md
-     ```
+2で10秒待つのは，読み込みの時の準備と，再生ボタンを押した結果を，記録の時刻で分けるためである．
 
-   - 見える物：この手順が開く．ここからは，この画面を見て進め，命令もここから写す．
-   - 違った時：終わり方に進む．Apple Accountへのサインインを後回しにできない時も同じである．
-6. **アプリを写して確認する**
-   - する事：ターミナルで次を実行する．
-
-     ```sh
-     ditto /Users/Shared/ararat-trial/Ararat.app ~/first.app && codesign --verify --deep --strict ~/first.app && spctl --assess --type execute ~/first.app && codesign -dvvv ~/first.app 2>&1 | grep '^CDHash='
-     ```
-
-   - 見える物：`CDHash=`の行が1つだけ出て，`steps.md`の先頭の値と同じである．
-   - 違った時：終わり方に進む．
-7. **起動する**
-   - する事：次を実行する．
-
-     ```sh
-     ~/first.app/Contents/MacOS/Ararat --enable-features=AraratProtectedMedia,AraratProtectedMediaRecord >/dev/null 2>&1 &
-     ```
-
-   - 見える物：Araratの新しい窓が開く．Webページは開いていない．通知やローカルネットワークの許可を求められたら「許可しない」を選び，既定のブラウザは変えない．
-   - 違った時：終わり方に進む．
-8. **版を確認する**
-   - する事：記録を見る．
-   - 見える物：`started engine=`の行が1つだけ出て，`steps.md`の先頭の版と同じである．
-   - 違った時：`no matches found`，版の違い，`stopped`の行のどれでも，Spotifyを開かずに終わり方に進む．
-9. **次の起動でタブを開かないようにする**
-   - する事：Settings（command＋,）を開き，左の一覧でGeneralを選んで，「When Ararat opens」を「Open a new window」に変える．
-   - 見える物：「Open a new window」が選ばれている．
-   - 違った時：Spotifyを開かずに終わり方に進む．
-10. **Spotifyにログインする**
-    - する事：`https://open.spotify.com/`を開き，確認用のアカウントでログインする．ログインの状態を保持する欄があれば，オンにする（後半でログインし直さないため）．プレイヤーのページが出たら，記録を見る．ログインの後に，ページが1回読み込み直される場合がある．
-    - 見える物：記録に`document`の行がある．出た行は，次の手順で比べるので，ターミナルに残しておく．
-    - 違った時：追加の確認，画像の確認，パスワードの再設定，制限の通知が出た時と，`document`が無い時は，終わり方に進む．
-11. **再生ボタンを1回押して，判定する**
-    - する事：曲を1つ選び，再生ボタンを1回だけ押す．5秒待って，記録を見る．手順10の時より後に増えた行だけを，「前半の判定」の表で，上から順に見る．
-    - 見える物：音は出ず，ページがエラーを出すか，止まったままになる．判定は「形を記録できた」である．
-    - 違った時：終わり方に進む．再生ボタンを押し直さない．
-12. **前半を終える**
-    - する事：次を実行し，出た行を全部，紙に書く．ホスト名は，「記録に入る物」の一覧の番号で書いてよい．
-
-      ```sh
-      grep -E ' playlist-(line|host) ' ~/Library/Application\ Support/*/protected-media-record.txt | cut -d' ' -f4- | sort -u | grep -vxE 'EXTM3U|EXTINF|EXT-X-(VERSION|TARGETDURATION|MEDIA-SEQUENCE|INDEPENDENT-SEGMENTS|PLAYLIST-TYPE VOD)|EXT-X-KEY METHOD=(NONE|SAMPLE-AES URI=skd( KEYFORMAT=com\.apple\.streamingkeydelivery)?( KEYFORMATVERSIONS=1)?( IV)?)|EXT-X-MAP URI=https( BYTERANGE=length(@offset)?)?|EXT-X-BYTERANGE length(@offset)?|uri https|comment'
-      ```
-
-      Araratの窓を押して前に出し，サイドバーでSpotifyのタブを選んでから，command＋wで閉じる．確認用のユーザーからログアウトする．普段のユーザーで，「形を記録できた」と，紙に書いた行をagentに伝える．
-    - 見える物：命令の結果は，`EXT-X-ENDLIST`と，一覧にあるホスト名である．Spotifyのタブがサイドバーに無い．ログアウトすると，ログイン画面か，普段のユーザーの画面に出る．
-    - 違った時：命令の結果にほかの語があれば，それも書いて伝える（後半に進むかは，agentが判断する）．タブを閉じられない時は，終わり方に進む．
-
-ここでagentが後半のbuildを作る．手順12の命令は，プレイリストの検査（4.1節）が今も受け付ける形の行を除いて出す．結果が`EXT-X-ENDLIST`とホスト名だけなら，構文は変えず，そのホスト名だけを許可するホストの一覧に入れる．ほかの語があるか，`EXT-X-ENDLIST`が無い時は，その形を安全に受け付けられると確認できた場合だけ構文に加え，できなければ後半のbuildを作らない．検査に，同じ形のプレイリスト（値は作り物）を加え，段階2の検査を全部流し直す．署名と公証をして`/Users/Shared/ararat-trial`の`Ararat.app`を置き換え，`steps.md`の先頭の版と`CDHash`を書き直す．
-
-後半のbuildを作らない時と，数日のうちに後半を行わない時は，ログインの情報を残さないため，ownerは手順19と20を行う．
+(e)に決まったら，agentが後半のbuildを作る．プレイリストの検査（4.1節）が受け付けない形が無いかを，記録の`playlist-line`で確認し，`playlist-host`のホスト名だけを，許可するホストの一覧に入れる．受け付けない形がある時は，安全に受け付けられると確認できた場合だけ構文に加える．検査に，同じ形のプレイリスト（値は作り物）を加え，段階2の検査を全部流し直す．
 
 #### 後半（1曲を1回）
 
-13. **準備を繰り返す**
-    - する事：普段のユーザーで，手順1の2つの命令と，手順2と3をもう一度行う．WARPは前半と同じ状態にする．
-    - 見える物：手順1から3と同じ．
-    - 違った時：終わり方に進む．
-14. **新しいアプリを写して確認する**
-    - する事：手順5と同じ方法で，確認用のユーザーでログインし，`steps.md`を開く．次を実行する．
+| 順 | する人 | する事 | 確認する事 |
+| --- | --- | --- | --- |
+| 5 | agent | 前半のAraratを終了し，後半のbuildを，同じ`T`で開く | 1と同じ |
+| 6 | owner | `https://open.spotify.com/`を開く | ログインしたままである．ログインを求められたら，ログインし直さずに止める |
+| 7 | owner | 1分より長い曲を1つ，先頭から再生し，40秒そのまま待つ．シーク，曲送り，一時停止をしない | 最初の約10秒は暗号化されていない見込みなので，10秒を過ぎた後の音を聞く |
+| 8 | owner | 一時停止を1回押し，音が聞こえた秒数，途中で始まった広告や別の曲，コントロールセンターの「再生中」の項目の数を，agentに伝える | — |
+| 9 | agent | 記録を読み，「後半の判定」で決める | — |
 
-      ```sh
-      ditto /Users/Shared/ararat-trial/Ararat.app ~/second.app && codesign --verify --deep --strict ~/second.app && spctl --assess --type execute ~/second.app && codesign -dvvv ~/second.app 2>&1 | grep '^CDHash='
-      ```
+#### 後始末
 
-    - 見える物：`CDHash=`の行が1つだけ出て，`steps.md`の先頭の新しい値と同じである．
-    - 違った時：終わり方に進む．
-15. **起動して版を確認する**
-    - する事：次を実行する．窓が開いたら，記録を見る．
+| 順 | する人 | する事 |
+| --- | --- | --- |
+| 10 | owner | `https://www.spotify.com/account/`で，全部の端末からログアウトする |
+| 11 | agent | 自分が開いたAraratを終了し，`T`を消す |
 
-      ```sh
-      ~/second.app/Contents/MacOS/Ararat --enable-features=AraratProtectedMedia,AraratProtectedMediaRecord >/dev/null 2>&1 &
-      ```
-
-    - 見える物：Spotifyのページは開かない．`started engine=`の行が1つだけ出て，`steps.md`の先頭の新しい版と同じである．
-    - 違った時：終わり方に進む．
-16. **Spotifyを開く**
-    - する事：`https://open.spotify.com/`を開き，記録を見る．
-    - 見える物：ログインしたままのプレイヤーが出る．記録に`document`の行がある．
-    - 違った時：終わり方に進む．ログインを求められた時も，ログインし直さない．
-17. **1曲を先頭から再生する**
-    - する事：1分より長い曲を1つ，先頭から再生し，40秒そのまま待つ．シーク，曲送り，一時停止をしない．最初の約10秒は暗号化されていない見込みなので，10秒を過ぎた後の音を聞く．待つ間に，コントロールセンターの「再生中」の項目の数を見て，音が聞こえた秒数と一緒に紙に書く．
-    - 見える物：選んだ曲の音が，途切れずに30秒を超えて続く．
-    - 違った時：音が出ない，途中で止まる，広告か別の曲が始まる，ページが「This page crashed」に変わる，Araratが終了する，のどれでも，そのまま手順18に進む．再生し直さず，「Reload」も押さない．
-18. **止めて判定する**
-    - する事：音が鳴っていれば，ページの一時停止を1回押す．記録を見て，「後半の判定」の表で，上から順に見る．伝える語を紙に書く．
-    - 見える物：判定は「合格」である．
-    - 違った時：どの判定でも，やり直さずに手順19に進む．
-19. **Spotifyと，確認用のユーザーからログアウトする**
-    - する事：確認用のユーザーの画面で行う（ログインしていなければ，手順5と同じ方法でログインする）．Spotifyにログインした後なら，Araratで，`https://www.spotify.com/account/`を開き，全部の端末からログアウトする操作（英語の画面では「Sign out everywhere」の見込み）を行う．曲は再生しない．Araratが動いていなければ，手順7の命令で起動する．続けて，確認用のユーザーからログアウトする．
-    - 見える物：Spotifyの画面に，ログアウトした事か，ログインを求める表示が出る．Macは，ログイン画面か，普段のユーザーの画面に出る．
-    - 違った時：Araratで行えない時は，確認用のユーザーのSafariで，確認用のアカウントにログインして行う．それでもできなければ，できなかった事を紙に書いて，Macのログアウトに進む．
-
-#### 後始末（普段のユーザー）
-
-20. **確認用のユーザーを消して，結果を伝える**
-    - する事：確認用のユーザーを作っていたら，システム設定の「ユーザとグループ」で，`ararat-trial`の横の「i」を押し，「ユーザを削除…」，「ホームフォルダを削除」，「ユーザを削除」の順に進む．手順2と3で変えた設定（WARP，画面共有，リモートマネージメント）を元に戻す．agentに，判定と伝える語，後半を行ったら音が聞こえた秒数と「再生中」の項目の数，Spotifyの全部の端末からログアウトできたかを伝える．agentは，それを受けて`/Users/Shared/ararat-trial`を消す．
-    - 見える物：`ls /Users`に`ararat-trial`が無い．
-    - 違った時：消せない時は，出た文を伝える．ターミナルでホームフォルダを直接消さない．
+後半のbuildを作らない時と，数日のうちに後半を行わない時も，10と11を行う．
 
 #### 前半の判定
 
-上から順に見て，最初に当てはまった行で決める．手順11で使う．見るのは，手順10の時より後に増えた行だけである．
+最後の`document`の行より後だけを見る．上から順に見て，最初に当てはまった行で決める．
 
-| 順 | 記録 | 判定 | 伝える語 |
-| --- | --- | --- | --- |
-| 1 | `stopped`の行がある．または`no matches found`が出る | 観測できなかった | 「前半，観測できなかった」と，`stopped`の後の語か「記録なし」 |
-| 2 | `source`の行が1つも無い | 観測できなかった | 「前半，観測できなかった，sourceなし」 |
-| 3 | `playlist undecodable`がある．または`source hls-data`があるのに，`playlist-host`の行が無い | 観測できなかった | 「前半，観測できなかった，playlistなし」 |
-| 4 | `source hls-data`が無い | 再生の方式が違う．この方式は成り立たない | 「方式が違う」と，`source`の後の語 |
-| 5 | `playlist-host`の行に，`other-host-`か`more-hosts`がある | 後半に進まない．共通の名前だと確認できていないホストを，番号だけを見て許可する事はできない | 「知らないホスト」 |
-| 6 | `largest-range=`の数が4194304より大きい | 後半に進まない．区間の上限（4.5節）を超えている | 「区間が大きい」と，その数 |
-| 7 | `playlist accepted=0`がある | 形を記録できた．手順12に進む | 「形を記録できた」 |
-| 8 | 上のどれでもない | 観測できなかった | 「前半，観測できなかった，そのほか」 |
+| 順 | 記録 | 判定 |
+| --- | --- | --- |
+| 1 | `document`があるのに，`layer`の行が無い | 決められない．ページの動きを記録しない古いbuildである |
+| 2 | `document`の行が1つも無い．または`layer missing`がある | (a) 機能が働いていない |
+| 3 | `source hls-data`があり，その後に`playlist-host`の行がある | (e) 形を記録できた．下の「形を記録できた後に見る事」に進む |
+| 4 | `source hls-data`があるのに，`playlist-host`の行が無い．`page-full`がある．または`stopped session`のほかの`stopped`がある | 決められない．プレイリストを読めていないか，記録が途中で終わっている |
+| 5 | 手順2の10秒の後に，`click`，`key`，`play called`のどれも無い | (d) 再生の操作が届いていない |
+| 6 | `com.apple.fps`についての`key-system`が，全部エラーの名前で，`granted`が1つも無い．`com.apple.fps`についての`webkit-keys`か`create-keys`，または`certificate`，`generate-request`の行に，エラーの名前か`no`がある．または`stopped session`がある | (c) 鍵の問い合わせで断られた．どの問い合わせかは，その行の語で分かる |
+| 7 | `source`の行（`hls-data`のほか），`source-buffer`，`play called`，`frame-source`のどれかがある | (b) hls以外の方式を選んだ．方式は`source`と`source-buffer`の語で，iframeの中の再生は`frame-source`で分かる |
+| 8 | 上のどれでもない | (d) 再生の操作は文書に届いたが，ページが再生を始めていない |
 
-「観測できなかった」は，「方式が違う」とは別である．どちらも，原因が分かるまでやり直さない．
+`com.widevine.alpha`と`com.microsoft.playready`のエラーは，本物のWebKitと同じなので，6に数えない．(b)では，`click`より前の行が読み込みの時の準備，後の行が再生の操作の結果である．
+
+1回目の記録（2026-12-28）は，`document`はあるが`layer`が無いので，1の「決められない」になる．
+
+形を記録できた後に見る事は次のとおりである．
+
+- `playlist-host`の行に`other-host-`か`more-hosts`があれば，後半に進まない．共通の名前だと確認できていないホストを，番号だけを見て許可する事はできない．
+- `largest-range=`の数が4194304より大きければ，後半に進まない．区間の上限（4.5節）を超えている．
 
 #### 後半の判定
 
-上から順に見て，最初に当てはまった行で決める．手順18で使う．
+上から順に見て，最初に当てはまった行で決める．手順9で使う．
 
-| 順 | 記録と，手順17で見聞きした事 | 判定 | 伝える語 |
+| 順 | 記録と，ownerが見聞きした事 | 判定 | 残す語 |
 | --- | --- | --- | --- |
-| 1 | 手順17の40秒の間に，広告か別の曲が始まった．またはシーク，曲送り，一時停止をした | 観測できなかった | 「後半，観測できなかった」と，「広告」，「別の曲」，「操作」のどれか |
-| 2 | `stopped record-full`か`stopped record-unwritten`がある．または`no matches found`が出る | 観測できなかった | 「後半，観測できなかった」と，`stopped`の後の語か「記録なし」 |
+| 1 | 40秒の間に，広告か別の曲が始まった．またはシーク，曲送り，一時停止をした | 観測できなかった | 「後半，観測できなかった」と，「広告」，「別の曲」，「操作」のどれか |
+| 2 | `stopped record-full`か`stopped record-unwritten`がある．または記録のファイルが無い | 観測できなかった | 「後半，観測できなかった」と，`stopped`の後の語か「記録なし」 |
 | 3 | `stopped`の行が無いのに，ページが「This page crashed」に変わったか，Araratが終了した | 観測できなかった | 「後半，観測できなかった，記録の無い終了」 |
 | 4 | `stopped`の行が無く，`document`，`source hls-data`，`playlist accepted=1`，`usable=1`のある`key`の行の，どれかが無い | 観測できなかった | 「後半，観測できなかった」と，無い行の名前 |
 | 5 | `stopped`の行がある | 不合格 | 「不合格」と，`stopped`の後の語と，その1つ前の行の語と数値 |
@@ -1175,14 +1121,7 @@ sed -n '/^### 段階3の手順/,/^### 段階6の合格条件/p' docs/protected-m
 
 #### WARPをつないだ時と切った時
 
-WARPはMac全体に働くので，確認用のユーザーの通信にも同じ状態が適用される．どちらを選んでも，前半と後半の途中で変えない．接続元のアドレスが変わると，Spotifyが追加の確認を求める可能性が上がるためである．
-
-| 状態 | Spotifyから見える事 | Araratの動き | ほかへの影響 |
-| --- | --- | --- | --- |
-| つないだまま（勧め） | Cloudflareのアドレスからの接続に見える．ログインで追加の確認が出る可能性がある．出たら1回で終わりになる | 変わらない．WARPのトンネルはブラウザのプロキシではないので，区間の取得は拒否されない見込みである（WARPを通した区間の取得は，まだ確認していない）．WARPをプロキシとして使う設定（`warp-cli settings`の`Mode`が`WarpProxy`）の時だけは，手順2の`scutil --proxy`に出る場合があり，出たら行わない | 無い |
-| 切る | 普段の回線のアドレスからの接続に見える | 変わらない | Mac全体で切れる．普段のユーザーで動いているagentの通信も，切っている間はWARPを通らない．手順20まで切ったままにする |
-
-2026-12-28のこのMacは，WARPがつながっていて，`Mode`は`TunnelOnly`だった．
+前半と後半の途中で，WARPの状態を変えない．接続元のアドレスが変わると，Spotifyが追加の確認を求める可能性が上がるためである．つないだままでは，SpotifyからCloudflareのアドレスに見え，ログインで追加の確認が出る可能性がある．WARPのトンネルはブラウザのプロキシではないので，区間の取得は拒否されない見込みである（確認していない）．WARPをプロキシとして使う設定（`warp-cli settings`の`Mode`が`WarpProxy`）の時だけは，手順1の`scutil --proxy`に出る場合があり，出たら行わない．2026-12-28のこのMacは，WARPがつながっていて，`Mode`は`TunnelOnly`だった．
 
 #### 最初の失敗で止まる仕組み
 
@@ -1190,7 +1129,7 @@ WARPはMac全体に働くので，確認用のユーザーの通信にも同じ�
 
 | 失敗と数える事 | 数えない事 |
 | --- | --- |
-| 鍵のエラー，鍵が15秒届かない，鍵を待つ間に曲が替わるか要素が破棄される，sessionの作成か更新の失敗，4個目のsession，区間の取得の失敗，再生のエラー，WebKitの異常終了，rendererの異常終了（再生を始める前も含む），許可するホストを決めた後のプレイリストの拒否，1 MiBを超えるプレイリスト（許可するホストの一覧が空の間も含む），記録の書き込みの失敗，記録が2,000行に達した事 | 許可するホストの一覧が空の間のプレイリストの拒否（前半の予定された拒否），鍵が使えるようになった後の曲の交替，要素の破棄，ページの移動，タブか窓を閉じた事，区間を待つ間のページの移動 |
+| 鍵のエラー，鍵が15秒届かない，鍵を待つ間に曲が替わるか要素が破棄される，sessionの作成か更新の失敗，4個目のsession，区間の取得の失敗，再生のエラー，WebKitの異常終了，rendererの異常終了（再生を始める前も含む），許可するホストを決めた後のプレイリストの拒否，1 MiBを超えるプレイリスト（許可するホストの一覧が空の間も含む），記録の書き込みの失敗，記録が2,000行に達した事 | ページの動きの行が示すエラー（`key-system`，`play`など．鍵のsessionの失敗は除く），許可するホストの一覧が空の間のプレイリストの拒否（前半の予定された拒否），鍵が使えるようになった後の曲の交替，要素の破棄，ページの移動，タブか窓を閉じた事，区間を待つ間のページの移動 |
 | 鍵を待つ間に，ページが送ったPOSTがHTTPの400以上か通信のエラーで終わった事（記録の`refused`） | 同じ間のGETの失敗と，ページが自分で取り消した要求 |
 
 ライセンスの要求はSpotifyのJavaScriptが送るので，どのPOSTがライセンスの要求かを，browserは判定できない．鍵を待つ間のPOSTの失敗は，全部ライセンスの拒否とみなす．関係の無いPOSTの失敗で止まる事もあるが，続けるよりも止める方を選ぶ．
@@ -1221,13 +1160,28 @@ WARPはMac全体に働くので，確認用のユーザーの通信にも同じ�
 
 この一覧は記録のためだけに使い，区間の取得を許可する一覧とは別である．名前は，2026-12-28に，公開されている一覧（`abba23/spotify-adblock`の`config.toml`，`v2fly/domain-list-community`の`data/spotify`，`Isaaker/Spotify-AdsList`，`devgianlu/go-librespot`のissue 188など）から集めた．今のSpotifyが使うかは確認していない．
 
-行は1回の起動で2,000行までである．2,000行に達するか，書き込みに失敗すると，失敗として止まる．2,000行目は`stopped record-full`になる．Spotifyのプレイヤーが「This page crashed」に変わったのに記録に`stopped`の行が無い時は，記録を書けなかった時である．`AraratProtectedMediaRecord`を付けない起動では，記録する部分は作成されず，rendererからの通知も送られず，上の「最初の失敗で止まる仕組み」も働かない．ページから見える値は，どちらでも変わらない．
+行は1回の起動で2,000行までである．ページの動きの行（`layer`から`frame-source`まで）は，1つの文書で300行までで，同じ行は1秒に1回だけ書く．1行の語は24個までである．ページが同じ問い合わせを繰り返しても，2,000行を使い切って止まる事を防ぐためである．2,000行に達するか，書き込みに失敗すると，失敗として止まる．2,000行目は`stopped record-full`になる．Spotifyのプレイヤーが「This page crashed」に変わったのに記録に`stopped`の行が無い時は，記録を書けなかった時である．`AraratProtectedMediaRecord`を付けない起動では，記録する部分は作成されず，rendererからの通知も送られず，上の「最初の失敗で止まる仕組み」も働かない．ページから見える値は，どちらでも変わらない．
+
+ページの動きを観察するために，記録の時だけ，再生と鍵のAPIの関数を，元の関数を呼ぶnativeの関数で包む．名前，引数の数，文字列にした時の形，例外は元と同じである．違いは2つある．`play()`などが返したPromiseの失敗をページが処理しない時に，`unhandledrejection`のイベントが出ない．`WebKitMediaKeys`のclassは，文字列にするとclassのソースではなく`function () { [native code] }`になる．
 
 | 行 | 意味 |
 | --- | --- |
 | `started engine=…` | 記録を始めた．エンジンの版 |
 | `document` | プレイヤーのページを，Safariとして扱う文書と判定した |
-| `source hls-data`，`other-data`，`blob`，`http`，`other` | ページが要素に設定したURLの種類．`while-playing=1`は，そのページの曲が鳴っている間に設定された事を表す．ownerが曲を送っていなければ，サイトの先読みである（2.2節） |
+| `layer ready`，`layer missing` | その文書で，SafariのUser-Agentと`navigator.vendor`，`WebKitMediaKeys`，`ManagedMediaSource`があり，`window.chrome`が無いか |
+| `devtools` | DevToolsか，同じ接続を使う道具が，その文書のページに付いている．文書ごとに1行だけである |
+| `click`，`key` | 利用者の操作による，文書の中のクリックとキー．スクリプトが作ったイベントは数えない．押した物とキーの種類は書かない．iframeの中の操作は出ない |
+| `play called`，`play started`，`play <エラーの名前>` | ページが`play()`を呼んだ事と，その結果 |
+| `element-error <1から4>` | 要素の`error`の`code` |
+| `can-play <答え> <型>`，`type-supported <yes，no> <型> <コーデック>` | `canPlayType`と，`MediaSource.isTypeSupported`への問い合わせ |
+| `source-buffer added`，`source-buffer <エラーの名前>`と型 | `addSourceBuffer`の結果 |
+| `key-system granted`，`key-system <エラーの名前>`と，鍵の方式，初期化データの種類，型 | `requestMediaKeySystemAccess`の答え．`none`は，ページが種類を書かなかった事を表す |
+| `decoding-info yes`，`no`と，鍵の方式，初期化データの種類，型 | 鍵の方式を付けた`mediaCapabilities.decodingInfo`の答え |
+| `create-keys`，`certificate`，`generate-request` | 標準のEMEの，MediaKeysの作成，証明書の設定，鍵の要求の結果．旧式のAPIも内部で標準のEMEを使うので，`webkit-keys made`の後に`create-keys made`が，`createSession`の後に`generate-request`が出る |
+| `webkit-keys made`，`webkit-keys-type` | 旧式の`WebKitMediaKeys`の作成と，`isTypeSupported`の答え |
+| `frame-source …` | iframeの中の要素に設定されたURLの種類．語は`source`と同じである |
+| `page-full` | この文書のページの行が300行に達した．後の行は書かれない |
+| `source hls-data`，`other-data`，`blob`，`http`，`other` | トップの文書のページが要素に設定したURLの種類．`while-playing=1`は，そのページの曲が鳴っている間に設定された事を表す．ownerが曲を送っていなければ，サイトの先読みである（2.2節） |
 | `playlist characters= lines= largest-range=`，`playlist-line`，`playlist-host` | プレイリストの大きさ，タグと属性の形ごとの数，ホストごとの数．`playlist undecodable`は，デコードできなかった事を表す |
 | `playlist accepted=` | 4.1節の検査を通ったか |
 | `segment whole= net= http= bytes=` | 区間を渡したか，Chromiumのネットワークのエラーの番号，HTTPの状態の番号，バイト数 |
@@ -1242,12 +1196,10 @@ WARPはMac全体に働くので，確認用のユーザーの通信にも同じ�
 
 | 物 | どうなるか |
 | --- | --- |
-| Spotifyのログイン，ページのデータ，スペースとタブ，設定，元の記録，写したアプリ，確認用のユーザーのKeychain，そのユーザーの異常終了の記録 | ホームフォルダの中にあり，手順20で消える |
+| Spotifyのログイン，ページのデータ，スペースとタブ，設定，記録 | `T`の中にあり，手順11で消える |
 | WebKitの側のデータ | 非永続のdata storeなので，Araratの終了と一緒に消える |
-| 元のアプリと，手順の写し | `/Users/Shared/ararat-trial`にあり，手順20の後にagentが消す．確認用のユーザーは読むだけなので，個人の情報は入らない |
-| Time Machineのバックアップ | 保存先が無い事を手順1と13で確認するので，作られない |
-| macOSのシステムの記録と，`/private/var/folders`の一時ファイル | ホームフォルダの外にあり，手順20では消えない場合がある．システムの記録は，古い物から自動で消える．中にSpotifyの情報が入らないかは確認していない |
-| Spotifyの側のログインと，端末の一覧 | ログインは，手順19で全部の端末からログアウトして切る．端末の一覧に，確認で使った端末が残る場合がある．確認用のアカウントなので，普段の利用には影響しない．Spotifyに接続していないので，操作の名前と，一覧から消えるかは確認していない |
+| macOSの診断とシステムの記録，`/private/var/folders`の一時ファイル | `T`の外にあり，残る場合がある．中にSpotifyの情報が入らないかは確認していない |
+| Spotifyの側のログインと，端末の一覧 | ログインは手順10で切る．端末の一覧に，確認で使った端末が残る場合がある |
 
 ### 段階6の合格条件
 
