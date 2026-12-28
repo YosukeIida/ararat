@@ -1353,8 +1353,20 @@ public final class WorkspaceSync: @unchecked Sendable {
             status.canCancelRecovery = false
             emit(.status(status))
             let previous = try !cancel && keysMissing() ? store.missingKeyWriter() : nil
-            if let record = try? slot.recoveryRecord(), record.previous == (try? slot.read(.group)) {
-                _ = try? resumeRetirement()
+            if let record = try slot.recoveryRecord() {
+                let current = try slot.read(.group)
+                if record.previous == current {
+                    _ = try? resumeRetirement()
+                } else if record.previous == nil, let current, try store.movedPairing() {
+                    let saved = try JSONDecoder().decode(SavedGroup.self, from: current)
+                    guard saved.replica == true,
+                          try store.missingKeyWriter() == syncCredentialDevice(bytes: saved.credentials)
+                            || store.replicaInstalled(bytes: saved.credentials) else {
+                        throw invalid("Sync credentials changed.")
+                    }
+                    let updated = RecoveryRecord(previous: current, plan: record.plan)
+                    try slot.save(JSONEncoder().encode(updated), as: .replicaRecovery)
+                }
             }
             let earlier = cancel ? nil : earlierEntry()
             let step: SyncReplicaRecoveryStep

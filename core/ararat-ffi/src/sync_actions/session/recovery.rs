@@ -378,10 +378,11 @@ impl WorkspaceStore {
         }
         let c = &p.candidate;
         let keys = p.keys();
-        if preview.is_some() && (p.credentials.is_none() || self.store.replica_active() && !self.store.replica_retired()?) {
+        let installed = self.store.replica_active() && !self.store.moved_pairing()? && !self.store.replica_retired()?;
+        if preview.is_some() && (p.credentials.is_none() || installed) {
             return Err(invalid("Recovery changed."));
         }
-        if !self.store.replica_active() || self.store.replica_retired()? {
+        if !installed {
             let adapter = ReplicaTransport(Platform(platform.clone()));
             let client = Client::new(
                 &adapter,

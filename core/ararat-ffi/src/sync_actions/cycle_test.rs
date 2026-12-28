@@ -9151,6 +9151,14 @@ fn moved_phrase() { moved_workspace("phrase"); }
 
 #[test]
 #[ignore]
+fn moved_resume_phrase() { moved_workspace("resume_phrase"); }
+
+#[test]
+#[ignore]
+fn moved_cancel_phrase() { moved_workspace("cancel_phrase"); }
+
+#[test]
+#[ignore]
 fn moved_cancel() { moved_workspace("cancel"); }
 
 #[test]
@@ -9257,6 +9265,20 @@ fn moved_workspace(case: &str) {
         let lost = if case == "full" { vec![prior.clone()] } else { vec![] };
         stage_recovery(&copy, &mac, &now, backup("new"), lost).unwrap();
         drop(copy);
+        if matches!(case, "resume_phrase" | "cancel_phrase") {
+            let pin = old.pins.lock().unwrap().clone();
+            *mac.pins.lock().unwrap() = pin.clone();
+            if case == "cancel_phrase" {
+                let reopened = open(&path, mac.clone());
+                assert!(reopened.can_cancel_replica_recovery(mac.clone()).unwrap());
+                assert!(matches!(reopened.cancel_replica_recovery(mac.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
+                assert!(mac.recovery_read().unwrap().is_none());
+                assert_eq!(*mac.pins.lock().unwrap(), pin);
+                settle_copy(&reopened, &mac, &mut kb);
+                assert!(tabs(&reopened).contains(&edit));
+                return;
+            }
+        }
         for _ in 0..20 {
             match open(&path, mac.clone()).advance_replica_recovery(None, mac.clone()).unwrap() {
                 SyncReplicaRecoveryStep::Pending => (),
