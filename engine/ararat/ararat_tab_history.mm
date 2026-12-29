@@ -40,6 +40,7 @@
 #include "content/browser/dom_storage/session_storage_namespace_handle_impl.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/browsing_data_remover.h"
+#include "content/public/browser/navigation_details.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
 #include "url/gurl.h"
@@ -357,12 +358,10 @@ Writer::~Writer() { TabHistory::Get().Remove(this); }
 void Writer::Fence(State reason) { state_ = reason; timer_.Stop(); }
 void Writer::ReplaceContents(content::WebContents* contents) {
   Observe(contents);
-  if (!fenced()) TabHistory::Get().Areas(profile_).Track(item_, admitted_at_, contents);
+  if (state_ != State::Invalidated) TabHistory::Get().Areas(profile_).Track(item_, admitted_at_, contents, false);
   SaveSoon();
 }
 void Writer::SaveSoon() {
-  if (state_ == State::Unreadable && TabHistory::Get().Areas(profile_).Track(item_, admitted_at_, web_contents()))
-    state_ = State::Active;
   if (fenced()) { TabHistory::Get().Blocked(profile_); return; }
   unsaved_ = true;
   if (!timer_.IsRunning()) timer_.Start(FROM_HERE, base::Milliseconds(2500), base::BindOnce(
@@ -387,7 +386,12 @@ void Writer::Save(base::OnceCallback<void(bool)> reply) {
     service.sequence().Write(profile_, item_, std::move(generation), admitted_at_, std::move(*history), std::move(reply));
   }
 }
-void Writer::NavigationEntryCommitted(const content::LoadCommittedDetails&) { SaveSoon(); }
+void Writer::NavigationEntryCommitted(const content::LoadCommittedDetails& details) {
+  if (state_ == State::Unreadable && details.is_main_frame && details.is_in_active_page &&
+      TabHistory::Get().Areas(profile_).Track(item_, admitted_at_, web_contents()))
+    state_ = State::Active;
+  SaveSoon();
+}
 void Writer::NavigationEntryChanged(const content::EntryChangedDetails&) { SaveSoon(); }
 void Writer::NavigationListPruned(const content::PrunedDetails&) { SaveSoon(); }
 void Writer::NavigationEntriesDeleted() { SaveSoon(); }

@@ -663,6 +663,9 @@ void CheckGuards(int argc, const char** argv) {
 bool AraratUsesSharedCompositor() { return g_shared_compositor; }
 unsigned long AraratStockBrowserCount() { return g_stock_browsers; }
 bool AraratCheckDevToolsDestroyed() { return g_check_devtools_destroyed; }
+bool ararat::tab_history::IsInToday(const std::string& item) {
+  return g_ararat_callbacks.is_in_today && g_ararat_callbacks.is_in_today(item.c_str());
+}
 ararat::tab_history::SessionRows ararat::tab_history::RestorableRows(const std::string& profile) {
   SessionRows rows;
   if (auto read = g_ararat_callbacks.session_storage_rows) {

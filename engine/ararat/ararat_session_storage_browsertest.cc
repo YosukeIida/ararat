@@ -32,8 +32,11 @@
 bool AraratProfileDeletionCommitted(const base::FilePath&) { return false; }
 
 namespace ararat::tab_history {
+bool IsInToday(const std::string& item) { return item != "pinned"; }
+
 SessionRows RestorableRows(const std::string&) {
   return {{"tab", "http://example.test/"}, {"other", "http://other.test/"}, {"duplicate", "http://example.test/"},
+          {"pinned", "http://other.test/"},
           {"moving", InProcessBrowserTest::GetTestPreCount() ? "http://other.test/" : "http://example.test/"}};
 }
 
@@ -337,21 +340,27 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_PRE_UnreadableHistory) {
   Save("tab", site);
   Save("closed", site);
   Save("moving", other);
-  auto [tab, writer] = Open("other", site);
+  Save("other", other);
+  SetHistoryPermissions("other", 0000);
+  auto [tab, writer] = Open("pinned", site);
   ASSERT_TRUE(content::NavigateToURL(tab.get(), other));
   ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='original'"));
   ASSERT_TRUE(Flush(*writer));
-  SetHistoryPermissions("other", 0000);
+  SetHistoryPermissions("pinned", 0000);
 }
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_UnreadableHistory) {
   Check("tab", site, "draft");
   EXPECT_TRUE(Stored("closed", site));
-  auto [tab, writer] = Open("other", other);
+  Check("other", other, "");
+  SetHistoryPermissions("other", 0600);
+  auto [tab, writer] = Open("pinned", other);
   EXPECT_EQ("", content::EvalJs(tab.get(), "sessionStorage.note || ''"));
   ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='temporary'"));
-  TabHistory::Get().Duplicate(directory(), "other", "duplicate", other.spec(), 2);
+  TabHistory::Get().Duplicate(directory(), "pinned", "duplicate", other.spec(), 2);
   Check("duplicate", other, "temporary");
-  SetHistoryPermissions("other", 0600);
+  SetHistoryPermissions("pinned", 0600);
+  EXPECT_FALSE(Flush(*writer));
+  ASSERT_TRUE(content::NavigateToURL(tab.get(), site));
   EXPECT_FALSE(Flush(*writer));
 
   SetHistoryPermissions("moving", 0000);
@@ -363,7 +372,8 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_UnreadableHistory) {
   EXPECT_TRUE(Flush(*next));
 }
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, UnreadableHistory) {
-  auto [tab, writer] = Open("other", other);
+  Check("other", other, "draft");
+  auto [tab, writer] = Open("pinned", other);
   EXPECT_EQ("original", content::EvalJs(tab.get(), "sessionStorage.note"));
   ASSERT_TRUE(content::HistoryGoBack(tab.get()));
   EXPECT_EQ(site, tab->GetLastCommittedURL());
