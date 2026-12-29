@@ -4,7 +4,7 @@ title: 履歴を消した後に複製したタブでも，sessionStorage を写�
 status: Review
 assignee: []
 created_date: '2026-12-29T14:02:12Z'
-updated_date: '2026-12-29T19:17:33Z'
+updated_date: '2026-12-29T19:58:52Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,7 +19,7 @@ TASK-312 のレビュー（reports/duplicate-storage-review-final.txt）から�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 履歴を消した後も，開いているタブの複製で sessionStorage が読める．できない時は，その制限を docs に書く
+- [x] #1 履歴を消した後も，開いているタブの複製で sessionStorage が読める．できない時は，その制限を docs に書く
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -28,4 +28,6 @@ TASK-312 のレビュー（reports/duplicate-storage-review-final.txt）から�
 直した（4ab893590）．レビュー（reports/duplicate-after-clear-review-final.txt）は止める指摘なし．前からある消し残しが 2 つ見つかり，個人のデータが残るので，統合の前に直す: 「すべてのサイト」の画面を開いた後に複製したタブ，履歴を消した後に閉じたタブのディスク上の値（cleared-storage-leftovers）
 
 消し残し 2 つも直した（レビュー reports/cleared-storage-review-final.txt）．pstack/batch-021/work に合流．エンジンの試験を実行中
+
+エンジンの試験: Ararat の分は全部合格（SessionStorage ほか，HistoryFiles 27）．「すべてのサイト」の画面の消去は，元の Chrome と同じく sessionStorage を対象にしない（docs/reviews/2026-12-29-session-storage.ja.md）．一覧に足す案は，消したサイトが一覧に残るので外した
 <!-- SECTION:NOTES:END -->
