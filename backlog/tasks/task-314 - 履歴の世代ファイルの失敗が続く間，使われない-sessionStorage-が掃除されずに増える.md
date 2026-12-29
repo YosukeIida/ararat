@@ -4,7 +4,7 @@ title: 履歴の世代ファイルの失敗が続く間，使われない sessio
 status: In Progress
 assignee: []
 created_date: '2026-12-28T18:28:55Z'
-updated_date: '2026-12-29T04:02:25Z'
+updated_date: '2026-12-29T04:05:04Z'
 labels: []
 dependencies: []
 priority: low
@@ -33,4 +33,6 @@ TASK-310 の再レビュー（reports/session-storage-review-2-final.txt の後�
 2026-12-29: レビュー（reports/history-cleanup-review-final.txt）は止める指摘なし．ただし，前からある 2 つ（一時的な読み取りの失敗で復元の対象を失う，消し切れなかった履歴が次の起動で戻る）は，データを失うか残すので，統合の前に直す（history-cleanup-2，Codex medium）
 
 2026-12-29: 2 回目のレビュー（reports/history-cleanup-2-review-final.txt）で止める指摘 3 件（コンパイルエラー，読めない 1 つで全タブの保存と復元が止まる，読めない履歴がタブを閉じても消えない）→ history-cleanup-3（Codex medium）
+
+2026-12-29: 止める指摘 3 件を直した（2ef25461e，構文検査は合格）．0.0.19 の束（pstack/batch-019/work）に合流し，エンジンの試験を流している．通ったらもう 1 度レビュー
 <!-- SECTION:NOTES:END -->
