@@ -1708,6 +1708,11 @@ fn resume_recovery_after_verified_removal_and_database_rollback() {
 }
 
 #[test]
+fn cancel_recovery_after_verified_removal_keeps_the_newer_writer_and_unsent_edits() {
+    restored_recovery("newer");
+}
+
+#[test]
 fn cancel_recovery_after_database_rollback_without_removal_requires_verified_retirement() {
     restored_recovery("unverified");
 }
@@ -1721,7 +1726,7 @@ fn restored_recovery(case: &str) {
     store.store.flush().unwrap();
     drop(store);
     WorkspaceStore::open_replica_fixture(path.display().to_string(), mac.clone()).unwrap();
-    mac.pins.lock().unwrap().take();
+    let pin = mac.pins.lock().unwrap().take().unwrap();
     let group = [7; 16];
     let mut plan = recovery_approval(loopback(), group);
     plan["credentials"] = json!(null);
@@ -1736,6 +1741,24 @@ fn restored_recovery(case: &str) {
     let cancel = || reopen().cancel_replica_recovery(None, mac.clone());
     assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
     *mac.reply.lock().unwrap() = Some(Box::new(|_| (404, Value::Null)));
+    if case == "newer" {
+        let g = ararat_core::sync::membership::Genesis::generate(loopback().into(), GENERATION).unwrap();
+        let writer = reopen().missing_key_writer().unwrap();
+        reopen().store.remember_missing_keys(g.epoch().unwrap().roster(), &[g.roster]).unwrap();
+        let mut newer = damage_pin_value(&pin);
+        let generation = damage_pin_field(&mut newer, "generation");
+        *generation = uint(u64::try_from(generation.as_integer().unwrap()).unwrap() + 1);
+        let newer = Some(damage_pin_bytes(&newer));
+        *mac.pins.lock().unwrap() = newer.clone();
+        assert!(writer.is_some());
+        assert_eq!(reopen().newer_recovery_writer(mac.clone()).unwrap(), writer);
+        assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
+        assert!(matches!(cancel().unwrap(), SyncReplicaRecoveryStep::Cancelled));
+        assert!(mac.recovery_read().unwrap().is_none());
+        assert_eq!(*mac.pins.lock().unwrap(), newer);
+        assert_eq!(tabs(&reopen()), edits);
+        return;
+    }
     if case != "unverified" {
         let finish = || if case == "cancel" { cancel() } else { reopen().advance_replica_recovery(None, mac.clone()) };
         for field in ["group", "signing"] {
@@ -1753,7 +1776,8 @@ fn restored_recovery(case: &str) {
         mac.pins.lock().unwrap().take();
         let db = rusqlite::Connection::open(&path).unwrap();
         db.execute("INSERT INTO sync_rotation VALUES(-2, x'01')", []).unwrap();
-        assert!(finish().is_err());
+        assert!(matches!(finish(), Err(CoreError::Store { message })
+            if message.contains("can’t match the saved recovery record") && message.contains("Keep a backup")));
         assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
         assert_eq!(db.execute("DELETE FROM sync_rotation WHERE slot=-2", []).unwrap(), 1);
         drop(db);
@@ -10718,7 +10742,7 @@ fn retired_approval_after_add() { finish_after_corrupt(false, true); }
 #[ignore]
 fn retired_approval_after_rotation() { finish_after_corrupt(true, true); }
 
-enum ApprovalDb { Corrupt, Restored, PreviousMember, RetiredMember, RemovedMember }
+enum ApprovalDb { Corrupt, Restored, PreviousMember, RetiredMember, RemovedMember, RemovedUpload }
 
 fn finish_reopen_after_rewrite_case(rotate: bool, db: ApprovalDb) {
     let restore = !matches!(db, ApprovalDb::Corrupt);
@@ -10736,7 +10760,7 @@ fn finish_reopen_after_rewrite_case(rotate: bool, db: ApprovalDb) {
     };
     let (b, mac) = second(&dir, "recover");
     let path = dir.join("recover.sqlite");
-    let (b, mac) = if matches!(db, ApprovalDb::PreviousMember | ApprovalDb::RetiredMember | ApprovalDb::RemovedMember) {
+    let (b, mac) = if matches!(db, ApprovalDb::PreviousMember | ApprovalDb::RetiredMember | ApprovalDb::RemovedMember | ApprovalDb::RemovedUpload) {
         let peer = admit(&a, &owner, &group, &b, &mac, dir.join("original").display().to_string());
         install(&peer, &mac).unwrap();
         settle_copy(&b, &mac, &mut peer.1.credential_bytes().unwrap());
@@ -10750,14 +10774,14 @@ fn finish_reopen_after_rewrite_case(rotate: bool, db: ApprovalDb) {
     let created = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
     b.store.flush().unwrap();
     let backup_db = dir.join("before-recovery.sqlite");
-    if restore {
-        rusqlite::Connection::open(&path).unwrap()
-            .execute("VACUUM INTO ?1", [backup_db.to_str().unwrap()]).unwrap();
-    }
+    let backup = || rusqlite::Connection::open(&path).unwrap()
+        .execute("VACUUM INTO ?1", [backup_db.to_str().unwrap()]).unwrap();
+    if restore && !matches!(db, ApprovalDb::RemovedUpload) { backup(); }
     let current = restore_replica_group(ka.clone(), owner.clone()).unwrap();
     advance(61_000);
     stage_recovery(&b, &mac, &current, dir.join("first").display().to_string(), lost).unwrap();
     drop(b);
+    if matches!(db, ApprovalDb::RemovedUpload) { backup(); }
     let route = if rotate { "/switch" } else { "/devices" };
     let next = || open(&path, mac.clone()).advance_replica_recovery(None, mac.clone());
     for _ in 0..40 {
@@ -10770,7 +10794,7 @@ fn finish_reopen_after_rewrite_case(rotate: bool, db: ApprovalDb) {
     a.create_tab("w".into(), "https://reopen-other.test".into()).unwrap();
     let other = tabs(&a).into_iter().find(|id| !before_other.contains(id)).unwrap();
     settle_copy(&a, &owner, &mut ka);
-    if matches!(db, ApprovalDb::RemovedMember) {
+    if matches!(db, ApprovalDb::RemovedMember | ApprovalDb::RemovedUpload) {
         let plan = || serde_json::from_slice::<serde_json::Value>(&mac.recovery_read().unwrap().unwrap()).unwrap();
         let candidate: Device = serde_json::from_value(plan()["plan"]["device"].clone()).unwrap();
         let current = restore_replica_group(ka, owner.clone()).unwrap();
@@ -10877,6 +10901,10 @@ fn retired_approval_on_restored_member() { finish_reopen_after_rewrite_case(fals
 #[test]
 #[ignore]
 fn cancel_removed_recovery_on_restored_member() { finish_reopen_after_rewrite_case(false, ApprovalDb::RemovedMember); }
+
+#[test]
+#[ignore]
+fn cancel_removed_recovery_after_restoring_upload() { finish_reopen_after_rewrite_case(false, ApprovalDb::RemovedUpload); }
 
 #[test]
 #[ignore]
