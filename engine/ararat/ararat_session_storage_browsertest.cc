@@ -1,5 +1,7 @@
 #include "ararat/core/ararat_session_storage.h"
 #include "ararat/core/ararat_hooks.h"
+#include "base/files/file_util.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/test_future.h"
 #include "base/test/scoped_feature_list.h"
@@ -88,19 +90,24 @@ class AraratSessionStorageTest : public InProcessBrowserTest {
     auto tab = Open(item, url);
     EXPECT_EQ(value, content::EvalJs(tab.get(), "sessionStorage.note || ''"));
   }
+  void SetOtherHistoryPermissions(int mode) {
+    base::ScopedAllowBlockingForTesting allow;
+    auto path = profile()->GetPath().AppendASCII("Ararat Tab History").AppendASCII(base::HexEncode("other"));
+    ASSERT_TRUE(base::SetPosixFilePermissions(path, mode));
+  }
   bool Stored(const std::string& item, const GURL& url) {
     std::optional<StorageIds> ids;
     {
       base::ScopedAllowBlockingForTesting allow;
       ids = files_->SessionIds(directory(), {{item, url.spec()}});
     }
-    EXPECT_TRUE(ids && ids->contains(item));
-    if (!ids || !ids->contains(item)) return false;
+    EXPECT_TRUE(ids && ids->by_item.contains(item));
+    if (!ids || !ids->by_item.contains(item)) return false;
     using Usage = std::vector<content::SessionStorageUsageInfo>;
     base::test::TestFuture<const Usage&> usage;
     profile()->GetDefaultStoragePartition()->GetDOMStorageContext()->GetSessionStorageUsage(usage.GetCallback());
     return std::ranges::any_of(usage.Get(), [&](const auto& info) {
-      return info.namespace_id == ids->at(item).first;
+      return info.namespace_id == ids->by_item.at(item).first;
     });
   }
   void Clear(bool filtered) {
@@ -166,6 +173,22 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, ClearOnExit) {
   Check("tab", site, "");
   Check("other", other, "draft");
 }
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_PRE_UnreadableHistory) {
+  Save("tab", site);
+  Save("other", other);
+  Save("closed", site);
+  SetOtherHistoryPermissions(0000);
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_UnreadableHistory) {
+  Check("tab", site, "draft");
+  SetOtherHistoryPermissions(0600);
+  EXPECT_TRUE(Stored("other", other));
+  EXPECT_TRUE(Stored("closed", site));
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, UnreadableHistory) {
+  Check("other", other, "draft");
+  EXPECT_FALSE(Stored("closed", site));
+}
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_Orphan) {
   Save("tab", site);
   Save("closed", site);
@@ -203,8 +226,8 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, OtherProfile) {
   {
     base::ScopedAllowBlockingForTesting allow;
     auto ids = files_->SessionIds(directory(), {{"tab", site.spec()}});
-    ASSERT_TRUE(ids && ids->contains("tab"));
-    EXPECT_FALSE(areas_.Acquire(late, "tab", ids->at("tab").first));
+    ASSERT_TRUE(ids && ids->by_item.contains("tab"));
+    EXPECT_FALSE(areas_.Acquire(late, "tab", ids->by_item.at("tab").first));
   }
   auto tab = content::WebContents::Create(content::WebContents::CreateParams(late));
   ASSERT_TRUE(content::NavigateToURL(tab.get(), site));
@@ -229,9 +252,9 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, Private) {
   SessionAreas private_areas;
   base::ScopedAllowBlockingForTesting allow;
   auto ids = files_->SessionIds(directory(), {{"tab", site.spec()}});
-  ASSERT_TRUE(ids && ids->contains("tab"));
+  ASSERT_TRUE(ids && ids->by_item.contains("tab"));
   private_areas.Restore(otr, *ids);
-  EXPECT_FALSE(private_areas.Acquire(otr, "tab", ids->at("tab").first));
+  EXPECT_FALSE(private_areas.Acquire(otr, "tab", ids->by_item.at("tab").first));
 }
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_PRE_ClearSite) {
   Save("tab", site);

@@ -17,7 +17,11 @@ Araratは engine/patches/ararat/browser-window-factory.patch:26–27 で標準�
 
 ### TASK-314　履歴の読み取りとsessionStorageの掃除
 
-Files::SessionIdsは復元対象の履歴を1件でも読み取れないとnulloptを返し，プロファイル全体のsessionStorageの掃除を見送る．復元対象外の履歴の読み取り失敗は掃除に影響しない．
+従来は履歴を1件でも読み取れないとFiles::SessionIdsがnulloptを返し，HistoryWatcher::Watchがほかのタブの復元も見送っていた．現在はEnsureが失敗した場合だけnulloptを返す．個別の読み取りに失敗しても残りの履歴を読み，StorageIdsのby_itemに復元できるIDと保存時刻を入れ，completeをfalseにする．SessionAreas::Restoreは読めた分を復元し，completeがtrueのときだけ未使用の名前空間の掃除を開始する．消去中に世代が変わった場合はby_itemだけを空にし，掃除の可否は維持する．
+
+休止中のタブも起動時の一覧に含め，後から開く際は個別にReadとAcquireを行う．プロファイルの破棄時にはUnloadがハンドルを保持対象にして解放し，再読み込み時にはOnProfileAddedからWatchを再実行する．Araratは--no-startup-windowで起動し，Chromiumの標準のセッション復元を無効にしている．ストレージサービスの再接続時には，すでに掃除を開始していた場合だけ再開する．
+
+AraratSessionStorageTest.UnreadableHistoryは3回の起動で，読めるタブの復元，読めないタブと復元対象外の名前空間の保持，権限回復後の復元と掃除を確認する．読み取れないタブ自体を開いて新しい履歴を保存した場合は，元のIDが上書きされる可能性があり，この試験の対象外である．
 
 | 履歴の状態 | 履歴ファイルの扱い | sessionStorageの掃除 |
 |---|---|---|

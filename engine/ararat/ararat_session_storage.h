@@ -25,8 +25,8 @@ class SessionAreas {
     auto* context = profile->GetDefaultStoragePartition()->GetDOMStorageContext();
     if (profile->ShouldRestoreOldSessionCookies()) {
       std::map<std::string, size_t> counts;
-      for (const auto& [item, entry] : ids) ++counts[entry.first];
-      for (const auto& [item, entry] : ids) {
+      for (const auto& [item, entry] : ids.by_item) ++counts[entry.first];
+      for (const auto& [item, entry] : ids.by_item) {
         const auto& [id, stamp] = entry;
         if (counts[id] != 1 || current_.contains(item) || purged_[item] > stamp) continue;
         auto handle = context->RecreateSessionStorage(id);
@@ -35,7 +35,7 @@ class SessionAreas {
     }
     ready_ = true;
     purged_.clear();
-    context->StartScavengingUnusedSessionStorage();
+    if (ids.complete) context->StartScavengingUnusedSessionStorage();
   }
 
   Handle Acquire(Profile* profile, const std::string& item, const std::string& id) const {

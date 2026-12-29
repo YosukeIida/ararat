@@ -15,7 +15,12 @@
 namespace ararat::tab_history {
 
 using SessionRows = std::map<std::string, std::string>;
-using StorageIds = std::map<std::string, std::pair<std::string, uint64_t>>;
+
+struct StorageIds {
+  std::map<std::string, std::pair<std::string, uint64_t>> by_item;
+  bool complete = true;
+  bool operator==(const StorageIds&) const = default;
+};
 
 struct Restore {
   std::vector<sessions::SerializedNavigationEntry> entries;

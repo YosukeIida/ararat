@@ -294,9 +294,9 @@ std::optional<StorageIds> Files::SessionIds(const std::string& profile, const Se
   for (const auto& [item, url] : rows) {
     bool readable;
     auto history = Load(profile, item, url, false, readable);
-    if (!readable) return std::nullopt;
+    if (!readable) ids.complete = false;
     if (history && !history->storage_id.empty())
-      ids.emplace(item, std::make_pair(history->storage_id, history->admitted_at));
+      ids.by_item.emplace(item, std::make_pair(history->storage_id, history->admitted_at));
   }
   return ids;
 }
