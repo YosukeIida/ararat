@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-28T23:01:46Z'
+updated_date: '2026-12-29T00:07:12Z'
 labels: []
 dependencies: []
 priority: medium
@@ -138,4 +138,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-29: 段階 4 の直しと段階 5 のレビュー（reports/protected-media-review-5-final.txt）: 消し残しを成功と見せる道，消しすぎる道，無効の人への影響は無し．止める指摘は画面の文の 2 件（プロキシの勧め，消した後の表示）→ protected-media-notices（Codex xhigh）
 
 2026-12-29: 画面の文と通知の直しが届き（7d54cead7），段階 4 と 5 が pstack/protected-media/work（ba0231e32，0.0.17 の束を含む）にそろった．エンジンの build と試験，Swift 全件を実行中．次: VM の vm-media-store.sh と画面の写し → owner に見せる
+
+2026-12-29: **VM の確認で不合格**: 再生していない状態の Clear All と，プロファイルの削除の途中で終わった後の起動で，アプリが落ちる（WebKit の初期化が無い）．再生の直後の削除は「使用中」で失敗する．直しの案は VM で全ケース合格 → protected-media-store-3（Codex xhigh）．曲の区間はディスクに残らなかった．画面の写し: data/protected-vm/shots/
 <!-- SECTION:NOTES:END -->
