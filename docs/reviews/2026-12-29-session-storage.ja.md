@@ -10,12 +10,31 @@ Chromeは chrome/browser/sessions/session_service_base.cc:290–317 で既定パ
 
 Araratは engine/patches/ararat/browser-window-factory.patch:26–27 で標準の復元を無効にしている．従来は独自の履歴から復元する際に名前空間の引数に nullptr を渡していた．
 
-- engine/ararat/ararat_tab_history.mm:48–66 と engine/ararat/ararat_history_files.cc:174–181,228–245 は，選択中の履歴エントリの extended_info_map にIDを保存する．プロファイルとitem IDごとの既存ファイルを使うため，DB移行は不要で，IDはRustにも同期先にも渡らない．旧ファイルの履歴はそのまま読める．
-- core/ararat-ffi/src/lib.rs の session_storage_rows と macos/Sources/Ararat/main.swift:12213–12221 は，対象のプロファイルで復元できるitem IDとURLを返す．Archive配下のタブは除く．削除が未完了でも，削除要求の後に戻したタブは復元対象に含める．engine/ararat/ararat_tab_history.mm はプロファイルを読み込むたびに全対象の履歴を同じキューで読み，収集完了後にだけ掃除を開始する．TASK-314 では，余分なファイルを削除できなくても ID の保存と掃除を続ける．世代ファイルの読み書きや履歴ディレクトリの列挙に失敗した場合，または履歴の候補を読み取れず削除もできなかった場合は，復元対象を特定できないため掃除を見送る．
+- engine/ararat/ararat_tab_history.mm:48–66 と engine/ararat/ararat_history_files.cc:200–210,278–286 は，選択中の履歴エントリの extended_info_map にIDを保存する．プロファイルとitem IDごとの既存ファイルを使うため，DB移行は不要で，IDはRustにも同期先にも渡らない．旧ファイルの履歴はそのまま読める．
+- core/ararat-ffi/src/lib.rs の session_storage_rows と macos/Sources/Ararat/main.swift:12213–12221 は，対象のプロファイルで復元できるitem IDとURLを返す．Archive配下のタブは除く．削除が未完了でも，削除要求の後に戻したタブは復元対象に含める．engine/ararat/ararat_tab_history.mm はプロファイルを読み込むたびに全対象の履歴を同じキューで読み，収集完了後にだけ掃除を開始する．
 - core/ararat-core/src/live.rs:245–264 と macos/Sources/AraratKit/EngineAdapter.swift:820,2245–2265 を経て，engine/ararat/ararat_window_host.mm:4944,5011–5015 が履歴とハンドルを渡す．engine/ararat/ararat_session_storage.h:22–57 はプロファイル，item ID，保存IDの一致と参照数を確認する．別のWebContentsが使っている場合，IDがない場合，重複や破損がある場合は空で開く．同ファイル:59–71 が削除と終了時の保持を扱う．WebContentsの置換は engine/ararat/ararat_window_host.mm:5260 と engine/ararat/ararat_tab_history.mm:341–346 で追跡する．
 - core/ararat-core/src/edit.rs:1778,1849–1883 の削除要求は engine/ararat/ararat_tab_history.mm:131 でハンドルを解放する．Chromiumの ContentPlatformSpecificTabData に参照を残すと，閉じた後も領域が残る．Araratが管理するハンドルはその参照から外した．macos/Sources/Ararat/main.swift:2721–2747,2968 の再オープンでは元のIDを渡さない．
 
+### TASK-314　履歴の読み取りとsessionStorageの掃除
+
+Files::SessionIdsは復元対象のIDをすべて特定できたときだけ一覧を返す．1件でも読み取りに失敗するとnulloptを返し，プロファイル全体の掃除を見送る．
+
+| 履歴の状態 | 履歴ファイルの扱い | sessionStorageの掃除 |
+|---|---|---|
+| 現世代で更新から90日以内，内容とURLが有効 | 復元に使う | 収集したIDを残す |
+| ファイルがない，または内容が無効 | 復元に使わない | 続行する |
+| 旧世代，先頭部分の欠落，更新から90日超 | 削除を試み，残ってもLoadが復元を拒否する | 続行する |
+| 不正な名前，余分なディレクトリ | 削除を試みる | 削除できなくても続行する |
+| 正しい名前のファイルを読み取れない | 削除せず，アクセス回復後に再読する | 見送る |
+| 世代を確定できない，履歴ディレクトリを列挙できない，または検索権限がない（0400など） | 復元を保留する | 見送る |
+
+起動時にPruneが各ファイルの先頭44バイトを確認し，Loadが復元候補の内容を1回読む．Loadは開いたファイルの更新日時で期限を判定する．
+
 ## 消去とサービス再接続
+
+coreのHistoryPurgeはタブ単位で，プロファイル全体の消去は再開できない．Files::Clearは世代ファイルの更新に失敗すると，プロファイルの親ディレクトリに空のファイル `Ararat Tab History Clear <プロファイルのディレクトリ名>` を作る．プロファイル内に書き込めない場合でも，このファイルが残っていれば，次回の起動時にEnsureが新しい世代を保存して印を削除するまで履歴の読み書きを止める．世代の更新後に残った旧世代の履歴は，次回の起動時にPruneが再び削除を試みる．
+
+世代を更新できず，親ディレクトリにも書き込めず，履歴も削除できなかった場合は，次回の起動時に古い履歴が復元される可能性がある．設定画面から履歴を消去した場合，AraratClearBrowsingDataはCheckDeletionBarrierでタブ履歴の処理を待ち，失敗時には設定画面に「Some data could not be cleared.」と表示する．
 
 このMacでArchiveに移すと，finish_listed_item は HistoryPurge を作り，戻る・進むの履歴ファイルとsessionStorageを削除対象にする．同期でArchiveへの移動を受信した場合も同じ範囲を削除する．以前は受信時にページだけを閉じていたため，開き直すと以前の履歴とsessionStorageが復元されていた．core/ararat-core/src/sync/store.rs の cleanup_item_state_after_merge はツリーの修復後に受信前と比較し，スペースの削除でArchiveに移った場合も受信と同じトランザクションで削除要求を保存する．プロファイル変更時は移動元だけを対象とする．
 
@@ -25,7 +44,7 @@ chrome/browser/profiles/profile_impl.cc:871–886,1342–1373 の起動時消去
 
 content/browser/dom_storage/dom_storage_context_wrapper.cc:344–356 は，ストレージサービスに再接続すると生存中の名前空間を再登録する．復元対象を収集中なら掃除を保留し，収集済みなら再登録後に掃除する．同 session_storage_impl.cc:448–469 は登録されていない領域を回収する．
 
-engine/ararat/ararat_privacy.mm:171–185 のサイトデータを含む閲覧データ消去と，engine/ararat/ararat_site_settings.mm:335–344 のドメイン別消去は content/browser/storage_partition_impl.cc:343–365,469–480,3171–3186 を通る．同 session_storage_impl.cc:291–358 は全名前空間を列挙する．一度ロードした名前空間で，メモリから領域だけを解放した場合は session_storage_namespace_impl.cc:125–162 で削除を省略していた．この場合もDBのメタデータから該当キーを削除するよう変更した．
+engine/ararat/ararat_privacy.mm:171–195 のサイトデータを含む閲覧データ消去と，engine/ararat/ararat_site_settings.mm:335–344 のドメイン別消去は content/browser/storage_partition_impl.cc:343–365,469–480,3171–3186 を通る．同 session_storage_impl.cc:291–358 は全名前空間を列挙する．一度ロードした名前空間で，メモリから領域だけを解放した場合は session_storage_namespace_impl.cc:125–162 で削除を省略していた．この場合もDBのメタデータから該当キーを削除するよう変更した．
 
 ## 親が実行する検証
 
