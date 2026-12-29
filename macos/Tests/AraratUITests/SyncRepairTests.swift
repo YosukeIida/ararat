@@ -343,6 +343,7 @@ private func lockedKeychainOffersNoRepair(_ locked: String, damage: Break) async
     defer { mac.model.detach() }
     lock(mac, lockedKeychain)
     for _ in 0..<2 { await mac.tick() }
+    if locked == "pin", damage == .pin { #expect(mac.shown("sync-error")?.contains("sync data in Keychain") == true) }
     #expect(mac.shown("sync-error")?.contains("backup of this Mac") != true)
     #expect(mac.model.status.damage == nil && mac.shown("sync-repair") == nil)
     lock(mac, nil)
