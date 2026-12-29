@@ -1,7 +1,7 @@
 ---
 id: TASK-320
 title: 異常終了した直後の起動で，macOS の「窓を開き直しますか」の画面が出ている間に終了すると，process が残る
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-29T03:34:15Z'
 labels: []

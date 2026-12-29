@@ -1,7 +1,7 @@
 ---
 id: TASK-323
 title: 薄くて読みにくい文字の残り（通知の Try Again，ほかの入力欄の見本の文字）
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-29T08:03:32Z'
 labels: []

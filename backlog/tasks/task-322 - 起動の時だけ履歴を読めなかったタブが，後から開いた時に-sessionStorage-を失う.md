@@ -1,7 +1,7 @@
 ---
 id: TASK-322
 title: 起動の時だけ履歴を読めなかったタブが，後から開いた時に sessionStorage を失う
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-29T07:22:35Z'
 updated_date: '2026-12-29T09:01:13Z'
