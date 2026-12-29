@@ -28,8 +28,9 @@ private func mockFixSpace(_ id: String, title: String) -> SpaceSnapshot {
 @MainActor
 private func mockFixPixels(in window: NSWindow, rect: NSRect) throws -> [NSColor] {
     let content = try #require(window.contentView)
-    let bitmap = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
-    content.cacheDisplay(in: content.bounds, to: bitmap)
+    let display = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+    content.cacheDisplay(in: content.bounds, to: display)
+    let bitmap = try #require(display.converting(to: .sRGB, renderingIntent: .default))
     let scale = CGFloat(bitmap.pixelsWide) / max(1, content.bounds.width)
     let x0 = max(0, Int((rect.minX * scale).rounded(.down)))
     let x1 = min(bitmap.pixelsWide, Int((rect.maxX * scale).rounded(.up)))
