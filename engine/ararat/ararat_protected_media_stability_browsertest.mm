@@ -217,7 +217,7 @@ class ProtectedMediaStabilityTest : public ProtectedMediaBlobTest {
         ASSERT_EQ(result.ExtractList().size(), 10u);
         for (const auto& count : result.ExtractList()) {
           base::StrAppend(&row, {",", base::NumberToString(count.GetInt())});
-          if (stage == "unloaded" || (stage == "after_gc" && release_)) {
+          if (stage == "unloaded" || stage == "after_gc") {
             EXPECT_EQ(count.GetInt(), 0);
           }
         }
@@ -242,10 +242,16 @@ class ProtectedMediaStabilityTest : public ProtectedMediaBlobTest {
   enum class SkipMode { kOriginal, kRelease, kPlain };
   void RepeatSkips(SkipMode mode);
 
+  void BindProbe() {
+    tab()->GetPrimaryMainFrame()->GetRemoteAssociatedInterfaces()->GetInterface(
+        &probe_);
+  }
+  void CollectGarbage();
+  mojom::RendererCountsPtr ReadRenderer();
+
  private:
   void Checkpoint(bool unloaded = false);
   void CheckSlope();
-  mojom::RendererCountsPtr ReadRenderer();
   struct SamplePoint {
     int skips;
     double mib;
@@ -358,6 +364,13 @@ mojom::RendererCountsPtr ProtectedMediaStabilityTest::ReadRenderer() {
   return result.Take();
 }
 
+void ProtectedMediaStabilityTest::CollectGarbage() {
+  base::test::TestFuture<void> done;
+  probe_->CollectGarbage(
+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(done.GetCallback()));
+  ASSERT_TRUE(done.Wait());
+}
+
 void ProtectedMediaStabilityTest::Checkpoint(bool unloaded) {
   Pass(0.2);
   auto before = ReadRenderer();
@@ -371,10 +384,7 @@ void ProtectedMediaStabilityTest::Checkpoint(bool unloaded) {
   EXPECT_GT(major->major_gcs, before->major_gcs);
   ASSERT_NO_FATAL_FAILURE(
       WriteSample(unloaded ? "stopped_v8" : "after_v8", major.get()));
-  base::test::TestFuture<void> done;
-  probe_->CollectGarbage(
-      mojo::WrapCallbackWithDefaultInvokeIfNotRun(done.GetCallback()));
-  ASSERT_TRUE(done.Wait());
+  ASSERT_NO_FATAL_FAILURE(CollectGarbage());
   Pass(0.2);
   auto after = ReadRenderer();
   ASSERT_TRUE(after);
@@ -384,11 +394,9 @@ void ProtectedMediaStabilityTest::Checkpoint(bool unloaded) {
   EXPECT_LE(after->readers, baseline_->readers);
   EXPECT_LE(after->key_systems, baseline_->key_systems);
   EXPECT_LE(after->cdm_factories, baseline_->cdm_factories);
-  if (unloaded || release_) {
-    EXPECT_EQ(after->factories, unloaded ? 0 : baseline_->factories);
-    EXPECT_EQ(after->demuxers, unloaded ? 0 : baseline_->demuxers);
-    EXPECT_EQ(after->renderers, unloaded ? 0 : baseline_->renderers);
-  }
+  EXPECT_EQ(after->factories, unloaded ? 0 : baseline_->factories);
+  EXPECT_EQ(after->demuxers, unloaded ? 0 : baseline_->demuxers);
+  EXPECT_EQ(after->renderers, unloaded ? 0 : baseline_->renderers);
 }
 
 void ProtectedMediaStabilityTest::CheckSlope() {
@@ -446,8 +454,7 @@ void ProtectedMediaStabilityTest::RepeatSkips(SkipMode mode) {
       delete old.blob;
     };
   )"));
-  tab()->GetPrimaryMainFrame()->GetRemoteAssociatedInterfaces()->GetInterface(
-      &probe_);
+  BindProbe();
   for (int i = 0; i <= skips; ++i) {
     @autoreleasepool {
       if (HasFatalFailure()) {
@@ -582,6 +589,28 @@ void ProtectedMediaStabilityTest::RepeatSkips(SkipMode mode) {
   probe_.reset();
   Open("about:blank");
   EXPECT_TRUE(Wait(5, [&] { return !View() && Current() == Counts{}; }));
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, ReleasesReplacedTracks) {
+  ASSERT_TRUE(content::ExecJs(tab(), "window.retired = []"));
+  for (int i = 0; i < 3; ++i) {
+    StartTrack(Playlist(4));
+    ASSERT_TRUE(Wait(15, [&] { return Playing(0.4); }));
+    if (i < 2) {
+      ASSERT_TRUE(content::ExecJs(tab(), R"(
+        retired.push(new WeakRef(element));
+        URL.revokeObjectURL(element.blob);
+      )"));
+    }
+  }
+  BindProbe();
+  ASSERT_NO_FATAL_FAILURE(CollectGarbage());
+  EXPECT_EQ(Run("return retired.filter(ref => ref.deref()).length"), 0);
+  auto live = ReadRenderer();
+  ASSERT_TRUE(live);
+  EXPECT_EQ(live->factories, 1);
+  EXPECT_EQ(live->demuxers, 1);
+  EXPECT_EQ(live->renderers, 1);
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, MANUAL_RepeatedSkips) {

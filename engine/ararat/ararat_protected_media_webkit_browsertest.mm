@@ -1332,8 +1332,10 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, SurvivesCancelledSegments) {
   EXPECT_LE(Difference(), 1);
   EXPECT_TRUE(Wait(20, [&] { return HasNothingPending(); }));
   EXPECT_EQ(Seen(), "playing");
-  EXPECT_TRUE(
-      Run("return before.seen.includes('error')").ExtractBool());
+  EXPECT_EQ(Run(R"(
+    return before.paused && !before.error && !before.ended && !before.seeking &&
+        before.seen.filter(type => type === 'pause').length === 1;
+  )"), true);
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaWebKitTest, OnlyTheLastTrackPlays) {

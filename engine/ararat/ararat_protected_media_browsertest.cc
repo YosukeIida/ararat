@@ -567,12 +567,27 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, TheNextTrackInTheSameElement) {
 IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, AnotherElementTakesOver) {
   EXPECT_EQ(Run(R"(
     const other = video(true);
-    const failed = next(element, 'error');
-    const request = await load(other);
-    await failed;
+    await element.play();
+    const seen = [];
+    for (const target of [element, other]) {
+      for (const type of ['pause', 'ended', 'error'])
+        target.addEventListener(type, () => seen.push(type));
+    }
+    const paused = Promise.race([next(element, 'pause'), next(element, 'error')]);
+    await load(other);
     await other.play();
-    return [request, element.error.code > 0, other.error].join();
-  )"), "skd://key-2,true,");
+    if ((await paused).type !== 'pause') return 'error';
+    const firstPaused = element.paused && !element.ended && !element.error &&
+        element.readyState === element.HAVE_NOTHING &&
+        element.networkState === element.NETWORK_IDLE && !other.paused &&
+        !other.error;
+    const secondPaused = next(other, 'pause');
+    await element.play();
+    await secondPaused;
+    return [firstPaused, other.paused && !other.ended && !other.error,
+            !element.paused && !element.error, ...seen].join();
+  )"), "true,true,true,pause,pause");
+  EXPECT_EQ(pages_.Count("load"), 3);
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest,
