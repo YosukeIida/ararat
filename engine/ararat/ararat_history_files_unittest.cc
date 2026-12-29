@@ -243,37 +243,6 @@ TEST_F(HistoryFilesTest, UnreadableTabSurvivesScanAndReadUntilAccessReturns) {
   EXPECT_TRUE(reopened.Read("Default", "tab", saved.url));
 }
 
-TEST_F(HistoryFilesTest, RestartRestoresNavigationAndStorageAfterReadFailure) {
-  Files files(temp_.GetPath());
-  auto saved = History();
-  saved.entries.emplace_back();
-  saved.entries.emplace_back();
-  saved.selected = 1;
-  saved.storage_id = "1c135d6b_f6cb_427c_8daa_0c0b4d510fb9";
-  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 9, saved));
-  auto tab = Path("Default", "tab");
-  ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0000));
-  EXPECT_EQ(base::unexpected(ReadError::Unreadable), files.Read("Default", "tab", saved.url));
-  ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0600));
-  EXPECT_TRUE(files.Read("Default", "tab", saved.url));
-  Files restarted(temp_.GetPath());
-  auto restored = restarted.Read("Default", "tab", saved.url);
-  ASSERT_TRUE(restored);
-  EXPECT_EQ(3u, restored->entries.size());
-  EXPECT_EQ(1, restored->selected);
-  EXPECT_EQ(saved.storage_id, restored->storage_id);
-}
-
-TEST_F(HistoryFilesTest, ClearAfterUnreadableOpenDoesNotRestoreOldHistory) {
-  Files files(temp_.GetPath());
-  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 1, History()));
-  ASSERT_TRUE(base::SetPosixFilePermissions(Path("Default", "tab"), 0000));
-  EXPECT_EQ(base::unexpected(ReadError::Unreadable), files.Read("Default", "tab", History().url));
-  ASSERT_TRUE(files.Clear("Default", NewGeneration()));
-  Files reopened(temp_.GetPath());
-  EXPECT_EQ(base::unexpected(ReadError::Absent), reopened.Read("Default", "tab", History().url));
-}
-
 TEST_F(HistoryFilesTest, UnreadableTabAllowsOtherTabsToSaveAndRestore) {
   Files files(temp_.GetPath());
   ASSERT_TRUE(files.WriteCurrent("Default", "tab", 1, History()));

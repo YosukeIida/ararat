@@ -96,8 +96,7 @@ std::unique_ptr<Writer> TabHistory::Bind(content::WebContents* contents, const s
   if (auto found = writers_.find(key); found != writers_.end()) found->second->Fence();
   auto writer = std::make_unique<Writer>(contents, directory, item, stamp);
   writers_[key] = writer.get();
-  if (!Areas(directory).CanSave(item)) writer->Fence();
-  Areas(directory).Track(item, stamp, contents);
+  if (!Areas(directory).Track(item, stamp, contents)) writer->Fence(Writer::State::Unreadable);
   Generation(directory);
   return writer;
 }
@@ -146,12 +145,12 @@ void TabHistory::Read(std::string profile, std::string item, std::string row_url
     return;
   }
   const auto epoch = state.clear_epoch;
-  sequence_.Read(profile, item, std::move(row_url), base::BindOnce(
-      [](TabHistory* self, std::string profile, std::string item, uint64_t epoch,
+  sequence_.Read(profile, item, row_url, base::BindOnce(
+      [](TabHistory* self, std::string profile, std::string item, std::string row_url, uint64_t epoch,
          base::OnceCallback<void(std::optional<Restore>)> reply, ReadResult result) {
         std::move(reply).Run(self->Allows(profile, epoch)
-            ? self->Areas(profile).ForOpen(item, std::move(result)) : std::nullopt);
-      }, base::Unretained(this), profile, item, epoch, std::move(reply)));
+            ? self->Areas(profile).ForOpen(item, row_url, std::move(result)) : std::nullopt);
+      }, base::Unretained(this), profile, item, row_url, epoch, std::move(reply)));
 }
 
 void TabHistory::ApplyInvalidationPolicy(const std::string& profile, InvalidationSource source) {
@@ -332,23 +331,24 @@ void CheckDelete(Profile* profile, NSInteger mode, base::OnceCallback<void(bool)
 Writer::Writer(content::WebContents* contents, std::string profile, std::string item, uint64_t stamp)
     : profile_(std::move(profile)), item_(std::move(item)), admitted_at_(stamp) { Observe(contents); }
 Writer::~Writer() { TabHistory::Get().Remove(this); }
-void Writer::Fence() { fenced_ = true; timer_.Stop(); }
+void Writer::Fence(State reason) { state_ = reason; timer_.Stop(); }
 void Writer::ReplaceContents(content::WebContents* contents) {
   Observe(contents);
-  if (fenced_) return;
-  TabHistory::Get().Areas(profile_).Track(item_, admitted_at_, contents);
+  if (!fenced()) TabHistory::Get().Areas(profile_).Track(item_, admitted_at_, contents);
   SaveSoon();
 }
 void Writer::SaveSoon() {
-  if (fenced_) { TabHistory::Get().Blocked(profile_); return; }
+  if (state_ == State::Unreadable && TabHistory::Get().Areas(profile_).Track(item_, admitted_at_, web_contents()))
+    state_ = State::Active;
+  if (fenced()) { TabHistory::Get().Blocked(profile_); return; }
   unsaved_ = true;
   if (!timer_.IsRunning()) timer_.Start(FROM_HERE, base::Milliseconds(2500), base::BindOnce(
       [](Writer* writer) { writer->Save(base::DoNothing()); }, base::Unretained(this)));
 }
 void Writer::Save(base::OnceCallback<void(bool)> reply) {
   timer_.Stop();
-  if (fenced_ || !web_contents()) {
-    if (fenced_) TabHistory::Get().Blocked(profile_);
+  if (fenced() || !web_contents()) {
+    if (fenced()) TabHistory::Get().Blocked(profile_);
     std::move(reply).Run(false);
     return;
   }

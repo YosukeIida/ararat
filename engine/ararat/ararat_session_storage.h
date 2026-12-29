@@ -11,6 +11,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/dom_storage_context.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/session_storage_namespace_handle.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
@@ -26,7 +27,7 @@ class SessionAreas {
     files.SessionIds(directory, std::move(rows), base::BindOnce(
         [](base::WeakPtr<SessionAreas> areas, base::WeakPtr<Profile> profile,
            std::optional<StorageIds> ids) {
-          if (!ids || !profile || AraratProfileBlocked(profile->GetPath().BaseName())) return;
+          if (!ids || !profile || profile->ShutdownStarted() || AraratProfileBlocked(profile->GetPath().BaseName())) return;
           if (areas) areas->Restore(profile.get(), *ids);
           else if (ids->unreadable.empty())
             profile->GetDefaultStoragePartition()->GetDOMStorageContext()->StartScavengingUnusedSessionStorage();
@@ -53,14 +54,11 @@ class SessionAreas {
     if (ids.unreadable.empty()) context->StartScavengingUnusedSessionStorage();
   }
 
-  std::optional<tab_history::Restore> ForOpen(const std::string& item, ReadResult result) {
-    if (result) return std::move(*result);
-    if (result.error() == ReadError::Unreadable) protected_.insert(item);
+  std::optional<tab_history::Restore> ForOpen(const std::string& item, const std::string& row_url, ReadResult result) {
+    if (!result && result.error() == ReadError::Unreadable) protected_[item] = row_url;
     else protected_.erase(item);
-    return std::nullopt;
+    return result ? std::make_optional(std::move(*result)) : std::nullopt;
   }
-
-  bool CanSave(const std::string& item) const { return !protected_.contains(item); }
 
   Handle Acquire(Profile* profile, const std::string& item, const tab_history::Restore& history) {
     if (owner_.get() != profile) return nullptr;
@@ -79,14 +77,23 @@ class SessionAreas {
     return handle->id() == id && handle->HasOneRef() ? handle : nullptr;
   }
 
-  void Track(const std::string& item, uint64_t stamp, content::WebContents* contents) {
+  bool Track(const std::string& item, uint64_t stamp, content::WebContents* contents) {
     auto* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
-    if (!profile->IsRegularProfile()) return;
+    if (!profile->IsRegularProfile()) return false;
     owner_ = profile->GetWeakPtr();
-    Handle handle = contents->GetController().GetDefaultSessionStorageNamespace();
-    if (!handle) return;
-    handle->MarkManagedByArarat();
-    if (CanSave(item)) current_[item] = {stamp, std::move(handle)};
+    auto& controller = contents->GetController();
+    auto pending = protected_.find(item);
+    auto* entry = controller.GetLastCommittedEntry();
+    const bool temporary = pending != protected_.end() &&
+        (!entry || entry->IsInitialEntry() || RowAcceptsHistory(contents->GetLastCommittedURL().spec(), pending->second));
+    if (!temporary && pending != protected_.end()) protected_.erase(pending);
+    Handle handle = controller.GetDefaultSessionStorageNamespace();
+    if (handle) {
+      handle->MarkManagedByArarat();
+      handle->SetShouldPersist(!temporary);
+      if (!temporary) current_[item] = {stamp, std::move(handle)};
+    }
+    return !temporary;
   }
 
   void Purge(const std::string& item, uint64_t changed_at) {
@@ -111,7 +118,7 @@ class SessionAreas {
   std::map<std::string, Area> current_;
   std::map<std::string, uint64_t> purged_;
   std::map<std::string, uint64_t> unreadable_;
-  std::set<std::string> protected_;
+  std::map<std::string, std::string> protected_;
   bool ready_ = false;
   base::WeakPtrFactory<SessionAreas> weak_factory_{this};
 };

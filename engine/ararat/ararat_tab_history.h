@@ -56,7 +56,8 @@ class Writer : public content::WebContentsObserver {
  public:
   Writer(content::WebContents* contents, std::string profile, std::string item, uint64_t stamp);
   ~Writer() override;
-  void Fence();
+  enum class State { Active, Unreadable, Invalidated };
+  void Fence(State reason = State::Invalidated);
   void ReplaceContents(content::WebContents* contents);
   void Save(base::OnceCallback<void(bool)> reply);
   void NavigationEntryCommitted(const content::LoadCommittedDetails&) override;
@@ -67,14 +68,14 @@ class Writer : public content::WebContentsObserver {
   const std::string& profile() const { return profile_; }
   const std::string& item() const { return item_; }
   uint64_t admitted_at() const { return admitted_at_; }
-  bool fenced() const { return fenced_; }
+  bool fenced() const { return state_ != State::Active; }
 
  private:
   void SaveSoon();
   std::string profile_;
   std::string item_;
   uint64_t admitted_at_;
-  bool fenced_ = false;
+  State state_ = State::Active;
   bool unsaved_ = false;
   base::OneShotTimer timer_;
 };
