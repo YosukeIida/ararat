@@ -26,4 +26,6 @@ TASK-319 の続き（reports/small-screens-2-final.txt）．閉じたタブの�
 <!-- SECTION:NOTES:BEGIN -->
 
 2026-12-29: 入力欄と通知の文字は，直す前は多くが 1.63（明）と 3.10（暗）．直した後は 4.8 以上，閉じるアイコンは 3.0．pstack/batch-020/work に合流．赤と黄色の画素の試験 3 件は，直す前の code でも HDR を入れた画面で落ちる → HDR を戻した後に流し直す
+
+2026-12-30: 実際のアプリの確認で，この直しの後退が 1 件: 同期の「Paste pairing link」と「8-digit code」の欄が accessibility で名前の無い欄になった．公開の前に直す．青い Space の検索欄の約 3.3 は別の task
 <!-- SECTION:NOTES:END -->
