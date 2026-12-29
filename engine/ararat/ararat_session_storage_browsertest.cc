@@ -193,6 +193,48 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, RetryUnreadableHistory) {
   Check("other", other, "draft");
 }
 
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_ReopenAfterAccessReturns) {
+  Save("other", other);
+  SetOtherHistoryPermissions(0000);
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, ReopenAfterAccessReturns) {
+  Check("other", other, "");
+  EXPECT_FALSE(areas_.CanSave("other"));
+  SetOtherHistoryPermissions(0600);
+  auto tab = Open("other", other);
+  EXPECT_EQ("draft", content::EvalJs(tab.get(), "sessionStorage.note || ''"));
+  EXPECT_TRUE(Persist("other", tab.get()));
+}
+
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_CloseUnreadableWithWindow) {
+  Save("other", other);
+  SetOtherHistoryPermissions(0000);
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, CloseUnreadableWithWindow) {
+  auto tab = content::WebContents::Create(content::WebContents::CreateParams(profile()));
+  SessionAreas::Handle handle = tab->GetController().GetDefaultSessionStorageNamespace();
+  handle->SetShouldPersist(true);
+  ASSERT_TRUE(content::NavigateToURL(tab.get(), other));
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    ASSERT_FALSE(areas_.ForOpen("other", files_->Read(directory(), "other", other.spec())));
+  }
+  areas_.Track("other", 1, tab.get());
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='temporary'"));
+  const auto id = handle->id();
+  auto on_disk = [&] {
+    using Usage = std::vector<content::SessionStorageUsageInfo>;
+    base::test::TestFuture<const Usage&> usage;
+    profile()->GetDefaultStoragePartition()->GetDOMStorageContext()->GetSessionStorageUsage(usage.GetCallback());
+    return std::ranges::any_of(usage.Get(), [&](const auto& info) { return info.namespace_id == id; });
+  };
+  ASSERT_TRUE(on_disk());
+  handle.reset();
+  tab.reset();
+  areas_.Purge("other", 2);
+  EXPECT_FALSE(on_disk());
+}
+
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_PurgeBeforeRetry) {
   Save("other", other);
   SetOtherHistoryPermissions(0000);
