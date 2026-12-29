@@ -4,7 +4,7 @@ title: 履歴を消した後に複製したタブでも，sessionStorage を写�
 status: In Progress
 assignee: []
 created_date: '2026-12-29T14:02:12Z'
-updated_date: '2026-12-29T18:07:06Z'
+updated_date: '2026-12-29T18:19:39Z'
 labels: []
 dependencies: []
 priority: low
@@ -21,3 +21,9 @@ TASK-312 のレビュー（reports/duplicate-storage-review-final.txt）から�
 <!-- AC:BEGIN -->
 - [ ] #1 履歴を消した後も，開いているタブの複製で sessionStorage が読める．できない時は，その制限を docs に書く
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+直した（4ab893590）．レビュー（reports/duplicate-after-clear-review-final.txt）は止める指摘なし．前からある消し残しが 2 つ見つかり，個人のデータが残るので，統合の前に直す: 「すべてのサイト」の画面を開いた後に複製したタブ，履歴を消した後に閉じたタブのディスク上の値（cleared-storage-leftovers）
+<!-- SECTION:NOTES:END -->
