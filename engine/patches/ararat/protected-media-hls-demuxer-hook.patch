@@ -149,29 +149,47 @@ diff --git a/third_party/blink/renderer/core/html/media/html_media_element.h b/t
 +    kWaitingForHlsPlay,
      // The load is the deferred, and waiting for a triggering event.
      kWaitingForTrigger,
+@@ -950,2 +952,3 @@
+   bool seeking_ : 1 = false;
++  bool has_hls_resume_position_ : 1 = false;
+   bool show_poster_flag_ : 1 = true;
 diff --git a/third_party/blink/renderer/core/html/media/html_media_element.cc b/third_party/blink/renderer/core/html/media/html_media_element.cc
 --- a/third_party/blink/renderer/core/html/media/html_media_element.cc
 +++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
-@@ -1923,3 +1923,10 @@
+@@ -1923,3 +1923,9 @@
  void HTMLMediaElement::StartDeferredLoad() {
 +  if (deferred_load_state_ == kWaitingForHlsPlay) {
 +    if (paused_) {
 +      return;
 +    }
-+    default_playback_start_position_ = currentTime();
 +    deferred_load_state_ = kWaitingForTrigger;
 +  }
    if (deferred_load_state_ == kWaitingForTrigger) {
      ExecuteDeferredLoad();
-@@ -5300,3 +5307,19 @@
+@@ -2534,3 +2540,4 @@
+       jumped = true;
+     }
++    has_hls_resume_position_ = false;
+     default_playback_start_position_ = 0;
+@@ -4875,2 +4882,6 @@
+ void HTMLMediaElement::ResetMediaPlayerAndMediaSource() {
++  if (has_hls_resume_position_) {
++    default_playback_start_position_ = 0;
++    has_hls_resume_position_ = false;
++  }
+   CloseMediaSource();
+@@ -5300,3 +5311,22 @@
 
 +void HTMLMediaElement::OnHlsPlayerReplaced() {
 +  PauseInternal(WebMediaPlayer::PauseReason::kPauseRequestedInternally);
-+  SetOfficialPlaybackPosition(EndedPlayback() ? 0 : currentTime());
++  const double position = EndedPlayback() ? 0 : currentTime();
 +  SetSeeking(false);
 +  StopPeriodicTimers();
 +  ForgetResourceSpecificTracks();
 +  ResetMediaPlayerAndMediaSource();
++  SetOfficialPlaybackPosition(0);
++  default_playback_start_position_ = position;
++  has_hls_resume_position_ = true;
 +  ready_state_ = kHaveNothing;
 +  ready_state_maximum_ = kHaveNothing;
 +  have_fired_loaded_data_ = false;

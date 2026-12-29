@@ -1527,7 +1527,7 @@ CFFIXED_USER_HOME="$out/home" "$src/out/Ararat/protected_media_browser_tests" \
 | --- | --- |
 | `ProtectedMediaStabilityTest.MANUAL_ContinuousPlayback` | 1時間の検査では，再生60秒ごとに，タブを隠す，12秒進める，12秒戻す，240秒シークする（前後交互），0.5秒停止して再開する，タブを表示する操作を順に繰り返す．通常再生中にWebKitの再生速度が0になる，1秒間に時刻が0.5秒未満しか進まない，タブが再生中の扱いから外れる，のいずれかを停止とする．停止は0回，報告の最大間隔は2秒以内，要素との時刻の差は最大1秒以内を合格とする（3.8節，段階2の結果）．シークと一時停止を含めた報告の最大間隔も別に記録する |
 | `ProtectedMediaStabilityTest.ReleasesReplacedTracks` | ページが停止操作をせずに2回曲を送る．GC後に以前の要素が0個で，factory，demuxer，音声rendererが各1個である事を確認する |
-| `ProtectedMediaStabilityTest.ResumesReplacedTrack` | 12秒まで進めた曲から別の曲に替え，前の要素の`play()`で再開する．一時停止の通知，タブとWebKitの再生位置，曲の長さを確認する |
+| `ProtectedMediaStabilityTest.ResumesReplacedTrack` | 12秒まで進めた曲と別の曲を交互に再生する．一時停止の通知と，停止位置，指定した6秒，先頭からの再開を確認する．再開直後に音源を替えて`load()`した場合は，タブとWebKitの両方で新しい曲が先頭から始まる |
 | `ProtectedMediaStabilityTest.MANUAL_RepeatedSkips` | 曲の冒頭，中間，終了1.5秒前，区間の取得中，鍵の要求後の順に曲を送る．WebKit側では前の要素が停止して音源が外れた事を確認する．タブ側では前のblob URLを失効させ，要素への強参照を削除する．各GC後の件数を下の基準で判定し，最後の曲だけが遅延応答の到着後も進む事を確認する |
 | `ProtectedMediaStabilityTest.MANUAL_ReleasedSkips` | 上と同じ操作で，タブ側の前の要素も毎回停止し，音源を外す．再生中は再生ページ，ホスト接続，playerが各1，CDM，session，未完了の要求，鍵の要求とタイマー，取得中の区間は各0に戻る事を確認する |
 | `ProtectedMediaStabilityTest.MANUAL_PlainAudioSkips` | 保護対象外の文書で，同じ初期化区間と同じ数の無音AAC区間を連結し，MP4のblobを通常の音声要素で再生する．停止とシークは`ReleasedSkips`と同じである．区間の取得と鍵の要求は発生しないため，この2回はメタデータ取得後に曲を送る |
@@ -1556,6 +1556,8 @@ CFFIXED_USER_HOME="$out/home" "$src/out/Ararat/protected_media_browser_tests" \
 いずれも`paused=false`，`ended=false`のままで，`pause`と`ended`は発生しない．`StoppedDueToErrors()`は，メタデータ取得後にエラーがあり，現在位置がシーク可能な範囲外の場合だけ真になる．このため，現在位置が範囲内にある曲はエラー後も`CouldPlayIfEnoughData()`が真になり，`HasPendingActivityInternal()`が要素を保持する．
 
 修正後は交替の通知を受けたプレイヤーの弱参照を使い，タブのメインスレッドで`HTMLMediaElement::OnHlsPlayerReplaced`を呼ぶ．`PauseInternal`で一時停止し，シークと読み込みを終了して`HAVE_NOTHING`，`NETWORK_IDLE`にする．既に一時停止中なら`pause`を重ねて送らない．同じ要素が別の音源を読み込んでいれば，前のプレイヤーの弱参照は無効である．再開時には元の音源を再度読み込むため，blob URLは有効な状態で保持する必要がある．
+
+再生を譲った要素では，停止位置を`default_playback_start_position_`に保存し，公式の再生位置を0に戻す．Blinkは開始位置が0のときに公式の再生位置を返すため，ここに停止位置を残すと，`currentTime = 0`を指定しても停止位置から再開してしまう．メタデータを取得する前に音源を替えた場合は，交替で保存した開始位置だけを破棄する．通常の音声・動画要素で読み込み前に指定した開始位置は維持する．
 
 段階3での1曲の再生順は，手元のサーバーを使う`ProtectedMediaOnePlayTest.RecordsItFromPressToQuit`で検査する．`WrongPressesLeaveItJudged`では，次のプレイリストの受理，前の曲の`ended replaced`，次の曲の鍵が使える状態への移行をこの順に確認する．鍵を待つ間の交替は従来どおり`stopped key-abandoned`になる．
 
