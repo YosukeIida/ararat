@@ -44,30 +44,9 @@
 +        base::Time(), base::Time::Max(), helper->GetCompleteCallback());
    }
  }
-@@ -882,4 +885,14 @@
-   storage_partition_->GetDOMStorageContext()->GetLocalStorageUsage(
-       base::BindOnce(&OnLocalStorageLoaded, this, completion));
-+  storage_partition_->GetDOMStorageContext()->GetSessionStorageUsage(
-+      base::BindOnce([](BrowsingDataModel* model, base::OnceClosure done,
-+                        const std::vector<content::SessionStorageUsageInfo>& usage) {
-+        for (const auto& info : usage) {
-+          if (HasStorageScheme(info.storage_key.origin()))
-+            model->AddBrowsingData(content::SessionStorageUsageInfo{info.storage_key, {}},
-+                                   StorageType::kSessionStorage, kSmallAmountOfDataInBytes);
-+        }
-+        std::move(done).Run();
-+      }, this, completion));
-
-   // Cookies
 --- a/chrome/browser/sessions/BUILD.gn
 +++ b/chrome/browser/sessions/BUILD.gn
-@@ -324,4 +324,5 @@
-       "//base",
-       "//chrome/browser/collaboration/messaging",
-+      "//chrome/browser/extensions:test_support",
-       "//chrome/browser/page_content_annotations:extraction_service",
-       "//chrome/browser/prefs:util",
-@@ -345,4 +346,5 @@
+@@ -345,4 +345,5 @@
        "//chrome/test:test_support",
        "//chrome/test/base:test_launcher_utils",
 +      "//components/browsing_data/content",
