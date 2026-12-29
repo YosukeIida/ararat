@@ -155,6 +155,19 @@ TEST_F(HistoryFilesTest, PurgePreservesNewerAdmissionAndRemovesOlder) {
   EXPECT_TRUE(files.Purge("Default", "item", 11));
 }
 
+TEST_F(HistoryFilesTest, PurgeSucceedsOnlyAfterUnreadableHistoryIsRemoved) {
+  Files files(temp_.GetPath());
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 1, History()));
+  auto tab = Path("Default", "tab");
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0000));
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab.DirName(), 0500));
+  EXPECT_FALSE(files.Purge("Default", "tab", 2));
+  EXPECT_TRUE(base::PathExists(tab));
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab.DirName(), 0700));
+  EXPECT_TRUE(files.Purge("Default", "tab", 2));
+  EXPECT_FALSE(base::PathExists(tab));
+}
+
 TEST_F(HistoryFilesTest, PurgeDoesNotDependOnRemovingUnrelatedStrayFiles) {
   Files original(temp_.GetPath());
   auto generation = original.Ensure("Default");

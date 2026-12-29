@@ -177,7 +177,10 @@ bool Files::Purge(const std::string& profile, const std::string& item, uint64_t 
   if (path.empty()) return false;
   (void)Ensure(profile);
   base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_READ);
-  if (!file.IsValid()) return file.error_details() == base::File::FILE_ERROR_NOT_FOUND;
+  if (!file.IsValid()) {
+    if (file.error_details() == base::File::FILE_ERROR_ACCESS_DENIED) return base::DeleteFile(path);
+    return file.error_details() == base::File::FILE_ERROR_NOT_FOUND;
+  }
   std::array<uint8_t, kPrefix> prefix;
   auto count = file.ReadAtCurrentPos(prefix);
   if (!count) return false;
