@@ -565,12 +565,17 @@ impl RecoveryPlan {
         current.stage(self, store, keys, &offer, backup, choices)
     }
 
-    pub fn finish_removal(&self, store: &Store, keys: &DeviceKeys, expected: Digest) -> Result<()> {
+    pub fn finish_removal(&self, store: &Store, client: &Client<'_>, keys: &DeviceKeys, expected: Digest) -> Result<()> {
+        self.check(client, keys)?;
         store.with_replica_connection(|db, pins| {
             schema(db)?;
-            let record = Record::recovery(db, creator::admission_prior(db, pins, store.retirement(), true)?.is_some())?;
+            let prior = match creator::admission_prior(db, pins, store.retirement(), true) {
+                Err(e) if self.restored_anchor(db, pins, &e)?.is_some() => return Ok(()),
+                other => other?,
+            };
+            let record = Record::recovery(db, prior.is_some())?;
             if let Some(current) = record.fingerprint() {
-                if current != expected || keys.candidate()?.id != self.device {
+                if current != expected {
                     return Err(invalid("Recovery confirmation changed"));
                 }
                 record.clear(&Pending(db, pins, store.retirement()), RotationStep::Review)?;

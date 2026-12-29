@@ -418,7 +418,7 @@ impl WorkspaceStore {
                 keys.signing.clone(),
             )?;
             if let Some(expected) = p.removed {
-                p.plan.finish_removal(&self.store, &keys, expected)?;
+                p.plan.finish_removal(&self.store, &client, &keys, expected)?;
                 platform.recovery_clear(bytes.to_vec())?;
                 return Ok(SyncReplicaRecoveryStep::Review);
             }
