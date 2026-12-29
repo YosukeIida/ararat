@@ -763,11 +763,57 @@ func newerWorkspaceStopsBeforeProfileCreation() throws {
         Issue.record("Opened a newer workspace")
     } catch CoreError.NewerData(let message) {
         #expect(newerWorkspaceMessage(path: path.path) == message)
-        let alert = newerDataAlert(message)
+        let alert = workspaceAlert(CoreError.NewerData(message: message))
         #expect(alert.messageText == "This data was saved by a newer version of Ararat.")
         #expect(alert.informativeText == "Your data hasn’t changed. Use the newer version of Ararat to open it.")
         #expect(alert.buttons.map(\.title) == ["Quit"])
     }
     #expect(try files.contentsOfDirectory(atPath: root.path) == ["workspace.sqlite"])
     #expect(try Data(contentsOf: path) == before)
+}
+
+@Test @MainActor
+func unreadableWorkspaceOffersQuitAndFinder() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = root.appendingPathComponent("workspace.sqlite")
+    _ = try WorkspaceStore.openBrowser(path: path.path, enableInitialShortcut: false)
+    var db: OpaquePointer?
+    try #require(sqlite3_open(path.path, &db) == SQLITE_OK)
+    var statement: OpaquePointer?
+    let sql = "SELECT (rootpage - 1) * page_size FROM sqlite_schema, pragma_page_size WHERE name='records'"
+    try #require(sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK)
+    try #require(sqlite3_step(statement) == SQLITE_ROW)
+    let offset = Int(sqlite3_column_int(statement, 0))
+    sqlite3_finalize(statement)
+    sqlite3_close(db)
+    let original = try Data(contentsOf: path)
+    var header = original
+    header[0] = 0xff
+    var records = original
+    records[offset] = 0xff
+    for bytes in [header, records, Data("not a database".utf8)] {
+        try bytes.write(to: path)
+        do {
+            _ = try WorkspaceStore.openBrowser(path: path.path, enableInitialShortcut: false)
+            Issue.record("Opened an unreadable workspace")
+        } catch {
+            let alert = workspaceAlert(error)
+            #expect(alert.messageText == "Ararat couldn’t read your saved workspace.")
+            #expect(alert.informativeText.contains("hasn’t changed your workspace files"))
+            #expect(alert.buttons.map(\.title) == ["Quit", "Show in Finder"])
+        }
+        #expect(try Data(contentsOf: path) == bytes)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == ["workspace.sqlite"])
+    }
+    let accessErrors: [Error] = [CoreError.Store(message: "database is locked"), POSIXError(.EACCES)]
+    for error in accessErrors {
+        #expect(workspaceAlert(error).messageText == "Ararat couldn’t read your saved workspace.")
+    }
+    for flag in ["--ararat-check=slice", "--ararat-screen=quit", "--ararat-measure=startup",
+                 "--ararat-sbperf-check", "--ararat-browser-perf"] {
+        #expect(automatedLaunch(["Ararat", flag]))
+    }
+    #expect(!automatedLaunch(["Ararat", "--ararat-db=" + path.path]))
 }

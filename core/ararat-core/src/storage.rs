@@ -194,14 +194,26 @@ fn check_version(conn: &Connection) -> Result<i64, OpenError> {
 }
 
 pub fn has_newer_data(path: &Path) -> bool {
-    matches!(probe_version(path), Err(OpenError::NewerData))
+    matches!(probe_workspace(path, false), Err(OpenError::NewerData))
 }
 
-fn probe_version(path: &Path) -> Result<(), OpenError> {
+fn probe_workspace(path: &Path, browser: bool) -> Result<(), OpenError> {
     use std::fs;
     use rusqlite::OpenFlags;
 
     if !path.try_exists()? { return Ok(()); }
+    let check = |conn: Connection| -> Result<(), OpenError> {
+        check_version(&conn)?;
+        if browser {
+            if conn.table_exists(None, "records")? { load(&conn)?; }
+            if conn.table_exists(None, "profile_deletion_revision")? { deletion_revision(&conn)?; }
+            if conn.table_exists(None, "legacy_sync_cleanup")? {
+                conn.query_row("SELECT backup FROM legacy_sync_cleanup", [], |r| r.get::<_, Option<String>>(0)).optional()?;
+            }
+            crate::sync::replica::installed(&conn)?;
+        }
+        Ok(())
+    };
     let path = path.canonicalize()?;
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
@@ -210,12 +222,12 @@ fn probe_version(path: &Path) -> Result<(), OpenError> {
         let copy = dir.path().join("workspace.sqlite");
         fs::copy(path, &copy)?;
         fs::copy(wal, dir.path().join("workspace.sqlite-wal"))?;
-        check_version(&Connection::open(copy)?)?;
+        check(Connection::open(copy)?)?;
     } else {
         let mut uri = url::Url::from_file_path(path).map_err(|_| StoreError::new("Invalid workspace path".into()))?;
         uri.set_query(Some("immutable=1"));
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
-        check_version(&Connection::open_with_flags(uri.as_str(), flags)?)?;
+        check(Connection::open_with_flags(uri.as_str(), flags)?)?;
     }
     Ok(())
 }
@@ -360,7 +372,11 @@ impl Store {
     }
 
     fn open_workspace(path: &Path, browser_shortcut: Option<bool>, pins: Option<Arc<dyn PinStorage>>) -> Result<(Store, Workspace), OpenError> {
-        if has_newer_data(path) { return Err(OpenError::NewerData); }
+        if browser_shortcut.is_some() {
+            probe_workspace(path, true)?;
+        } else if has_newer_data(path) {
+            return Err(OpenError::NewerData);
+        }
         let mut conn = Connection::open(path)?;
         let version = check_version(&conn)?;
         let existing: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'records')", [], |row| row.get(0))?;

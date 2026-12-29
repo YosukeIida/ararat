@@ -177,23 +177,39 @@ if let check = CommandLine.arguments.first(where: { $0 == "--ararat-check=relaun
 }
 
 @MainActor
-func newerDataAlert(_ message: String) -> NSAlert {
+func workspaceAlert(_ error: Error) -> NSAlert {
   let alert = NSAlert()
-  alert.messageText = message
-  alert.informativeText = "Your data hasn’t changed. Use the newer version of Ararat to open it."
   alert.addButton(withTitle: "Quit")
+  if case CoreError.NewerData(let message) = error {
+    alert.messageText = message
+    alert.informativeText = "Your data hasn’t changed. Use the newer version of Ararat to open it."
+  } else {
+    alert.messageText = "Ararat couldn’t read your saved workspace."
+    alert.informativeText = "Ararat hasn’t changed your workspace files. Check folder permissions and try again. Keep a copy of the folder before restoring a backup."
+    alert.addButton(withTitle: "Show in Finder")
+  }
   return alert
 }
 
-@MainActor
-func quitForNewerData(_ message: String) -> Never {
-  Launcher.startupWatchdog?.cancel()
-  if CommandLine.arguments.contains(where: {
+func automatedLaunch(_ arguments: [String]) -> Bool {
+  arguments.contains {
     $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-screen=") || $0.hasPrefix("--ararat-measure=")
-  }) { fail(message) }
+      || $0 == SidebarPerformanceCheck.argument || $0 == BrowserPerformanceCheck.argument
+  }
+}
+
+@MainActor
+func quitForWorkspace(_ error: Error, path: String) -> Never {
+  Launcher.startupWatchdog?.cancel()
+  if automatedLaunch(CommandLine.arguments) {
+    if case CoreError.NewerData(let message) = error { fail(message) }
+    fail("cannot read workspace profile registry: \(error)")
+  }
   let app = NSApplication.shared
   app.activate()
-  newerDataAlert(message).runModal()
+  if workspaceAlert(error).runModal() == .alertSecondButtonReturn {
+    NSWorkspace.shared.open(URL(fileURLWithPath: path).deletingLastPathComponent())
+  }
   exit(1)
 }
 
@@ -201,7 +217,7 @@ if let path = ProfileDeletion.requestedPath(CommandLine.arguments) {
   launchTrace?.mark("store-probe-start")
   let message = newerWorkspaceMessage(path: path)
   launchTrace?.mark("store-probe-end")
-  if let message { MainActor.assumeIsolated { quitForNewerData(message) } }
+  if let message { MainActor.assumeIsolated { quitForWorkspace(CoreError.NewerData(message: message), path: path) } }
 }
 
 enum Launcher {
@@ -12205,10 +12221,9 @@ var callbacks = AraratCallbacks(
         Launcher.profileDeletion = try ProfileDeletion(engine: engine, userData: String(cString: directory),
                                                       arguments: CommandLine.arguments, checkScenario: profileDeleteScenario)
         launchTrace?.mark("profiles-prepared")
-      } catch CoreError.NewerData(let message) {
-        quitForNewerData(message)
       } catch {
-        fail("cannot read workspace profile registry: \(error)")
+        let path = ProfileDeletion.workspacePath(userData: String(cString: directory), arguments: CommandLine.arguments)
+        quitForWorkspace(error, path: path)
       }
     }
   },
@@ -12263,9 +12278,15 @@ var callbacks = AraratCallbacks(
           Launcher.startupWatchdog?.cancel()
           Launcher.startupWatchdog = nil
         }
-      } catch CoreError.NewerData(let message) {
-        quitForNewerData(message)
       } catch {
+        if case CoreError.NewerData = error, let deletion = Launcher.profileDeletion {
+          quitForWorkspace(error, path: deletion.path)
+        }
+        if !automatedLaunch(CommandLine.arguments), let deletion = Launcher.profileDeletion,
+           deletion.session.queue.sync(execute: { deletion.session.store == nil }),
+           error is CoreError || error is CocoaError {
+          quitForWorkspace(error, path: deletion.path)
+        }
         Launcher.startupWatchdog?.cancel()
         Launcher.startupWatchdog = nil
         let startupError = error as NSError
