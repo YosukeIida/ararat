@@ -97,7 +97,7 @@ extension HarnessDelegate {
                 default: sidebar.showDownloads()
                 }
                 settle(backdrop)
-                let field = views(sidebar).compactMap { $0 as? NSTextField }.first { $0.placeholderString == label }
+                let field = views(sidebar).compactMap { $0 as? NSTextField }.first { $0.placeholderAttributedString?.string == label }
                 try capture(backdrop, field, "\(name)-\(label.replacingOccurrences(of: " ", with: "-"))")
             }
             container.removeFromSuperview()

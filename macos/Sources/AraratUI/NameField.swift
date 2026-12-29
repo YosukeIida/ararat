@@ -1,6 +1,14 @@
 import AppKit
 import SwiftUI
 
+extension NSTextField {
+    func setPrompt(_ title: String) {
+        placeholderAttributedString = NSAttributedString(string: title, attributes: [
+            .foregroundColor: NSColor(SettingsColor.searchPrompt),
+        ])
+    }
+}
+
 class NameField: NSTextField {
     private static let limit = 4096
 
@@ -40,7 +48,7 @@ struct SettingsNameField: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NameField {
         let field = NameField()
-        field.placeholderString = label
+        field.setPrompt(label)
         field.bezelStyle = .roundedBezel
         field.cell?.isScrollable = true
         field.setAccessibilityLabel(label)

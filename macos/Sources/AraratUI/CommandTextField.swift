@@ -49,7 +49,7 @@ public final class CommandTextField {
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = .systemFont(ofSize: 20, weight: .regular) // 20 pt regular [Cra, F:35]
-        field.placeholderString = controller.placeholder
+        field.setPrompt(controller.placeholder)
         field.delegate = coordinator
         field.lineBreakMode = .byTruncatingTail
         field.cell?.usesSingleLineMode = true
@@ -61,7 +61,7 @@ public final class CommandTextField {
     }
 
     private static func update(_ field: NSTextField, controller: CommandBarController, coordinator coord: Coordinator) {
-        field.placeholderString = controller.placeholder
+        if field.placeholderAttributedString?.string != controller.placeholder { field.setPrompt(controller.placeholder) }
         if (field.currentEditor() as? NSTextView)?.hasMarkedText() == true { return }
         if coord.appliedVersion != controller.fieldTextVersion {
             guard let editor = field.currentEditor() else { return }

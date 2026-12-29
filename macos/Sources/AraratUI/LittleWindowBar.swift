@@ -866,7 +866,7 @@ public final class LittleWindowMenuPanel: NSView {
         layer?.cornerRadius = 8
 
         searchField.translatesAutoresizingMaskIntoConstraints = false
-        searchField.placeholderString = "Search spaces"
+        searchField.setPrompt("Search spaces")
         searchField.font = .systemFont(ofSize: 12)
         searchField.focusRingType = .none
         searchField.target = self

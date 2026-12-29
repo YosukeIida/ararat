@@ -43,7 +43,7 @@ final class CreateSpaceView: NSView, NSTextFieldDelegate {
         subtitle.font = .systemFont(ofSize: SidebarMetrics.createSpaceCaptionSize)
         subtitle.textColor = .secondaryLabelColor
         subtitle.lineBreakMode = .byTruncatingTail
-        name.placeholderString = "Name"
+        name.setPrompt("Name")
         name.font = .systemFont(ofSize: SidebarMetrics.createSpaceBodySize)
         name.isBordered = false
         name.isBezeled = false
