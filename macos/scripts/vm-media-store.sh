@@ -18,7 +18,7 @@ run_case() {
     set +e
     "$app" --ararat-check=media-store "--ararat-media-case=$step" \
         "--user-data-dir=$root/$profile" "--ararat-db=$root/workspace.sqlite" \
-        --use-mock-keychain --disable-background-networking "${features[@]}" 2>&1 |
+        --use-mock-keychain --disable-background-networking --noerrdialogs "${features[@]}" 2>&1 |
         grep -E '^\{"check":"media-store","case":"[a-z]+","ok":(true|false)\}$|^ararat-trace: media-store (checkpoint=[a-z]+|stage=(open|playing|clearall|reset|stores|records))$' > "$root/$step.out"
     status=${PIPESTATUS[0]}
     set -e

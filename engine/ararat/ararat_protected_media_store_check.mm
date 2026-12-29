@@ -301,7 +301,7 @@ void CheckMediaStoreArguments(int argc, const char** argv, const std::string& te
   const auto root = profile.DirName();
   const auto db = root.Append("workspace.sqlite");
   std::set<std::string> expected{"--ararat-check=media-store", "--use-mock-keychain",
-                                 "--disable-background-networking",
+                                 "--disable-background-networking", "--noerrdialogs",
                                  "--ararat-media-case=" + scenario,
                                  "--user-data-dir=" + profile.value(),
                                  "--ararat-db=" + db.value()};
