@@ -1,10 +1,10 @@
 ---
 id: TASK-318
 title: 'DRM の映像の試作 2: 選んだ合成の方法を Chromium 159 に入れ，操作部と画面の機能，更新の負担を確かめる'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-28T21:28:13Z'
-updated_date: '2026-12-28T21:29:14Z'
+updated_date: '2026-12-29T23:10:45Z'
 labels: []
 dependencies:
   - TASK-317
@@ -42,4 +42,6 @@ ordinal: 324000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-29: 317 の結論（A か B か，進めないか）を待つ．Spotify の段階 4 と 5 が済んだ code を土台にする
+
+2026-12-30: B（ページの下に WKWebView を置く）で着手（branch pstack/drm-embed/work，develop には入れない，build は chromium-build-drm）．最初の単位は，手元の暗号化なしの MSE の映像が 1 本ページの中で流れる所まで．patch の大きさと位置のずれを見てから次を決める．全画面で Space を行き来した時の見え方も，この task で見る
 <!-- SECTION:NOTES:END -->
