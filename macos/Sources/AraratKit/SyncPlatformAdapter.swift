@@ -315,6 +315,11 @@ struct RecoveryRecord: Codable {
     let plan: Data
 }
 
+func decodeSyncRecord<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+    do { return try JSONDecoder().decode(type, from: data) }
+    catch { throw CoreError.Store(message: unreadableSyncMessage()) }
+}
+
 extension SyncCredentialSlot {
     func saveRecoveryLimit(_ limit: SyncRotationLimit?) throws {
         guard var record = try recoveryRecord() else { throw CoreError.Store(message: "Recovery changed.") }
@@ -323,7 +328,7 @@ extension SyncCredentialSlot {
     }
 
     func recoveryRecord() throws -> RecoveryRecord? {
-        try read(.replicaRecovery).map { try JSONDecoder().decode(RecoveryRecord.self, from: $0) }
+        try read(.replicaRecovery).map { try decodeSyncRecord(RecoveryRecord.self, from: $0) }
     }
 
     func recoveryRead() throws -> Data? { try recoveryRecord()?.plan }
