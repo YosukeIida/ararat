@@ -33,6 +33,8 @@
 #include "content/public/test/browser_test.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
+#include "net/http/http_byte_range.h"
+#include "net/http/http_util.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
@@ -699,8 +701,13 @@ class ProtectedMediaRecoveryTest : public ProtectedMediaStabilityTest {
  private:
   std::unique_ptr<net::test_server::HttpResponse> Respond(
       const net::test_server::HttpRequest& request) override {
-    if (request.relative_url == "/media.mp4" &&
-        request.headers.contains("Range")) {
+    std::vector<net::HttpByteRange> wanted;
+    std::vector<net::HttpByteRange> unread;
+    const auto range = request.headers.find("Range");
+    if (request.relative_url == "/media.mp4" && range != request.headers.end() &&
+        net::HttpUtil::ParseRangeHeader(range->second, &wanted) &&
+        net::HttpUtil::ParseRangeHeader(RangeOf(kMediaSegments - 12), &unread) &&
+        wanted[0].first_byte_position() >= unread[0].first_byte_position()) {
       const Fault fault = next_.exchange(Fault::kNone);
       if (fault == Fault::kDelay) {
         auto slow = request;

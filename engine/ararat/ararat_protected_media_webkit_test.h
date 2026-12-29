@@ -29,6 +29,7 @@ inline constexpr char kKey[] =
 inline constexpr double kSegmentSeconds = 172 * 1024 / 44100.0;
 inline constexpr int kMediaSegments = 1024;
 
+std::string RangeOf(int segment);
 std::string Playlist(int segments,
                      std::string_view media = kMedia,
                      std::string_view tags = "",
