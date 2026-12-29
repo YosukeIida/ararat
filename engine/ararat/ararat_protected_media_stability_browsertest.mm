@@ -69,7 +69,8 @@ class ProtectedMediaStabilityTest : public ProtectedMediaBlobTest {
     ProtectedMediaBlobTest::RouteHosts(command_line);
     command_line->AppendSwitch("no-proxy-server");
     const auto* test = ::testing::UnitTest::GetInstance()->current_test_info();
-    if (std::string_view(test->name()).ends_with("Skips")) {
+    const std::string_view name(test->name());
+    if (name.ends_with("Skips") || name == "ReleasesReplacedTracks") {
       command_line->AppendSwitchASCII("js-flags", "--expose-gc");
       command_line->AppendSwitch("expose-internals-for-testing");
     }
