@@ -474,8 +474,9 @@ fn current_workspace_opens_without_a_temporary_directory() {
     const CHILD: &str = "ARARAT_NO_TEMP_DB";
     if let Some(path) = std::env::var_os(CHILD) {
         assert!(tempfile::tempdir().is_err());
-        let (_, workspace) = Store::open(std::path::Path::new(&path)).unwrap();
-        assert!(workspace.items.contains_key("tab-spec"));
+        let path = std::path::Path::new(&path);
+        assert!(Store::open(path).unwrap().1.items.contains_key("tab-spec"));
+        assert!(Store::open_browser(path, false).unwrap().1.items.contains_key("tab-spec"));
         return;
     }
 
@@ -518,8 +519,8 @@ fn current_workspace_reopens_while_another_connection_commits() {
         });
         for _ in 0..12 {
             next.recv().unwrap();
-            let (_, workspace) = Store::open(&path).unwrap();
-            assert!(workspace.items.contains_key("tab-spec"));
+            assert!(Store::open(&path).unwrap().1.items.contains_key("tab-spec"));
+            assert!(Store::open_browser(&path, false).unwrap().1.items.contains_key("tab-spec"));
         }
     });
 }
@@ -605,4 +606,36 @@ fn a_full_database_is_a_local_storage_failure() {
     assert_eq!(full.1, StoreFailure::LocalStorage);
     let absent: StoreError = db.query_row("SELECT x FROM a", [], |r| r.get::<_, i64>(0)).unwrap_err().into();
     assert_eq!(absent.1, StoreFailure::Other);
+}
+
+#[test]
+fn unreadable_workspace_preserves_the_database_and_crash_files() {
+    use std::fs;
+
+    let source = fresh_db("source");
+    drop(Store::open_browser(&source, false).unwrap());
+    let db = Connection::open(&source).unwrap();
+    let page: u32 = db.query_row("SELECT rootpage FROM sqlite_schema WHERE name='records'", [], |r| r.get(0)).unwrap();
+    let size: u32 = db.pragma_query_value(None, "page_size", |r| r.get(0)).unwrap();
+    db.execute_batch("INSERT INTO profile_deletion_revision VALUES(1, 1)").unwrap();
+    for damage in ["records", "header", "other"] {
+        let path = fresh_db(damage);
+        let mut bytes = fs::read(&source).unwrap();
+        match damage {
+            "records" => bytes[((page - 1) * size) as usize] = 0xff,
+            "header" => bytes[0] = 0xff,
+            _ => bytes = b"not a database".to_vec(),
+        }
+        fs::write(&path, bytes).unwrap();
+        for suffix in ["-wal", "-shm"] {
+            fs::copy(format!("{}{suffix}", source.display()), format!("{}{suffix}", path.display())).unwrap();
+        }
+        let snapshot = || fs::read_dir(path.parent().unwrap()).unwrap().map(|entry| {
+            let entry = entry.unwrap();
+            (entry.file_name(), fs::read(entry.path()).unwrap())
+        }).collect::<BTreeMap<_, _>>();
+        let before = snapshot();
+        assert!(matches!(Store::open_browser(&path, false), Err(OpenError::Store(_))));
+        assert!(snapshot() == before, "{damage} changed workspace files");
+    }
 }
