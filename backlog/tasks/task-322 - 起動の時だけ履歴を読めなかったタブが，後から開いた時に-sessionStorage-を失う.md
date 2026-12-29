@@ -1,10 +1,10 @@
 ---
 id: TASK-322
 title: 起動の時だけ履歴を読めなかったタブが，後から開いた時に sessionStorage を失う
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-29T07:22:35Z'
-updated_date: '2026-12-29T09:01:13Z'
+updated_date: '2026-12-29T18:06:11Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,8 +19,8 @@ TASK-314 の直しのレビュー（reports/history-cleanup-4-review-final.txt�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 起動の時だけ読めなかったタブを後から開いても，前の sessionStorage が戻る
-- [ ] #2 起動の処理を通す試験が，1 つ読めない時にほかのタブが戻らない誤りを見つける
+- [x] #1 起動の時だけ読めなかったタブを後から開いても，前の sessionStorage が戻る
+- [x] #2 起動の処理を通す試験が，1 つ読めない時にほかのタブが戻らない誤りを見つける
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -33,4 +33,6 @@ TASK-314 の直しのレビュー（reports/history-cleanup-4-review-final.txt�
 2026-12-29: エンジンの試験に合格（HistoryFiles 27，SessionStorage ほか 58）．残り: 実際のアプリでの確認と公開
 
 2026-12-30: 実際のアプリで確認した（reports/upgrade-0020-final.txt）．同じ URL のまま終了，移動して終了，休止して開き直し，閉じる，履歴の消去，世代ファイルの破損の全部が合格．読めないタブを閉じるか履歴を消去した時，古い sessionStorage の値は画面に戻らず，次の起動の掃除で消える（サイトデータの消去ならすぐ消える）
+
+0.0.20-preview.1 で公開（2026-12-30）
 <!-- SECTION:NOTES:END -->
