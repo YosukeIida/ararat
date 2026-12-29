@@ -1708,6 +1708,21 @@ fn resume_recovery_after_verified_removal_and_database_rollback() {
 }
 
 #[test]
+fn resume_recovery_reports_unavailable_pins_after_removal() {
+    restored_recovery("unavailable");
+}
+
+#[test]
+fn cancel_recovery_reports_unavailable_anchor_after_removal() {
+    restored_recovery("anchor");
+}
+
+#[test]
+fn resume_recovery_explains_a_newer_pin_before_retirement_after_removal() {
+    restored_recovery("before_retirement");
+}
+
+#[test]
 fn cancel_recovery_after_verified_removal_keeps_the_newer_writer_and_unsent_edits() {
     restored_recovery("newer");
 }
@@ -1741,19 +1756,45 @@ fn restored_recovery(case: &str) {
     let cancel = || reopen().cancel_replica_recovery(None, mac.clone());
     assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
     *mac.reply.lock().unwrap() = Some(Box::new(|_| (404, Value::Null)));
-    if case == "newer" {
-        let g = ararat_core::sync::membership::Genesis::generate(loopback().into(), GENERATION).unwrap();
-        let writer = reopen().missing_key_writer().unwrap();
-        reopen().store.remember_missing_keys(g.epoch().unwrap().roster(), &[g.roster]).unwrap();
+    let resume = || reopen().advance_replica_recovery(None, mac.clone());
+    if matches!(case, "unavailable" | "anchor") {
+        let restored = reopen();
+        for read in 1..=2 {
+            mac.fail_pin_read.store(read, SeqCst);
+            let result = if case == "anchor" {
+                restored.cancel_replica_recovery(None, mac.clone())
+            } else {
+                restored.advance_replica_recovery(None, mac.clone())
+            };
+            assert!(matches!(&result, Err(CoreError::Store { message }) if message == "Independent pins unavailable"), "{:?}", result.err());
+            assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
+        }
+        assert!(matches!(resume().unwrap(), SyncReplicaRecoveryStep::Review));
+        return;
+    }
+    if matches!(case, "newer" | "before_retirement") {
         let mut newer = damage_pin_value(&pin);
         let generation = damage_pin_field(&mut newer, "generation");
         *generation = uint(u64::try_from(generation.as_integer().unwrap()).unwrap() + 1);
         let newer = Some(damage_pin_bytes(&newer));
+        if case == "before_retirement" {
+            *mac.pins.lock().unwrap() = newer.clone();
+            assert!(!reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
+            let result = resume();
+            assert!(matches!(&result, Err(CoreError::Store { message })
+                if message == ararat_core::sync::replica::RecoveryPlan::KEY_MISMATCH), "{:?}", result.err());
+            assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
+            assert_eq!(*mac.pins.lock().unwrap(), newer);
+            assert_eq!(tabs(&reopen()), edits);
+            return;
+        }
+        let g = ararat_core::sync::membership::Genesis::generate(loopback().into(), GENERATION).unwrap();
+        let writer = reopen().missing_key_writer().unwrap();
+        reopen().store.remember_missing_keys(g.epoch().unwrap().roster(), &[g.roster]).unwrap();
         *mac.pins.lock().unwrap() = newer.clone();
         assert!(writer.is_some());
         assert_eq!(reopen().newer_recovery_writer(mac.clone()).unwrap(), writer);
         assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
-        let resume = || reopen().advance_replica_recovery(None, mac.clone());
         for finish in [&cancel as &dyn Fn() -> _, &resume] {
             *mac.recovery.lock().unwrap() = Some(saved.clone());
             mac.refuse_clear.store(true, SeqCst);
@@ -1767,7 +1808,7 @@ fn restored_recovery(case: &str) {
         return;
     }
     if case != "unverified" {
-        let finish = || if case == "cancel" { cancel() } else { reopen().advance_replica_recovery(None, mac.clone()) };
+        let finish = || if case == "cancel" { cancel() } else { resume() };
         for field in ["group", "signing"] {
             let mut changed = plan.clone();
             changed["candidate"][field][0] = json!(plan["candidate"][field][0].as_u64().unwrap() ^ 1);

@@ -387,7 +387,7 @@ impl WorkspaceStore {
                 .ok_or_else(|| invalid("Missing recovery plan."))?,
         );
         let mut p = decode(&bytes)?;
-        if cancel {
+        if cancel || p.removed.is_some() {
             match p.cancellation(self)? {
                 Cancellation::Review => return Ok(SyncReplicaRecoveryStep::Review),
                 Cancellation::Restored => (),

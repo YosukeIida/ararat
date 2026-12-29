@@ -1,5 +1,5 @@
 use super::*;
-use crate::storage::Store;
+use crate::storage::{Store, StoreFailure};
 use crate::sync::{
     initial::{Choices, Preview},
     membership::{AdmissionTarget, RecoveryOffer},
@@ -572,6 +572,7 @@ impl RecoveryPlan {
         if candidate.id != self.device { return Err(invalid(Self::KEY_MISMATCH)); }
         let mismatch = || invalid("Ararat can’t match the saved recovery record to this plan. Your edits stay on this Mac. Keep a backup of this Mac and report the problem at github.com/YosukeIida/ararat/issues. Don’t include your recovery phrase.");
         let (rejoin, newer) = match creator::admission_prior(db, pins, retirement, true) {
+            Err(e) if e.1 != StoreFailure::Other => return Err(e),
             Ok(prior) => {
                 if prior.as_ref().is_some_and(|image| image.pin.stored.local == self.device) {
                     return Err(invalid(Self::KEY_MISMATCH));
@@ -583,7 +584,8 @@ impl RecoveryPlan {
                 if image.pin.stored.local == self.device { return Err(invalid(Self::KEY_MISMATCH)); }
                 (true, Some((image.pin.stored.local, pin)))
             }
-            Err(e) if self.restored_anchor(db, pins, &e).map_err(|_| mismatch())?.is_some() => (true, None),
+            Err(e) if self.restored_anchor(db, pins, &e)
+                .map_err(|e| if e.1 == StoreFailure::Other { mismatch() } else { e })?.is_some() => (true, None),
             Err(_) => return Err(invalid(Self::KEY_MISMATCH)),
         };
         let record = Record::recovery(db, rejoin)?;
