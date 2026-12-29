@@ -3,7 +3,7 @@ use ararat_core::sync::{
     membership::{RecoveryOffer, RecoverySelection},
     wire::Digest,
     replica::{
-        JoinDownload, RecoveryCandidate as CandidateV2, RecoveryPlan, RecoveryStep, RotationStatus,
+        Cancellation, JoinDownload, RecoveryCandidate as CandidateV2, RecoveryPlan, RecoveryStep, RotationStatus,
     },
 };
 use std::path::Path;
@@ -375,19 +375,24 @@ impl WorkspaceStore {
         );
         let mut p = decode(&bytes)?;
         if cancel {
-            if p.credentials.is_none() && p.plan.review_before_cancel(&self.store, &p.keys()) {
-                return Ok(SyncReplicaRecoveryStep::Review);
-            }
-            if p.credentials.is_some() || !p.plan.can_cancel(&self.store, &p.keys()) {
+            if p.credentials.is_some() {
                 return Err(invalid("Confirm recovery status before cancelling"));
             }
-            if let Some(writer) = p.plan.newer_writer(&self.store, &p.keys()) {
-                if let Some(raw) = &previous && sync_credential_device(raw.clone())? != writer {
-                    return Err(invalid("Sync credentials changed."));
+            match p.plan.check_cancel(&self.store, &p.keys()) {
+                Err(_) => return Err(invalid("Confirm recovery status before cancelling")),
+                Ok(Cancellation::Review) => return Ok(SyncReplicaRecoveryStep::Review),
+                Ok(Cancellation::Restored) => (),
+                Ok(Cancellation::Newer(writer)) => {
+                    if let Some(raw) = &previous && sync_credential_device(raw.clone())? != writer {
+                        return Err(invalid("Sync credentials changed."));
+                    }
                 }
-            } else if !p.cancelling {
-                bytes = update(&bytes, platform.as_ref(), |saved| saved.cancelling = true)?;
-                p.cancelling = true;
+                Ok(Cancellation::Active | Cancellation::Refreshable) => {
+                    if !p.cancelling {
+                        bytes = update(&bytes, platform.as_ref(), |saved| saved.cancelling = true)?;
+                        p.cancelling = true;
+                    }
+                }
             }
         }
         let c = &p.candidate;

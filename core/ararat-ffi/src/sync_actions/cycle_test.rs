@@ -10679,6 +10679,14 @@ fn finish_reopen_after_rewrite_case(rotate: bool, db: ApprovalDb) {
     let other = tabs(&a).into_iter().find(|id| !before_other.contains(id)).unwrap();
     settle_copy(&a, &owner, &mut ka);
     let path = if restore {
+        if matches!(db, ApprovalDb::RetiredMember) {
+            let saved = mac.recovery_read().unwrap();
+            let restored = open(&backup_db, mac.clone());
+            assert!(restored.can_cancel_replica_recovery(mac.clone()).unwrap());
+            assert!(restored.cancel_replica_recovery(None, mac.clone()).is_err());
+            assert!(mac.recovery_read().unwrap() == saved);
+            assert!(tabs(&restored).contains(&created));
+        }
         assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::NeedsApproval { .. }));
         backup_db
     } else {
@@ -10694,6 +10702,9 @@ fn finish_reopen_after_rewrite_case(rotate: bool, db: ApprovalDb) {
         assert_eq!(mac.recovery_read().unwrap(), saved);
         assert!(!reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
         assert!(matches!(reopen().advance_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Retired));
+        assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
+        mac.refuse_clear.store(true, SeqCst);
+        assert!(reopen().cancel_replica_recovery(None, mac.clone()).is_err());
         assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
         assert!(matches!(reopen().cancel_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
         assert!(mac.recovery_read().unwrap().is_none() && mac.pins.lock().unwrap().is_none());
@@ -12340,6 +12351,23 @@ fn restored_database_resumes_joined_recovery_without_losing_credentials() {
         assert!(q.url.contains("/bootstrap?"));
         (200, reply.clone())
     }));
+    let before = dir.path().join("before.sqlite");
+    WorkspaceStore::open_replica_fixture(before.display().to_string(), mac.clone()).unwrap();
+    mac.pins.lock().unwrap().take();
+    let mut pending = plan.clone();
+    pending["credentials"] = json!(null);
+    let raw = serde_json::to_vec(&pending).unwrap();
+    *mac.recovery.lock().unwrap() = Some(raw.clone());
+    let online = mac.reply.lock().unwrap().take();
+    *mac.before.lock().unwrap() = Some(Box::new(|_, _| true));
+    for reply in [None, online] {
+        *mac.reply.lock().unwrap() = reply;
+        assert!(open(&before, mac.clone()).can_cancel_replica_recovery(mac.clone()).unwrap());
+        assert!(open(&before, mac.clone()).cancel_replica_recovery(None, mac.clone()).is_err());
+        assert!(open(&before, mac.clone()).advance_replica_recovery(None, mac.clone()).is_err());
+        assert!(mac.recovery_read().unwrap().as_ref() == Some(&raw));
+    }
+    mac.before.lock().unwrap().take();
     let mut newer = plan.clone();
     newer["credentials"]["epoch"] = json!(2);
     let raw = serde_json::to_vec(&newer).unwrap();
