@@ -635,7 +635,7 @@ fn activate_locked(
             let protected = workspace.protect_repaired_today(&repairs, relay_now);
             repairs.extend(protected);
             crate::storage::write_ops(&tx, &repairs, false)?;
-            super::store::cleanup_removed_items(&tx, &local, &image.state, &pending, collected, &mut workspace)?;
+            super::store::cleanup_item_state_after_merge(&tx, &local, &image.state, &pending, collected, &mut workspace)?;
             if let Some(pages) = &image.removed_pages && image.page_notice_start.is_some() {
                 let edits = image.keep_open_pages(pages, &local, &mut workspace, now)?;
                 if !edits.is_empty() {
