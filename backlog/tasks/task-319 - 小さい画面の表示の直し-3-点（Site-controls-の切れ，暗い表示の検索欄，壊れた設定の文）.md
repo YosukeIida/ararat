@@ -4,7 +4,7 @@ title: 小さい画面の表示の直し 3 点（Site controls の切れ，暗�
 status: In Progress
 assignee: []
 created_date: '2026-12-29T00:07:08Z'
-updated_date: '2026-12-29T07:32:32Z'
+updated_date: '2026-12-29T08:03:33Z'
 labels: []
 dependencies: []
 priority: low
@@ -32,4 +32,6 @@ TASK-168 の VM の確認（data/protected-vm/shots/）で見つかった．前�
 2026-12-29: 0.0.19 の束の Swift 全件 1,699 件合格．残り: 画面の写し
 
 2026-12-29: 実際のアプリの確認で 2 点が不合格（upgrade-0019）: 暗い表示の設定の「Search」は直っていない（コントラスト 1.10．試験は定数の比だけを見ていた），Site controls の高さが 206pt で popover_geometry に落ちる．合格: 許可の名前，壊れた設定の dialog．閉じたタブの履歴を消せない時の通知が白地に白（前から）も合わせて → small-screens-2（Claude medium）
+
+2026-12-29: 2 回目の直しが届き，0.0.19 の束に合流（828b928dc，3c0bad4f4．Swift 1,703 件のうち失敗 0，skip 1）．Search が効かなかった原因は，アプリが SDK 15.0 でリンクされ，SwiftUI が prompt の色を無視するため（試験は SDK 27）．欄の上に自前で描き，アプリと同じ条件で描いた画素で試験する．残り: 実際のアプリでの確認．続きは TASK-323
 <!-- SECTION:NOTES:END -->
