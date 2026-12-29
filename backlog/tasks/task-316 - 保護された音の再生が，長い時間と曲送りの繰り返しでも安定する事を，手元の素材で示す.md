@@ -1,10 +1,10 @@
 ---
 id: TASK-316
 title: 保護された音の再生が，長い時間と曲送りの繰り返しでも安定する事を，手元の素材で示す
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-28T19:52:16Z'
-updated_date: '2026-12-29T00:29:33Z'
+updated_date: '2026-12-29T03:12:16Z'
 labels: []
 dependencies: []
 priority: medium
@@ -20,8 +20,8 @@ owner の依頼（2026-12-29，t27t 経由）: Spotify が安定して再生で�
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 1 時間の連続の再生で，意図しない停止が 0 回，時刻の差が 1 秒以内
-- [ ] #2 曲送りを 100 回続けても，最後の曲だけが鳴り，再生ページ，session，待っている要求が増え続けない
-- [ ] #3 browser，renderer，WebKit の process のメモリが，曲送りと時間に比例して増え続けない（値を記録する）
+- [x] #2 曲送りを 100 回続けても，最後の曲だけが鳴り，再生ページ，session，待っている要求が増え続けない
+- [x] #3 browser，renderer，WebKit の process のメモリが，曲送りと時間に比例して増え続けない（値を記録する）
 - [x] #4 WebKit の異常終了と，区間の遅れや失敗を途中に入れても，利用者の 1 回の操作で再生に戻る
 <!-- AC:END -->
 
@@ -41,4 +41,6 @@ owner の依頼（2026-12-29，t27t 経由）: Spotify が安定して再生で�
 2026-12-29: 原因が分かった: 次の曲に譲られた前の <audio> が「再生中」のまま残る（GC の後も 500 個）．前の要素を止めると 0.0015 MiB/回，普通の音も増えない → 直しを protected-media-release（Codex xhigh）に出した
 
 2026-12-29: 直しが届いた（13a799a2d）．次の曲に譲った時，前の要素をエラーでなく一時停止にして部品を放す．もう 1 度 play() すると，止めた位置から再開する．pstack/protected-media/work に合流．build と試験は，0.0.17 の起動時間の計測の後に親が流す
+
+2026-12-29: 直した後の 500 回: renderer は 20.9 MiB で落ち着き（直す前 51.2），前の要素は 0 個，傾き 0.002 MiB/回（普通の音と同じ）．エンジンの試験の全件を 3 回続けて流した結果も記録（b7ipf3o5g）．記録: data/protected-stability/．残り: 0.0.18 の公開
 <!-- SECTION:NOTES:END -->
