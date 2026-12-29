@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-29T00:36:27Z'
+updated_date: '2026-12-29T03:04:45Z'
 labels: []
 dependencies: []
 priority: medium
@@ -142,4 +142,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-29: **VM の確認で不合格**: 再生していない状態の Clear All と，プロファイルの削除の途中で終わった後の起動で，アプリが落ちる（WebKit の初期化が無い）．再生の直後の削除は「使用中」で失敗する．直しの案は VM で全ケース合格 → protected-media-store-3（Codex xhigh）．曲の区間はディスクに残らなかった．画面の写し: data/protected-vm/shots/
 
 2026-12-29: 落ちる問題の直しが届いた（9504069f7）．WebKit を使う前に WKPreferences を main thread で 1 つ作り（公開のソースで，RunLoop の初期化がここで行われる事を確認），使用中の data store は 100 ms ごとに期限までやり直す．検査が終わらない「準備で停止」は原因が未確定で，記録を足した．pstack/protected-media/work に合流．build，試験，VM の全ケースのやり直しは，0.0.17 の計測と全検査の後
+
+2026-12-29: 2 つの直しと 0.0.17 との合流のレビュー（reports/protected-media-review-6-final.txt）: Preview に入れてよい．止める指摘なし．段階 3 のやり直しは不要．残りの指摘（譲った要素の位置，消去の期限）→ protected-media-position（Codex xhigh）．**段階 6 で owner に確かめてもらう物に足す: 曲送り，自然に次の曲へ進む時，「前の曲」で先頭に戻る時**
 <!-- SECTION:NOTES:END -->
