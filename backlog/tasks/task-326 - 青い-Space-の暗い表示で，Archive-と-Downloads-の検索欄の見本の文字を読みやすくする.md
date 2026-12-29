@@ -1,9 +1,10 @@
 ---
 id: TASK-326
 title: 青い Space の暗い表示で，Archive と Downloads の検索欄の見本の文字を読みやすくする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-29T16:31:40Z'
+updated_date: '2026-12-29T17:47:04Z'
 labels: []
 dependencies: []
 priority: low

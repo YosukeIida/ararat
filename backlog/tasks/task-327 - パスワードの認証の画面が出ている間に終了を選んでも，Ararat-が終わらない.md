@@ -1,9 +1,10 @@
 ---
 id: TASK-327
 title: パスワードの認証の画面が出ている間に終了を選んでも，Ararat が終わらない
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-29T16:31:41Z'
+updated_date: '2026-12-29T17:47:04Z'
 labels: []
 dependencies: []
 priority: low

@@ -1,9 +1,10 @@
 ---
 id: TASK-324
 title: 履歴を読めないピン留めのタブで，移動したまま終了しても元の履歴を残す
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-29T11:55:22Z'
+updated_date: '2026-12-29T17:47:04Z'
 labels: []
 dependencies: []
 priority: low
