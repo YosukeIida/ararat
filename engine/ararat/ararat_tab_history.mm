@@ -37,9 +37,11 @@
 #include "components/prefs/pref_service.h"
 #include "components/sessions/content/content_serialized_navigation_builder.h"
 #include "components/sessions/core/session_constants.h"
+#include "content/browser/dom_storage/dom_storage_context_wrapper.h"
 #include "content/browser/dom_storage/session_storage_namespace_handle_impl.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/browsing_data_remover.h"
+#include "content/public/browser/navigation_details.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
 #include "url/gurl.h"
@@ -133,16 +135,17 @@ void TabHistory::Duplicate(const std::string& profile, const std::string& source
   if (!owner->IsRegularProfile() || owner->ShutdownStarted() || owner->GetPath().BaseName().value() != profile) return;
   GURL target(url);
   if (!target.is_valid() || !ShouldTrackURLForRestore(target)) return;
-  auto* handle = contents->GetController().GetDefaultSessionStorageNamespace();
-  if (!handle) return;
-  auto copy = static_cast<content::SessionStorageNamespaceHandleImpl*>(handle)->Clone();
+  auto* handle = static_cast<content::SessionStorageNamespaceHandleImpl*>(
+      contents->GetController().GetDefaultSessionStorageNamespace());
+  if (!handle || handle->context()->IsClearingSessionStorage()) return;
+  auto copy = handle->Clone();
   Restore history;
   history.url = url;
   history.selected = 0;
   history.entries.emplace_back().set_virtual_url(target);
   history.entries.front().set_index(0);
   history.storage_id = copy->id();
-  Areas(profile).KeepDuplicate(destination, stamp, std::move(copy));
+  Areas(profile).KeepDuplicate(owner, destination, stamp, std::move(copy));
   sequence_.WriteCurrent(profile, destination, stamp, std::move(history), base::DoNothing());
 }
 
@@ -180,10 +183,12 @@ void TabHistory::ApplyInvalidationPolicy(const std::string& profile, Invalidatio
   if (source == InvalidationSource::Expiration) return;
   auto& state = profiles_[profile];
   ++state.clear_epoch;
+  Areas(profile).Shutdown(false);
   areas_.erase(profile);
   state.generation = NewGeneration();
   state.blocked = false;
-  for (const auto& [key, writer] : writers_) if (key.first == profile) writer->Fence();
+  for (const auto& [key, writer] : writers_)
+    if (key.first == profile) writer->Fence(Writer::State::HistoryCleared);
   PostClear(profile);
 }
 
@@ -354,15 +359,17 @@ void CheckDelete(Profile* profile, NSInteger mode, base::OnceCallback<void(bool)
 Writer::Writer(content::WebContents* contents, std::string profile, std::string item, uint64_t stamp)
     : profile_(std::move(profile)), item_(std::move(item)), admitted_at_(stamp) { Observe(contents); }
 Writer::~Writer() { TabHistory::Get().Remove(this); }
-void Writer::Fence(State reason) { state_ = reason; timer_.Stop(); }
+void Writer::Fence(State reason) {
+  if (state_ != State::Invalidated) state_ = reason;
+  timer_.Stop();
+}
 void Writer::ReplaceContents(content::WebContents* contents) {
   Observe(contents);
-  if (!fenced()) TabHistory::Get().Areas(profile_).Track(item_, admitted_at_, contents);
+  if (state_ == State::Active || state_ == State::Unreadable)
+    TabHistory::Get().Areas(profile_).Track(item_, admitted_at_, contents, false);
   SaveSoon();
 }
 void Writer::SaveSoon() {
-  if (state_ == State::Unreadable && TabHistory::Get().Areas(profile_).Track(item_, admitted_at_, web_contents()))
-    state_ = State::Active;
   if (fenced()) { TabHistory::Get().Blocked(profile_); return; }
   unsaved_ = true;
   if (!timer_.IsRunning()) timer_.Start(FROM_HERE, base::Milliseconds(2500), base::BindOnce(
@@ -387,7 +394,12 @@ void Writer::Save(base::OnceCallback<void(bool)> reply) {
     service.sequence().Write(profile_, item_, std::move(generation), admitted_at_, std::move(*history), std::move(reply));
   }
 }
-void Writer::NavigationEntryCommitted(const content::LoadCommittedDetails&) { SaveSoon(); }
+void Writer::NavigationEntryCommitted(const content::LoadCommittedDetails& details) {
+  if (state_ == State::Unreadable && details.is_main_frame && details.is_in_active_page &&
+      TabHistory::Get().Areas(profile_).Track(item_, admitted_at_, web_contents()))
+    state_ = State::Active;
+  SaveSoon();
+}
 void Writer::NavigationEntryChanged(const content::EntryChangedDetails&) { SaveSoon(); }
 void Writer::NavigationListPruned(const content::PrunedDetails&) { SaveSoon(); }
 void Writer::NavigationEntriesDeleted() { SaveSoon(); }

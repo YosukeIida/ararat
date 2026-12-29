@@ -12,6 +12,31 @@ Rustのduplicate_itemは元と先のタブIDの対応をSwiftに返す．Workspa
 
 複製先の履歴には行のURLを1件だけ入れ，新しい名前空間のIDを保存する．次回起動時は休止中のほかのタブと同じ手順で復元する．複製直後に異常終了すると，書き込みが間に合わず複製先が空になる場合がある．名前空間のIDと値は同期しない．
 
+## TASK-325　消去後に開いているタブを複製する場合
+
+履歴を消去しても，開いているタブのsessionStorageは残る．複製先では複製時点の値を読める．元のタブのWriterは履歴の保存を停止したままにし，複製先には行のURLを1件だけ保存する．タブの削除で無効になったWriterは，その後に履歴を消去しても複製元に使わない．
+
+| 操作 | Chromiumの消去対象 | sessionStorageの扱い |
+|---|---|---|
+| 履歴のURLを1件削除 | HistoryServiceのURL削除 | 残る |
+| 履歴のみ，全期間または期間指定 | DATA_TYPE_HISTORY | 残る |
+| キャッシュのみ，Cookieのみ | DATA_TYPE_CACHE，DATA_TYPE_COOKIES | 残る |
+| サイトデータ，全期間または期間指定．履歴との同時消去を含む | DATA_TYPE_SITE_DATA | 対象のサイトでは期間にかかわらず消える |
+| サイト設定からドメインを指定して消去 | DATA_TYPE_DOM_STORAGEを含むドメイン指定の消去 | 対象のキーだけ消える |
+| chrome://settings/content/allでサイトごとに消去，または表示中のサイトをすべて消去 | BrowsingDataModelのデータ．sessionStorageは含まない | 開いているタブには，複製したかどうかにかかわらず残る．元のChromeと同じ |
+| ページ情報からサイトデータを消去 | ページが記録したBrowsingDataModelの対象キー | 複製先を含む全名前空間から対象のキーが消える．同じキーのlocalStorageは，そのページでアクセスしていなくても消える |
+| 履歴だけを消去した後に元のタブを閉じる | Araratのタブ履歴 | 開いている間は値を保持し，最後のハンドルを解放するとディスクから削除する |
+
+設定画面のSiteSettingsHandlerはBuildFromDiskで一覧を作るが，components/browsing_data/content/browsing_data_model.ccのPopulateFromDiskはsessionStorageを取得しない．sessionStorageを一覧に加える案は採らなかった．Chromiumは値を消した後も，タブを開いている間は「そのサイトが使った」という記録を残す．そのため，消去したサイトが一覧に残り続け，Chromiumの試験10件も失敗した．
+
+ページ情報のpage_specific_site_data_dialog.ccが使う一覧には，ページがアクセスした名前空間のIDが入る．元のChromeはそのIDだけをDeleteSessionStorageに渡すため，複製したタブには値が残る．AraratのStorageRemoverHelperは，キーごとにStoragePartition::ClearDataをREMOVE_DATA_MASK_LOCAL_STORAGEで呼び，消去時点の全名前空間から，キーが完全に一致したデータを消す．不透明なオリジンを渡すと全件が対象になるため，その場合は呼び出さない．
+
+履歴を消去すると，ApplyInvalidationPolicyはareas_から対象を削除する前にSetShouldPersist(false)を呼ぶ．WebContentsがハンドルを保持する間は読み書きできる．閉じた後はSessionStorageImpl::DeleteNamespaceが削除を開始するため，次回起動時の掃除には依存しない．
+
+Chromiumのchrome/browser/browsing_data/chrome_browsing_data_remover_constants.hとcontent/public/browser/browsing_data_remover.hでは，DATA_TYPE_SITE_DATAがDATA_TYPE_DOM_STORAGEを含み，後者がDATA_TYPE_LOCAL_STORAGEを含む．content/browser/browsing_data/browsing_data_remover_impl.ccはこのビットをREMOVE_DATA_MASK_LOCAL_STORAGEに変換する．content/browser/storage_partition_impl.ccのOnSessionStorageUsageInfoはストレージキーで絞り込み，更新日時は参照しない．
+
+消去対象を列挙した後に名前空間を複製すると，新しい名前空間が削除対象から漏れる．このため，列挙開始からsessionStorageの消去完了までは，同じストレージパーティションで複製したタブのsessionStorageは空で始まる．ドメイン指定の消去中は対象外のサイトでも同じ制限がある．消去完了後に複製すると，消去対象のサイトでは消去後に書いた値だけを読める．
+
 ## 保存と復元
 
 Chromeは chrome/browser/sessions/session_service_base.cc:290–317 で既定パーティションの名前空間を保持し，components/sessions/core/session_service_commands.cc:926–932,1233–1236 でIDを読み書きする．chrome/browser/sessions/session_restore.cc:1182–1188 がハンドルを再取得し，chrome/browser/ui/browser_tabrestore.cc:71–82 が SessionStorageNamespaceHandleMap を作ってWebContentsに渡す．
@@ -43,19 +68,19 @@ AraratSessionStorageTest.UnreadableHistoryは3回の起動で，読めるタブ�
 
 起動時にPruneが正しい名前で期限内のファイルの先頭44バイトを確認し，Loadが復元候補の内容を1回読む．Loadは開いたファイルの更新日時で期限を判定する．
 
-### TASK-322　履歴を読み取れないタブを開く場合
+### TASK-322，TASK-324　履歴を読み取れないタブを開く場合
 
 履歴ファイルを読み取れなくても，親ディレクトリに書き込めればファイルを置換できる．世代を確定できない場合は，履歴がある全タブで読み取りに失敗し得る．いずれの場合もタブは行のURLで開く．SessionAreas::ForOpenはUnreadableのときだけ行のURLを記録し，読み取りに成功した場合とAbsentの場合に記録を消す．
 
-| 操作 | dcb095274で通常の保存が成功した場合 | TASK-322での復元対象 |
+| 操作 | dcb095274で通常の保存が成功した場合 | TASK-324での復元対象 |
 |---|---|---|
 | 読めないまま開き，同じURLで終了 | 今回の履歴とsessionStorage | 元の履歴とsessionStorage．今回の一時データは残らない |
-| 別のURLに移動するか，リダイレクトされる | 移動後の履歴とsessionStorage．ピン留めのタブは行のURLが変わらないので，移動したまま終了するとどちらも残らない | 同左．その後元のURLに戻っても通常の保存を続ける |
+| 別のURLに移動するか，リダイレクトされる | 移動後の履歴とsessionStorage．ピン留めのタブは行のURLが変わらないので，移動したまま終了するとどちらも残らない | Todayでは移動後の履歴とsessionStorage．ピン留め中は元の履歴とsessionStorage |
 | 読めるようになってから開き直す | 復元後の変更 | 同左 |
 | ファイルがないか，読み取れた内容が無効 | 今回の履歴とsessionStorage | 同左 |
 | タブを閉じるか履歴を消去する | 消去対象の履歴は復元しない | 同左．消去前のWriterは移動後も保存しない |
 
-Bindは読めないタブのWriterを一時的に停止する．Trackは初期エントリを除き，確定したURLがRowAcceptsHistoryで行のURLと一致しなくなった時点で保護を解除する．一時的な名前空間は永続化せず，保護を解除した時点で通常の保存対象にする．別のウィンドウに移動しても，SessionServiceBase::TabInsertedはAraratが管理する名前空間の設定を変更しない．元のファイルが無効だった場合や元のURLがすでに行と異なっていた場合，同じURLのまま終了しても次回は復元できない．
+Bindは読めないタブのWriterを一時的に停止する．Live::update_metadataが移動先を行に反映するのはTodayだけなので，Trackは確定したURLが行のURLと異なるときにcoreのis_in_todayを参照する．保護中にピン留めすると，移動しても保護を続ける．ピン留めを外すだけでは行のURLは変わらないため，次にメインフレームで行と異なるURLへの移動が確定すると保存を再開する．保存を再開した後にピン留めしても保護は戻らない．一時的な名前空間は永続化せず，保護を解除した時点で通常の保存対象にする．別のウィンドウに移動しても，SessionServiceBase::TabInsertedはAraratが管理する名前空間の設定を変更しない．元のファイルが無効だった場合や元のURLがすでに行と異なっていた場合，同じURLのまま終了しても次回は復元できない．
 
 起動時に読めない項目があれば，未使用の名前空間の掃除を見送る．プロファイルの破棄が始まった場合は応答を破棄する．ApplyInvalidationPolicyはclear_epochの更新と同時にareas_から対象を削除する．SessionIdsの応答はWatch時のSessionAreasへのWeakPtrを使うため，消去後に同じプロファイルの領域を作り直しても古いIDを渡せない．
 

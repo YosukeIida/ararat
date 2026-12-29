@@ -18,6 +18,8 @@
 
 namespace ararat::tab_history {
 
+bool IsInToday(const std::string& item);
+
 class SessionAreas {
  public:
   using Handle = scoped_refptr<content::SessionStorageNamespaceHandle>;
@@ -77,7 +79,7 @@ class SessionAreas {
     return handle->id() == id && handle->HasOneRef() ? handle : nullptr;
   }
 
-  bool Track(const std::string& item, uint64_t stamp, content::WebContents* contents) {
+  bool Track(const std::string& item, uint64_t stamp, content::WebContents* contents, bool navigated = true) {
     auto* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
     if (!profile->IsRegularProfile()) return false;
     owner_ = profile->GetWeakPtr();
@@ -85,7 +87,8 @@ class SessionAreas {
     auto pending = protected_.find(item);
     auto* entry = controller.GetLastCommittedEntry();
     const bool temporary = pending != protected_.end() &&
-        (!entry || entry->IsInitialEntry() || RowAcceptsHistory(contents->GetLastCommittedURL().spec(), pending->second));
+        (!navigated || !entry || entry->IsInitialEntry() || RowAcceptsHistory(contents->GetLastCommittedURL().spec(), pending->second) ||
+         !IsInToday(item));
     if (!temporary && pending != protected_.end()) protected_.erase(pending);
     Handle handle = controller.GetDefaultSessionStorageNamespace();
     if (handle) {
@@ -96,7 +99,8 @@ class SessionAreas {
     return !temporary;
   }
 
-  void KeepDuplicate(const std::string& item, uint64_t stamp, Handle handle) {
+  void KeepDuplicate(Profile* profile, const std::string& item, uint64_t stamp, Handle handle) {
+    owner_ = profile->GetWeakPtr();
     handle->MarkManagedByArarat();
     current_[item] = {stamp, std::move(handle)};
   }
@@ -112,8 +116,8 @@ class SessionAreas {
     }
   }
 
-  void Shutdown() {
-    for (auto& [item, area] : current_) area.handle->SetShouldPersist(true);
+  void Shutdown(bool persist = true) {
+    for (auto& [item, area] : current_) area.handle->SetShouldPersist(persist);
     current_.clear();
   }
 

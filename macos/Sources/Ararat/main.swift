@@ -12227,6 +12227,14 @@ var callbacks = AraratCallbacks(
     }
     return Unmanaged.passRetained(rows as NSDictionary).toOpaque()
   },
+  is_in_today: { item in
+    guard let item else { return false }
+    let id = String(cString: item)
+    return MainActor.assumeIsolated {
+      guard let session = Launcher.profileDeletion?.session else { return false }
+      return session.queue.sync { session.store?.isInToday(item: id) ?? false }
+    }
+  },
   started: { _ in
     launchTrace?.mark("engine-started")
     MainActor.assumeIsolated {

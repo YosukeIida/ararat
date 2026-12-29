@@ -151,6 +151,7 @@ private enum Break: String, CaseIterable, Sendable {
         var database: OpaquePointer?
         defer { sqlite3_close(database) }
         try #require(sqlite3_open(path, &database) == SQLITE_OK)
+        sqlite3_busy_timeout(database, 5000)
         try #require(sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK)
         try #require(sqlite3_changes(database) > 0)
     }

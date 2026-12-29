@@ -119,6 +119,7 @@ ararat/about-page.patch
 ararat/explicit-new-tab-page.patch
 ararat/session-cookies.patch
 ararat/session-storage.patch
+ararat/duplicate-after-clear.patch
 ararat/protected-media-skd-init-data.patch
 ararat/protected-media-hls-demuxer-hook.patch
 ararat/protected-media-renderer-hooks.patch
