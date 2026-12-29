@@ -1497,7 +1497,9 @@ public final class SidebarView: NSView {
             bottomBar.heightAnchor.constraint(equalToConstant: SidebarMetrics.libraryButtonSize),
         ])
         historyRetryButton.title = "Try Again"
-        historyRetryButton.bezelStyle = .inline
+        historyRetryButton.isBordered = false
+        historyRetryButton.contentTintColor = .labelColor
+        historyRetryButton.font = .systemFont(ofSize: 12, weight: .semibold)
         historyRetryButton.target = self
         historyRetryButton.action = #selector(retryHistory)
         historyDismissButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?

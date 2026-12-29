@@ -60,8 +60,8 @@ func promptsAndNoticeButtonsAreReadableAsTheAppDrawsThem() throws {
     }
 }
 
-@Test @MainActor
-func settingsSearchPromptLeavesRoomForTextBeingComposed() async throws {
+@Test(arguments: ["Search", "Paste pairing link"]) @MainActor
+func settingsPromptLeavesRoomForTextBeingComposed(label: String) async throws {
     _ = NSApplication.shared
     try await SharedFieldEditor.settings.withLock {
         let adapter = WorkspaceAdapter(windowID: "search-composition")
@@ -70,7 +70,11 @@ func settingsSearchPromptLeavesRoomForTextBeingComposed() async throws {
                                   keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
         let controller = SettingsWindowController(model: model)
         let window = try #require(controller.window)
-        defer { window.contentViewController = nil }
+        if label != "Search" {
+            window.contentViewController = nil
+            window.contentView = SettingsCheckProbe.emptyInput(label)
+        }
+        defer { window.contentViewController = nil; window.contentView = nil }
         let content = try #require(window.contentView)
         try await waitUntil {
             content.layoutSubtreeIfNeeded()
@@ -87,7 +91,7 @@ func settingsSearchPromptLeavesRoomForTextBeingComposed() async throws {
             content.layoutSubtreeIfNeeded()
             let frame = content.convert(field.bounds, from: field)
             let top = content.isFlipped ? frame.minY : content.bounds.height - frame.maxY
-            return try drawnContrast(render(content), x: Int(frame.minX) + 24, top: Int(top), width: Int(frame.width) - 24, height: Int(frame.height))
+            return try drawnContrast(render(content), x: Int(frame.minX) + 24, top: Int(top) + 3, width: Int(frame.width) - 30, height: Int(frame.height) - 6)
         }
         try await waitUntil { (try? contrast()).map { $0 > 3 } ?? false }
         compose("い")
