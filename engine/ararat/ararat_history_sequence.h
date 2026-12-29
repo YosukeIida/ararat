@@ -20,7 +20,7 @@ class FileSequence {
   void WriteCurrent(std::string profile, std::string item, uint64_t admitted_at,
                     Restore history, base::OnceCallback<void(bool)> reply);
   void Read(std::string profile, std::string item, std::string row_url,
-            base::OnceCallback<void(std::optional<Restore>)> reply);
+            base::OnceCallback<void(ReadResult)> reply);
   void Inspect(std::string profile, std::string item, base::OnceCallback<void(FileState)> reply);
 
  private:

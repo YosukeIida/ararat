@@ -91,8 +91,10 @@ TEST_F(HistoryFilesTest, CorruptHistoryIsRejectedAndRemoved) {
   Files files(temp_.GetPath());
   ASSERT_TRUE(files.Ensure("Default"));
   ASSERT_TRUE(base::WriteFile(Path("Default", "item"), "garbage"));
-  EXPECT_FALSE(files.Read("Default", "item", "https://example.test/"));
+  EXPECT_EQ(base::unexpected(ReadError::Absent), files.Read("Default", "item", History().url));
   EXPECT_FALSE(base::PathExists(Path("Default", "item")));
+  ASSERT_TRUE(files.WriteCurrent("Default", "item", 1, History()));
+  EXPECT_TRUE(files.Read("Default", "item", History().url));
 }
 
 TEST_F(HistoryFilesTest, TruncatedPickleIsRejectedAndRemoved) {
@@ -211,12 +213,12 @@ TEST_F(HistoryFilesTest, IncompleteHistoryScanPreservesTheRestorableSession) {
   ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0000));
   Files reopened(temp_.GetPath());
   SessionRows rows{{"tab", saved.url}};
-  EXPECT_EQ(std::nullopt, reopened.SessionIds("Default", rows));
+  EXPECT_EQ((StorageIds{{}, {"tab"}}), reopened.SessionIds("Default", rows));
   ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0400));
-  EXPECT_EQ(std::nullopt, reopened.SessionIds("Default", rows));
+  EXPECT_EQ((StorageIds{{}, {"tab"}}), reopened.SessionIds("Default", rows));
   ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0500));
   ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0000));
-  EXPECT_EQ((StorageIds{{}, false}), reopened.SessionIds("Default", rows));
+  EXPECT_EQ((StorageIds{{}, {"tab"}}), reopened.SessionIds("Default", rows));
   ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0600));
   ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0700));
   StorageIds expected{{{"tab", {saved.storage_id, 9}}}};
@@ -231,14 +233,43 @@ TEST_F(HistoryFilesTest, UnreadableTabSurvivesScanAndReadUntilAccessReturns) {
   auto tab = Path("Default", "tab");
   ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0000));
   SessionRows rows{{"tab", saved.url}};
-  EXPECT_EQ((StorageIds{{}, false}), files.SessionIds("Default", rows));
-  EXPECT_FALSE(files.Read("Default", "tab", saved.url));
+  EXPECT_EQ((StorageIds{{}, {"tab"}}), files.SessionIds("Default", rows));
+  EXPECT_EQ(base::unexpected(ReadError::Unreadable), files.Read("Default", "tab", saved.url));
   Files reopened(temp_.GetPath());
-  EXPECT_EQ((StorageIds{{}, false}), reopened.SessionIds("Default", rows));
+  EXPECT_EQ((StorageIds{{}, {"tab"}}), reopened.SessionIds("Default", rows));
   ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0600));
   StorageIds expected{{{"tab", {saved.storage_id, 9}}}};
   EXPECT_EQ(expected, reopened.SessionIds("Default", rows));
   EXPECT_TRUE(reopened.Read("Default", "tab", saved.url));
+}
+
+TEST_F(HistoryFilesTest, RetryOpenRestoresNavigationAndStorageAfterReadFailure) {
+  Files files(temp_.GetPath());
+  auto saved = History();
+  saved.entries.emplace_back();
+  saved.entries.emplace_back();
+  saved.selected = 1;
+  saved.storage_id = "1c135d6b_f6cb_427c_8daa_0c0b4d510fb9";
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 9, saved));
+  auto tab = Path("Default", "tab");
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0000));
+  EXPECT_EQ(base::unexpected(ReadError::Unreadable), files.Read("Default", "tab", saved.url));
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0600));
+  auto restored = files.Read("Default", "tab", saved.url);
+  ASSERT_TRUE(restored);
+  EXPECT_EQ(3u, restored->entries.size());
+  EXPECT_EQ(1, restored->selected);
+  EXPECT_EQ(saved.storage_id, restored->storage_id);
+}
+
+TEST_F(HistoryFilesTest, ClearAfterUnreadableOpenDoesNotRestoreOldHistory) {
+  Files files(temp_.GetPath());
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 1, History()));
+  ASSERT_TRUE(base::SetPosixFilePermissions(Path("Default", "tab"), 0000));
+  EXPECT_EQ(base::unexpected(ReadError::Unreadable), files.Read("Default", "tab", History().url));
+  ASSERT_TRUE(files.Clear("Default", NewGeneration()));
+  Files reopened(temp_.GetPath());
+  EXPECT_EQ(base::unexpected(ReadError::Absent), reopened.Read("Default", "tab", History().url));
 }
 
 TEST_F(HistoryFilesTest, UnreadableTabAllowsOtherTabsToSaveAndRestore) {
@@ -253,7 +284,7 @@ TEST_F(HistoryFilesTest, UnreadableTabAllowsOtherTabsToSaveAndRestore) {
   EXPECT_TRUE(reopened.Read("Default", "other", saved.url));
   StorageIds expected{{{"other", {saved.storage_id, 2}}}};
   EXPECT_EQ(expected, reopened.SessionIds("Default", {{"other", saved.url}}));
-  expected.complete = false;
+  expected.unreadable.insert("tab");
   EXPECT_EQ(expected, reopened.SessionIds("Default", {{"other", saved.url}, {"tab", saved.url}}));
   EXPECT_TRUE(base::PathExists(Path("Default", "tab")));
 }
@@ -295,7 +326,9 @@ TEST_F(HistoryFilesTest, UnreadableMarkerPreservesTheRestorableSession) {
   ASSERT_TRUE(base::SetPosixFilePermissions(marker, 0000));
   Files reopened(temp_.GetPath());
   SessionRows rows{{"tab", saved.url}};
-  EXPECT_EQ(std::nullopt, reopened.SessionIds("Default", rows));
+  EXPECT_EQ((StorageIds{{}, {"tab"}}), reopened.SessionIds("Default", rows));
+  EXPECT_EQ(base::unexpected(ReadError::Unreadable), reopened.Read("Default", "tab", saved.url));
+  EXPECT_EQ(base::unexpected(ReadError::Absent), reopened.Read("Default", "new", saved.url));
   EXPECT_FALSE(reopened.WriteCurrent("Default", "tab", 10, History()));
   ASSERT_TRUE(base::SetPosixFilePermissions(marker, 0600));
   StorageIds expected{{{"tab", {saved.storage_id, 9}}}};
@@ -436,13 +469,13 @@ TEST_F(HistoryFilesTest, SequenceOrdersWritesPurgesAndReads) {
   ASSERT_TRUE(generation);
   bool written = false;
   bool purged = false;
-  std::optional<Restore> result;
+  ReadResult result;
   files.Write("Default", "item", *generation, 2, History(),
       base::BindOnce([](bool* out, bool value) { *out = value; }, &written));
   files.Purge("Default", "item", 3,
       base::BindOnce([](bool* out, bool value) { *out = value; }, &purged));
   files.Read("Default", "item", "https://example.test/",
-      base::BindOnce([](std::optional<Restore>* out, std::optional<Restore> value) { *out = std::move(value); }, &result));
+      base::BindOnce([](ReadResult* out, ReadResult value) { *out = std::move(value); }, &result));
   tasks.RunUntilIdle();
   EXPECT_TRUE(written);
   EXPECT_TRUE(purged);

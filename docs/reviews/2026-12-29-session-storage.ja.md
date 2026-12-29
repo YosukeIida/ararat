@@ -17,11 +17,11 @@ Araratは engine/patches/ararat/browser-window-factory.patch:26–27 で標準�
 
 ### TASK-314　履歴の読み取りとsessionStorageの掃除
 
-従来は履歴を1件でも読み取れないとFiles::SessionIdsがnulloptを返し，HistoryWatcher::Watchがほかのタブの復元も見送っていた．現在はEnsureが失敗した場合だけnulloptを返す．個別の読み取りに失敗しても残りの履歴を読み，StorageIdsのby_itemに復元できるIDと保存時刻を入れ，completeをfalseにする．SessionAreas::Restoreは読めた分を復元し，completeがtrueのときだけ未使用の名前空間の掃除を開始する．消去中に世代が変わった場合はby_itemだけを空にし，掃除の可否は維持する．
+従来は履歴を1件でも読み取れないとFiles::SessionIdsがnulloptを返し，HistoryWatcher::Watchがほかのタブの復元も見送っていた．TASK-314では，読めた分だけ復元し，全件を確認できたときだけ未使用の名前空間の掃除を開始するようにした．消去中に世代が変わった場合も掃除の可否は維持する．
 
 休止中のタブも起動時の一覧に含め，後から開く際は個別にReadとAcquireを行う．プロファイルの破棄時にはUnloadがハンドルを保持対象にして解放し，再読み込み時にはOnProfileAddedからWatchを再実行する．Araratは--no-startup-windowで起動し，Chromiumの標準のセッション復元を無効にしている．ストレージサービスの再接続時には，すでに掃除を開始していた場合だけ再開する．
 
-AraratSessionStorageTest.UnreadableHistoryは3回の起動で，読めるタブの復元，読めないタブと復元対象外の名前空間の保持，権限回復後の復元と掃除を確認する．読み取れないタブ自体を開いて新しい履歴を保存した場合は，元のIDが上書きされる可能性があり，この試験の対象外である．
+AraratSessionStorageTest.UnreadableHistoryは3回の起動で，読めるタブの復元，読めないタブと復元対象外の名前空間の保持，権限回復後の復元と掃除を確認する．
 
 | 履歴の状態 | 履歴ファイルの扱い | sessionStorageの掃除 |
 |---|---|---|
@@ -34,6 +34,14 @@ AraratSessionStorageTest.UnreadableHistoryは3回の起動で，読めるタブ�
 | 世代を確定できない，履歴ディレクトリを列挙できない，または検索権限がない（0400，0000など） | 保存と復元を保留する | 見送る |
 
 起動時にPruneが正しい名前で期限内のファイルの先頭44バイトを確認し，Loadが復元候補の内容を1回読む．Loadは開いたファイルの更新日時で期限を判定する．
+
+### TASK-322　読み取れなかったタブの再選択
+
+読み取りに失敗しても，親ディレクトリに書き込めれば履歴ファイルを置換できる．空の履歴で開くと，新しい履歴とsessionStorageのIDが元のファイルを上書きしていた．保存だけ止めても，リダイレクトなどでタブのURLが変わると次回の復元時にURLの照合に失敗する．このため，一時的に読めないときは自動選択を含めてその回のオープンを中止し，再選択時に読み直す．読めるが内容が不正なファイルは従来どおり削除を試み，新しい履歴を保存できる．
+
+HistoryWatcherから呼ぶSessionAreas::Watchは，起動時に読めたタブを復元し，読めなかったタブを記録する．再選択時に履歴を検証できれば，Acquireが保存済みのIDで名前空間を復元する．削除要求より古い履歴には渡さない．履歴消去でSessionAreasが破棄されると，進行中の読み取りからも復元しない．
+
+RetryUnreadableHistoryはこの起動処理から同一起動中の再選択までを検査する．実際のウィンドウで隣のタブを閉じたときの自動選択と再選択は別途確認が必要である．
 
 ## 消去とサービス再接続
 

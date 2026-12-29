@@ -50,9 +50,11 @@ class AraratSessionStorageTest : public InProcessBrowserTest {
         }));
     base::ScopedAllowBlockingForTesting allow;
     files_ = std::make_unique<Files>(profile()->GetPath().DirName());
-    auto ids = files_->SessionIds(directory(), {{"tab", site.spec()}, {"other", other.spec()}});
-    ASSERT_TRUE(ids);
-    areas_.Restore(profile(), *ids);
+    FileSequence sequence(profile()->GetPath().DirName());
+    areas_.Watch(profile(), sequence, {{"tab", site.spec()}, {"other", other.spec()}});
+    base::test::TestFuture<void> ready;
+    sequence.Barrier(ready.GetCallback());
+    ASSERT_TRUE(ready.Wait());
   }
   void TearDownOnMainThread() override {
     areas_.Shutdown();
@@ -62,12 +64,13 @@ class AraratSessionStorageTest : public InProcessBrowserTest {
   std::string directory() { return profile()->GetPath().BaseName().value(); }
 
   std::unique_ptr<content::WebContents> Open(const std::string& item, const GURL& url) {
-    std::string id;
+    SessionAreas::Handle handle;
     {
       base::ScopedAllowBlockingForTesting allow;
-      if (auto history = files_->Read(directory(), item, url.spec())) id = history->storage_id;
+      auto history = files_->Read(directory(), item, url.spec());
+      if (history == base::unexpected(ReadError::Unreadable)) return nullptr;
+      if (history) handle = areas_.Acquire(profile(), item, *history);
     }
-    auto handle = areas_.Acquire(profile(), item, id);
     auto tab = content::WebContents::CreateWithSessionStorage(
         content::WebContents::CreateParams(profile()),
         content::CreateMapWithDefaultSessionStorageNamespace(profile(), handle));
@@ -77,6 +80,7 @@ class AraratSessionStorageTest : public InProcessBrowserTest {
   }
   void Save(const std::string& item, const GURL& url) {
     auto tab = Open(item, url);
+    ASSERT_TRUE(tab);
     ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='draft'"));
     Restore history;
     history.url = url.spec();
@@ -88,6 +92,7 @@ class AraratSessionStorageTest : public InProcessBrowserTest {
   }
   void Check(const std::string& item, const GURL& url, const std::string& value) {
     auto tab = Open(item, url);
+    ASSERT_TRUE(tab);
     EXPECT_EQ(value, content::EvalJs(tab.get(), "sessionStorage.note || ''"));
   }
   void SetOtherHistoryPermissions(int mode) {
@@ -146,9 +151,10 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_Restore) {
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, Restore) {
   auto tab = Open("tab", site);
   EXPECT_EQ("draft", content::EvalJs(tab.get(), "sessionStorage.note"));
-  const auto id = tab->GetController().GetDefaultSessionStorageNamespace()->id();
-  EXPECT_FALSE(areas_.Acquire(profile(), "tab", id));
-  EXPECT_FALSE(areas_.Acquire(profile(), "duplicate", id));
+  Restore history;
+  history.storage_id = tab->GetController().GetDefaultSessionStorageNamespace()->id();
+  EXPECT_FALSE(areas_.Acquire(profile(), "tab", history));
+  EXPECT_FALSE(areas_.Acquire(profile(), "duplicate", history));
   Check("duplicate", site, "");
 }
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, CloseAndReopen) {
@@ -173,6 +179,28 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, ClearOnExit) {
   Check("tab", site, "");
   Check("other", other, "draft");
 }
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_RetryUnreadableHistory) {
+  Save("tab", site);
+  Save("other", other);
+  SetOtherHistoryPermissions(0000);
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, RetryUnreadableHistory) {
+  Check("tab", site, "draft");
+  EXPECT_FALSE(Open("other", other));
+  SetOtherHistoryPermissions(0600);
+  Check("other", other, "draft");
+}
+
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_PurgeBeforeRetry) {
+  Save("other", other);
+  SetOtherHistoryPermissions(0000);
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PurgeBeforeRetry) {
+  SetOtherHistoryPermissions(0600);
+  areas_.Purge("other", 2);
+  Check("other", other, "");
+}
+
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_PRE_UnreadableHistory) {
   Save("tab", site);
   Save("other", other);
@@ -227,7 +255,9 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, OtherProfile) {
     base::ScopedAllowBlockingForTesting allow;
     auto ids = files_->SessionIds(directory(), {{"tab", site.spec()}});
     ASSERT_TRUE(ids && ids->by_item.contains("tab"));
-    EXPECT_FALSE(areas_.Acquire(late, "tab", ids->by_item.at("tab").first));
+    auto history = files_->Read(directory(), "tab", site.spec());
+    ASSERT_TRUE(history);
+    EXPECT_FALSE(areas_.Acquire(late, "tab", *history));
   }
   auto tab = content::WebContents::Create(content::WebContents::CreateParams(late));
   ASSERT_TRUE(content::NavigateToURL(tab.get(), site));
@@ -254,7 +284,9 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, Private) {
   auto ids = files_->SessionIds(directory(), {{"tab", site.spec()}});
   ASSERT_TRUE(ids && ids->by_item.contains("tab"));
   private_areas.Restore(otr, *ids);
-  EXPECT_FALSE(private_areas.Acquire(otr, "tab", ids->by_item.at("tab").first));
+  auto history = files_->Read(directory(), "tab", site.spec());
+  ASSERT_TRUE(history);
+  EXPECT_FALSE(private_areas.Acquire(otr, "tab", *history));
 }
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_PRE_ClearSite) {
   Save("tab", site);

@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <utility>
 
-#include "ararat/core/ararat_history_files.h"
+#include "ararat/core/ararat_history_sequence.h"
+#include "ararat/core/ararat_profile_access.h"
+#include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/dom_storage_context.h"
@@ -19,11 +21,24 @@ class SessionAreas {
  public:
   using Handle = scoped_refptr<content::SessionStorageNamespaceHandle>;
 
+  void Watch(Profile* profile, FileSequence& files, SessionRows rows) {
+    auto directory = profile->GetPath().BaseName().value();
+    files.SessionIds(directory, std::move(rows), base::BindOnce(
+        [](base::WeakPtr<SessionAreas> areas, base::WeakPtr<Profile> profile,
+           std::optional<StorageIds> ids) {
+          if (!ids || !profile || AraratProfileBlocked(profile->GetPath().BaseName())) return;
+          if (areas) areas->Restore(profile.get(), *ids);
+          else if (ids->unreadable.empty())
+            profile->GetDefaultStoragePartition()->GetDOMStorageContext()->StartScavengingUnusedSessionStorage();
+        }, weak_factory_.GetWeakPtr(), profile->GetWeakPtr()));
+  }
+
   void Restore(Profile* profile, const StorageIds& ids) {
     if (!profile->IsRegularProfile()) return;
     owner_ = profile->GetWeakPtr();
     auto* context = profile->GetDefaultStoragePartition()->GetDOMStorageContext();
     if (profile->ShouldRestoreOldSessionCookies()) {
+      for (const auto& item : ids.unreadable) unreadable_[item] = purged_[item];
       std::map<std::string, size_t> counts;
       for (const auto& [item, entry] : ids.by_item) ++counts[entry.first];
       for (const auto& [item, entry] : ids.by_item) {
@@ -35,13 +50,22 @@ class SessionAreas {
     }
     ready_ = true;
     purged_.clear();
-    if (ids.complete) context->StartScavengingUnusedSessionStorage();
+    if (ids.unreadable.empty()) context->StartScavengingUnusedSessionStorage();
   }
 
-  Handle Acquire(Profile* profile, const std::string& item, const std::string& id) const {
+  Handle Acquire(Profile* profile, const std::string& item, const tab_history::Restore& history) {
     if (owner_.get() != profile) return nullptr;
+    const auto& id = history.storage_id;
     auto it = current_.find(item);
-    if (it == current_.end()) return nullptr;
+    if (it == current_.end()) {
+      auto pending = unreadable_.find(item);
+      if (pending == unreadable_.end() || pending->second > history.admitted_at ||
+          id.empty() || !profile->ShouldRestoreOldSessionCookies()) return nullptr;
+      auto handle = profile->GetDefaultStoragePartition()->GetDOMStorageContext()->RecreateSessionStorage(id);
+      if (!handle || !handle->HasOneRef()) return nullptr;
+      unreadable_.erase(pending);
+      it = current_.emplace(item, Area{history.admitted_at, std::move(handle)}).first;
+    }
     const auto& handle = it->second.handle;
     return handle->id() == id && handle->HasOneRef() ? handle : nullptr;
   }
@@ -57,6 +81,8 @@ class SessionAreas {
   }
 
   void Purge(const std::string& item, uint64_t changed_at) {
+    if (auto pending = unreadable_.find(item); pending != unreadable_.end())
+      pending->second = std::max(pending->second, changed_at);
     if (!ready_) purged_[item] = std::max(purged_[item], changed_at);
     auto it = current_.find(item);
     if (it != current_.end() && it->second.stamp < changed_at) {
@@ -75,7 +101,9 @@ class SessionAreas {
   base::WeakPtr<Profile> owner_;
   std::map<std::string, Area> current_;
   std::map<std::string, uint64_t> purged_;
+  std::map<std::string, uint64_t> unreadable_;
   bool ready_ = false;
+  base::WeakPtrFactory<SessionAreas> weak_factory_{this};
 };
 
 }

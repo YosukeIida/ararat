@@ -25,7 +25,7 @@ class TabHistory {
   std::unique_ptr<Writer> Bind(content::WebContents* contents, const std::string& item, uint64_t stamp);
   void Purge(std::string profile, std::string item, uint64_t changed_at, base::OnceCallback<void(bool)> reply);
   void Read(std::string profile, std::string item, std::string row_url,
-            base::OnceCallback<void(std::optional<Restore>)> reply);
+            base::OnceCallback<void(ReadResult)> reply);
   void ApplyInvalidationPolicy(const std::string& profile, InvalidationSource source);
   uint64_t Epoch(const std::string& profile);
   bool Allows(const std::string& profile, uint64_t epoch);

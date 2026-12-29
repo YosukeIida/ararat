@@ -137,18 +137,18 @@ void TabHistory::Purge(std::string profile, std::string item, uint64_t changed_a
 }
 
 void TabHistory::Read(std::string profile, std::string item, std::string row_url,
-                      base::OnceCallback<void(std::optional<Restore>)> reply) {
+                      base::OnceCallback<void(ReadResult)> reply) {
   auto& state = profiles_[profile];
   if (Blocked(profile)) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(std::move(reply), std::nullopt));
+        FROM_HERE, base::BindOnce(std::move(reply), ReadResult(base::unexpected(ReadError::Absent))));
     return;
   }
   const auto epoch = state.clear_epoch;
   sequence_.Read(profile, std::move(item), std::move(row_url), base::BindOnce(
       [](TabHistory* self, std::string profile, uint64_t epoch,
-         base::OnceCallback<void(std::optional<Restore>)> reply, std::optional<Restore> result) {
-        if (!self->Allows(profile, epoch)) result.reset();
+         base::OnceCallback<void(ReadResult)> reply, ReadResult result) {
+        if (!self->Allows(profile, epoch)) result = base::unexpected(ReadError::Absent);
         std::move(reply).Run(std::move(result));
       }, base::Unretained(this), profile, epoch, std::move(reply)));
 }
@@ -258,13 +258,7 @@ class HistoryWatcher : public history::HistoryServiceObserver, public ProfileMan
     if (profile->IsRegularProfile() && !TabHistory::Get().Blocked(directory)) {
       auto& tabs = TabHistory::Get();
       auto rows = profile->ShouldRestoreOldSessionCookies() ? RestorableRows(directory) : SessionRows();
-      tabs.sequence().SessionIds(directory, std::move(rows), base::BindOnce(
-          [](base::WeakPtr<Profile> profile, std::string directory, uint64_t epoch, std::optional<StorageIds> ids) {
-            if (!ids || !profile || AraratProfileBlocked(base::FilePath(directory))) return;
-            auto& tabs = TabHistory::Get();
-            if (!tabs.Allows(directory, epoch)) ids->by_item.clear();
-            tabs.Areas(directory).Restore(profile.get(), *ids);
-          }, profile->GetWeakPtr(), directory, tabs.Epoch(directory)));
+      tabs.Areas(directory).Watch(profile, tabs.sequence(), std::move(rows));
     }
     auto* service = HistoryServiceFactory::GetForProfile(profile, ServiceAccessType::EXPLICIT_ACCESS);
     if (!service || history_.IsObservingSource(service)) return;
