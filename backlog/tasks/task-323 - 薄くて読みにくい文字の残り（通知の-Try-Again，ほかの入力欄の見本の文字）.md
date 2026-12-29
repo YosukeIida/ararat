@@ -1,7 +1,7 @@
 ---
 id: TASK-323
 title: 薄くて読みにくい文字の残り（通知の Try Again，ほかの入力欄の見本の文字）
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-29T08:03:32Z'
 labels: []
@@ -28,4 +28,6 @@ TASK-319 の続き（reports/small-screens-2-final.txt）．閉じたタブの�
 2026-12-29: 入力欄と通知の文字は，直す前は多くが 1.63（明）と 3.10（暗）．直した後は 4.8 以上，閉じるアイコンは 3.0．pstack/batch-020/work に合流．赤と黄色の画素の試験 3 件は，直す前の code でも HDR を入れた画面で落ちる → HDR を戻した後に流し直す
 
 2026-12-30: 実際のアプリの確認で，この直しの後退が 1 件: 同期の「Paste pairing link」と「8-digit code」の欄が accessibility で名前の無い欄になった．公開の前に直す．青い Space の検索欄の約 3.3 は別の task
+
+2026-12-30: 欄の名前の後退を直した（4116d40b1）．名前の無い欄があると落ちる確認を，アプリと同じ条件の Harness に足した（直す前に落ちる）．束は gate071 で全検査中
 <!-- SECTION:NOTES:END -->
