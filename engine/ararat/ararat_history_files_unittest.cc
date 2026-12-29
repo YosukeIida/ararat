@@ -288,6 +288,44 @@ TEST_F(HistoryFilesTest, MarkerWriteFailureRejectsProfile) {
   EXPECT_EQ(files.Ensure("Default"), generation);
 }
 
+TEST_F(HistoryFilesTest, OldGenerationIsRejectedUntilNextLaunchCanRemoveIt) {
+  Files files(temp_.GetPath());
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 1, History()));
+  auto tab = Path("Default", "tab");
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab.DirName(), 0500));
+  auto next = NewGeneration();
+  EXPECT_FALSE(files.Clear("Default", next));
+  Files reopened(temp_.GetPath());
+  EXPECT_EQ(next, reopened.Ensure("Default"));
+  EXPECT_FALSE(reopened.Read("Default", "tab", History().url));
+  EXPECT_TRUE(base::PathExists(tab));
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab.DirName(), 0700));
+  Files retry(temp_.GetPath());
+  EXPECT_EQ(next, retry.Ensure("Default"));
+  EXPECT_FALSE(base::PathExists(tab));
+}
+
+TEST_F(HistoryFilesTest, FailedGenerationChangeBlocksRestoreAcrossLaunches) {
+  Files files(temp_.GetPath());
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 1, History()));
+  auto tab = Path("Default", "tab");
+  auto dir = tab.DirName();
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0500));
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir.DirName(), 0500));
+  EXPECT_FALSE(files.Clear("Default", NewGeneration()));
+  Files reopened(temp_.GetPath());
+  EXPECT_FALSE(reopened.Read("Default", "tab", History().url));
+  EXPECT_TRUE(base::PathExists(tab));
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir.DirName(), 0700));
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0700));
+  Files retry(temp_.GetPath());
+  EXPECT_FALSE(retry.Read("Default", "tab", History().url));
+  EXPECT_FALSE(base::PathExists(tab));
+  ASSERT_TRUE(retry.WriteCurrent("Default", "tab", 2, History()));
+  Files fresh(temp_.GetPath());
+  EXPECT_TRUE(fresh.Read("Default", "tab", History().url));
+}
+
 TEST_F(HistoryFilesTest, FailedClearCanRetryTheSameGeneration) {
   Files files(temp_.GetPath());
   auto generation = files.Ensure("Default");

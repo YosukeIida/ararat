@@ -31,6 +31,10 @@ constexpr size_t kMaxFile = 4 * 1024 * 1024;
 constexpr int kMaxEntry = 256 * 1024;
 constexpr auto kRetention = base::Days(90);
 
+base::FilePath PendingClear(const base::FilePath& root) {
+  return root.DirName().Append("Ararat Tab History Clear " + root.BaseName().value());
+}
+
 bool ValidGeneration(std::string_view value) {
   return value.size() == 32 && std::all_of(value.begin(), value.end(), [](char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
@@ -121,6 +125,10 @@ std::optional<std::string> Files::Ensure(const std::string& profile) {
   if (auto found = generations_.find(profile); found != generations_.end()) return found->second;
   auto root = ProfilePath(profile);
   if (root.empty()) return std::nullopt;
+  auto pending = PendingClear(root);
+  base::File clear(pending, base::File::FLAG_OPEN | base::File::FLAG_READ);
+  if (!clear.IsValid() && clear.error_details() != base::File::FILE_ERROR_NOT_FOUND)
+    return std::nullopt;
   std::string generation;
   auto marker = root.AppendASCII(kMarker);
   base::File file(marker, base::File::FLAG_OPEN | base::File::FLAG_READ);
@@ -132,10 +140,11 @@ std::optional<std::string> Files::Ensure(const std::string& profile) {
   } else if (file.error_details() != base::File::FILE_ERROR_NOT_FOUND) {
     return std::nullopt;
   }
-  if (!ValidGeneration(generation)) {
+  if (clear.IsValid() || !ValidGeneration(generation)) {
     generation = NewGeneration();
     if (!base::CreateDirectory(root) || !base::ImportantFileWriter::WriteFileAtomically(marker, generation))
       return std::nullopt;
+    if (clear.IsValid() && !base::DeleteFile(pending)) return std::nullopt;
     DeleteDirectoryContents(root.AppendASCII(kDirectory));
   }
   if (!Prune(root.AppendASCII(kDirectory), generation)) return std::nullopt;
@@ -148,7 +157,12 @@ bool Files::Clear(const std::string& profile, const std::string& generation) {
   if (root.empty() || !ValidGeneration(generation)) return false;
   bool marker = base::CreateDirectory(root) &&
       base::ImportantFileWriter::WriteFileAtomically(root.AppendASCII(kMarker), generation);
-  if (marker) {
+  auto pending = PendingClear(root);
+  if (!marker) {
+    base::File clear(pending, base::File::FLAG_CREATE | base::File::FLAG_WRITE);
+  }
+  const bool ready = marker && base::DeleteFile(pending);
+  if (ready) {
     generations_[profile] = generation;
     blocked_.erase(profile);
   } else {
@@ -156,7 +170,7 @@ bool Files::Clear(const std::string& profile, const std::string& generation) {
     blocked_.insert(profile);
   }
   bool deleted = DeleteDirectoryContents(root.AppendASCII(kDirectory));
-  return marker && deleted;
+  return ready && deleted;
 }
 
 bool Files::Purge(const std::string& profile, const std::string& item, uint64_t changed_at) {
