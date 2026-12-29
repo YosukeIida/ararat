@@ -203,8 +203,9 @@ public final class WorkspaceSession: @unchecked Sendable {
     }
 
     @MainActor package func duplicateSessionStorage(_ tabs: [DuplicatedTab], window: String) {
-        guard let host = adapters[window]?.value?.host else { return }
-        for tab in tabs {
+        guard let host = adapters[window]?.value?.host, let directory = tabs.first?.directory else { return }
+        let rows = queue.sync { store?.sessionStorageRows(directory: directory) ?? [:] }
+        for tab in tabs where rows[tab.destination] == tab.url {
             host.duplicateSessionStorage(tab.source, destination: tab.destination, profile: tab.directory,
                                          url: tab.url, stamp: tab.stamp)
         }
