@@ -19,8 +19,8 @@ TASK-304/311 の再レビュー（reports/recovery-last-review-2-final.txt の�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 検証済みの退役の通知があれば，この状態から取り消せる
-- [ ] #2 再試行で続けられる時に，報告を求める文を出さない
+- [x] #1 検証済みの退役の通知があれば，この状態から取り消せる
+- [x] #2 再試行で続けられる時に，報告を求める文を出さない
 <!-- AC:END -->
 
 ## Implementation Notes
