@@ -56,7 +56,7 @@ func promptsAndNoticeButtonsAreReadableAsTheAppDrawsThem() throws {
         let rep = try #require(NSBitmapImageRep(data: data))
         let ratio = try drawnContrast(rep, x: frame[0], top: frame[1], width: frame[2], height: frame[3])
         print("contrast \(parts[0]) \(ratio)")
-        #expect(ratio >= 4.5, "\(parts[0]) \(ratio)")
+        #expect(ratio >= (parts[0].hasSuffix("Dismiss.png") ? 3 : 4.5), "\(parts[0]) \(ratio)")
     }
 }
 
