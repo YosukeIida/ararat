@@ -4,7 +4,7 @@ title: 頼んでいないのに Chromium の新しいタブのページ（chrome
 status: Done
 assignee: []
 created_date: '2026-12-27T22:12:25Z'
-updated_date: '2026-12-28T07:51:26Z'
+updated_date: '2026-12-29T23:45:46Z'
 labels: []
 dependencies: []
 priority: medium
@@ -43,4 +43,6 @@ owner の報告（2026-12-28，画面の写しあり）: 新しいタブを開�
 2026-12-28: VM 27 の対象の項目（gate054，37 件）に合格．残り: 0.0.14 の全検査（27，26.4）
 
 2026-12-28: 0.0.14 を Stable に公開した（7a9f4e628）．Rust 1,612，Swift 1,668，中継 1,178，全 VM（27 と 26.4 が各 194．gate061）に合格
+
+2026-12-30: 新しいタブが勝手に開く道の 1 つを code で確認した．popup（Little Window を含む）の New Tab を，Chromium が同じプロファイルのタブ付きの窓へ転送していた．TASK-332 で直した（0.0.22）．owner の画面がこの道だったかは未確定
 <!-- SECTION:NOTES:END -->

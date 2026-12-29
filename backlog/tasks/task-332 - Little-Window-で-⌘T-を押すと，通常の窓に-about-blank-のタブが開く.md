@@ -1,10 +1,10 @@
 ---
 id: TASK-332
 title: Little Window で ⌘T を押すと，通常の窓に about:blank のタブが開く
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-29T23:22:39Z'
-updated_date: '2026-12-29T23:23:11Z'
+updated_date: '2026-12-29T23:45:46Z'
 labels:
   - little-window
 dependencies: []
@@ -48,4 +48,6 @@ owner の報告と承認（2026-12-30）: Little Window で ⌘T を押すと，
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-30: worker little-window-new-tab に出した．0.0.22 Preview に入れる予定（エンジンの build が要る）
+
+2026-12-30: 87175dbfc を batch-022（c0ff75bae）に入れた．原因は Chromium の IDC_NEW_TAB が popup からタブ付きの窓へ転送されていた事．coreMenuCommand は通らない．プライベートと拡張機能の popup では New Tab を無効にした（コマンドバーが無く，別の窓に開くとプライベートの操作が漏れるため）．Swift 1,696 件，Rust 1,666 件合格．残り: VM の画面の確認（upgrade-0022）と全検査
 <!-- SECTION:NOTES:END -->
