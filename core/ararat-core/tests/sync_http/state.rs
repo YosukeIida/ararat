@@ -751,6 +751,24 @@ fn archive_fixture() -> (Workspace, String) {
     (ws, id)
 }
 #[test]
+fn pending_clear_stays_hidden_when_diagnosing_corrupt_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store");
+    let pins = Arc::new(MemoryPins::default());
+    let db = Connection::open(&path).unwrap();
+    start(&db, &pins, A);
+    let (store, _) = Store::open_pinned(&path, None, pins).unwrap();
+    let (ws, id) = archive_fixture();
+    store.write_confirmed(ws.to_ops()).unwrap();
+    store.confirm_replica_clear("w".into(), [id.clone()].into()).unwrap();
+    assert!(store.waiting_clear().contains(&id));
+
+    db.execute_batch("UPDATE sync_replica SET image=x'ff'").unwrap();
+    assert_eq!(store.replica_damage(None).unwrap(), Some(LocalDamage::State));
+    assert!(ws.archive_except(&store.waiting_clear()).is_empty());
+}
+
+#[test]
 fn clear_rechecks_shared_archive_before_deleting() {
     let relay = LocalState::default();
     relay.restarts.set(1);
