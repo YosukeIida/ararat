@@ -1,10 +1,10 @@
 ---
 id: TASK-315
 title: 変換を始める前の上下キーで，コマンドバーの検索候補を選べるようにする
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-28T19:38:38Z'
-updated_date: '2026-12-28T22:55:05Z'
+updated_date: '2026-12-29T02:44:03Z'
 labels:
   - command-bar
 dependencies: []
@@ -66,4 +66,6 @@ Return，Esc，左右キー，修飾キーつきの上下キーは変えない�
 2026-12-29: **owner の決定（t27t で直接）**: 「予測変換を入れている人は，上下キーではその変換を選ぶことの方が多いと思うので，この提案じゃない方がいい」．予測候補が入の人の上下は入力メソッドに渡す．一覧が出ていない時に，以前の動き（入力位置が動く）が残る事は，今回は許容．**直すまで 0.0.17 を公開しない**．ime-predictions（Claude medium）が実装と実測を行う
 
 2026-12-29: 直しができた（438a7b483）．上下キーを押した時に com.apple.inputmethod.Kotoeri の JIMPrefPredictiveCandidateKey を読み，「切」の時だけ検索候補に使う．入・値なし・読めない・ほかの入力メソッドは渡す．macOS 27.2.1 の VM の実際のキー入力で，予測が入の一覧（ライブ変換の入と切），切，起動中の切り替えの両方向，変換中の上下・Return・Esc を確認．26.4 は key が同じ事だけを確認．記録: data/ime-315/results-315b/．0.0.17 の束に入れた
+
+2026-12-29: 0.0.17 で公開（Stable，17a2ac507，build 202612290232，全検査 gate067 合格）
 <!-- SECTION:NOTES:END -->

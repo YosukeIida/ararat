@@ -1,10 +1,10 @@
 ---
 id: TASK-304
 title: 戻った鍵の記録が新しい時に，復旧を安全に取り消せる道を作る
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-28T11:52:19Z'
-updated_date: '2026-12-28T17:34:23Z'
+updated_date: '2026-12-29T02:44:03Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,8 +19,8 @@ TASK-301 のレビュー（reports/recovery-newer-pin-review-final.txt）から�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 条件を満たす時，画面から復旧を取り消して，次の手順に進める
-- [ ] #2 条件を示せない時は，今と同じく取り消さず，鍵とデータを失わない
+- [x] #1 条件を満たす時，画面から復旧を取り消して，次の手順に進める
+- [x] #2 条件を示せない時は，今と同じく取り消さず，鍵とデータを失わない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -35,4 +35,6 @@ TASK-301 のレビュー（reports/recovery-newer-pin-review-final.txt）から�
 2026-12-29: レビューの 2 件の直しが届いた（recovery-last-exits-2，d51321c53．Rust 1,636 件合格）．直した差分の再レビュー中（recovery-last-review-2，Claude medium）
 
 2026-12-29: 再レビューは統合してよい（中継の 9 件と，core・ffi の復旧の試験が合格）．0.0.17 の束に入れた．さらにまれな 1 件は TASK-313．残り: Swift の SyncStatusTests と，束の全試験・全検査
+
+2026-12-29: ��中継の moved_newer_pin_phrase，moved_newer_pin_interrupted_cancel と，SyncStatusTests の cancelledRecoveryWithNewerPinOffersReplacement で確認
 <!-- SECTION:NOTES:END -->

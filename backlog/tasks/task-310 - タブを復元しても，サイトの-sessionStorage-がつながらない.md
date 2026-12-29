@@ -1,10 +1,10 @@
 ---
 id: TASK-310
 title: タブを復元しても，サイトの sessionStorage がつながらない
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-28T15:49:34Z'
-updated_date: '2026-12-29T01:10:39Z'
+updated_date: '2026-12-29T02:44:03Z'
 labels: []
 dependencies: []
 priority: low
@@ -45,4 +45,6 @@ TASK-307 のレビュー（reports/session-cookies-review-final.txt）から．�
 2026-12-29: エンジンの試験が全種類合格（browser 45 段階，content 32，components 16，history_files 17）．0.0.17 の束に入れた（f9fc18e66）．残り: 起動の遅れの計測，束の全試験，実際のアプリでの確認，全検査
 
 2026-12-29: 実際のアプリで確認（upgrade-0017，候補 f9fc18e66）: 2 回の⌘Q の後も各タブの値だけが見え，閉じた・Archive・複製・消去・Open a new window・プライベートでは空．起動時間は 20，1,000，5,000 タブとも 0.0.16 と同じ程度（最大の差は 5,000・キャッシュなしの窓で 98 ms，ばらつきの範囲）．更新で失われたデータは無し
+
+2026-12-29: 0.0.17 で公開（Stable，17a2ac507，build 202612290232，全検査 gate067 合格）
 <!-- SECTION:NOTES:END -->
