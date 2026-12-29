@@ -4,7 +4,7 @@ title: 保護された音の再生が，長い時間と曲送りの繰り返し�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T19:52:16Z'
-updated_date: '2026-12-29T00:07:12Z'
+updated_date: '2026-12-29T00:29:33Z'
 labels: []
 dependencies: []
 priority: medium
@@ -39,4 +39,6 @@ owner の依頼（2026-12-29，t27t 経由）: Spotify が安定して再生で�
 2026-12-29: 原因の候補を code で絞り，分ける検査が届いた（protected-media-memory，efd153dca）．有力なのは，ページが止めずに捨てた古い <audio> を Blink が持ち続ける事（html_media_element.cc）．(1) 今までの曲送り，(2) 前の要素を止めて音源を外す，(3) 普通の音の 3 条件で 500 回ずつ，GC の有無で測る
 
 2026-12-29: 原因が分かった: 次の曲に譲られた前の <audio> が「再生中」のまま残る（GC の後も 500 個）．前の要素を止めると 0.0015 MiB/回，普通の音も増えない → 直しを protected-media-release（Codex xhigh）に出した
+
+2026-12-29: 直しが届いた（13a799a2d）．次の曲に譲った時，前の要素をエラーでなく一時停止にして部品を放す．もう 1 度 play() すると，止めた位置から再開する．pstack/protected-media/work に合流．build と試験は，0.0.17 の起動時間の計測の後に親が流す
 <!-- SECTION:NOTES:END -->
