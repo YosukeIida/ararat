@@ -1,7 +1,7 @@
 ---
 id: TASK-314
 title: 履歴の世代ファイルの失敗が続く間，使われない sessionStorage が掃除されずに増える
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-28T18:28:55Z'
 updated_date: '2026-12-29T09:01:13Z'
@@ -47,4 +47,6 @@ TASK-310 の再レビュー（reports/session-storage-review-2-final.txt の後�
 2026-12-29: 後退の直しを 0.0.19 の束に合流．history_files_unittests 27 件合格．browser test と保護された音の試験を実行中
 
 2026-12-29: 直した候補（b382bb28b）を実際のアプリで再確認して合格（upgrade-0019b）: 読めない履歴 1 つで 3 回ともほかのタブが戻り，読めるようになると元のタブも戻る．0.0.17 と 0.0.18-preview.1 からの更新で失われた物は無し，異常終了 0．browser test と保護された音の試験も合格．残り: VM の全検査（gate069）と公開
+
+2026-12-29 20:31: v0.0.19-preview.1（dcb095274）で Preview に公開．全検査（gate070）と公開の確認に合格
 <!-- SECTION:NOTES:END -->

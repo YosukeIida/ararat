@@ -1,7 +1,7 @@
 ---
 id: TASK-319
 title: 小さい画面の表示の直し 3 点（Site controls の切れ，暗い表示の検索欄，壊れた設定の文）
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-29T00:07:08Z'
 updated_date: '2026-12-29T09:01:13Z'
@@ -36,4 +36,6 @@ TASK-168 の VM の確認（data/protected-vm/shots/）で見つかった．前�
 2026-12-29: 2 回目の直しが届き，0.0.19 の束に合流（828b928dc，3c0bad4f4．Swift 1,703 件のうち失敗 0，skip 1）．Search が効かなかった原因は，アプリが SDK 15.0 でリンクされ，SwiftUI が prompt の色を無視するため（試験は SDK 27）．欄の上に自前で描き，アプリと同じ条件で描いた画素で試験する．残り: 実際のアプリでの確認．続きは TASK-323
 
 2026-12-29: 実際のアプリで合格（upgrade-0019b）: Search は明暗と 2 つの欄で 6.0〜7.1，画面 10 個とも合格，日本語の変換中も重ならない．残り: gate069 と公開
+
+2026-12-29 20:31: v0.0.19-preview.1（dcb095274）で Preview に公開．全検査（gate070）と公開の確認に合格
 <!-- SECTION:NOTES:END -->
