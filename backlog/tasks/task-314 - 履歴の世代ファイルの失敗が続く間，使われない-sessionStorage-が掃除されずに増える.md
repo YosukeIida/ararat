@@ -1,10 +1,10 @@
 ---
 id: TASK-314
 title: 履歴の世代ファイルの失敗が続く間，使われない sessionStorage が掃除されずに増える
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-28T18:28:55Z'
-updated_date: '2026-12-29T06:33:08Z'
+updated_date: '2026-12-29T07:13:30Z'
 labels: []
 dependencies: []
 priority: low
@@ -39,4 +39,6 @@ TASK-310 の再レビュー（reports/session-storage-review-2-final.txt の後�
 2026-12-29: 最後のレビュー（reports/low-fixes-final-review-final.txt）で統合してよい．history_files_unittests 27 件合格．0.0.19 の束に合流済み
 
 2026-12-29: sessionStorage の browser test 20 段階も合格．残り: 0.0.19 の束の全件と公開
+
+2026-12-29: **0.0.19 の候補を実際のアプリで確かめ，この直しが持ち込んだ後退を発見**（upgrade-0019，3 回再現）: 読めない履歴が 1 つあると，次の起動でほかの全部のタブの sessionStorage が空になる．SessionIds が一覧を全部捨て，起動の処理が復元を飛ばすため → history-cleanup-4（Codex medium）．直した後にエンジンの試験とレビューをやり直す
 <!-- SECTION:NOTES:END -->
