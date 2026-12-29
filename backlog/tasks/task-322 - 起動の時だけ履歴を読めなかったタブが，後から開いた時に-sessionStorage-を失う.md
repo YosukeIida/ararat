@@ -4,6 +4,7 @@ title: 起動の時だけ履歴を読めなかったタブが，後から開い�
 status: To Do
 assignee: []
 created_date: '2026-12-29T07:22:35Z'
+updated_date: '2026-12-29T09:01:13Z'
 labels: []
 dependencies: []
 priority: low
@@ -21,3 +22,9 @@ TASK-314 の直しのレビュー（reports/history-cleanup-4-review-final.txt�
 - [ ] #1 起動の時だけ読めなかったタブを後から開いても，前の sessionStorage が戻る
 - [ ] #2 起動の処理を通す試験が，1 つ読めない時にほかのタブが戻らない誤りを見つける
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-29: 実際のアプリの確認（reports/upgrade-0019b-final.txt）で，近い道が見つかった: 履歴を読めないタブを，読めるようになる前に開くと，新しい履歴が元のファイルを上書きし，戻る・進むと sessionStorage を失う．隣のタブを閉じて自動で選ばれた時も同じ．案: 読めないファイルは上書きしない（データの扱いが変わるので，別の系統のレビューを通す）
+<!-- SECTION:NOTES:END -->

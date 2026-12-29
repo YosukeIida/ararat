@@ -1,10 +1,10 @@
 ---
 id: TASK-319
 title: 小さい画面の表示の直し 3 点（Site controls の切れ，暗い表示の検索欄，壊れた設定の文）
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-29T00:07:08Z'
-updated_date: '2026-12-29T08:03:33Z'
+updated_date: '2026-12-29T09:01:13Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,7 +19,7 @@ TASK-168 の VM の確認（data/protected-vm/shots/）で見つかった．前�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 3 点を直し，明るい表示と暗い表示の写しで確かめる
+- [x] #1 3 点を直し，明るい表示と暗い表示の写しで確かめる
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -34,4 +34,6 @@ TASK-168 の VM の確認（data/protected-vm/shots/）で見つかった．前�
 2026-12-29: 実際のアプリの確認で 2 点が不合格（upgrade-0019）: 暗い表示の設定の「Search」は直っていない（コントラスト 1.10．試験は定数の比だけを見ていた），Site controls の高さが 206pt で popover_geometry に落ちる．合格: 許可の名前，壊れた設定の dialog．閉じたタブの履歴を消せない時の通知が白地に白（前から）も合わせて → small-screens-2（Claude medium）
 
 2026-12-29: 2 回目の直しが届き，0.0.19 の束に合流（828b928dc，3c0bad4f4．Swift 1,703 件のうち失敗 0，skip 1）．Search が効かなかった原因は，アプリが SDK 15.0 でリンクされ，SwiftUI が prompt の色を無視するため（試験は SDK 27）．欄の上に自前で描き，アプリと同じ条件で描いた画素で試験する．残り: 実際のアプリでの確認．続きは TASK-323
+
+2026-12-29: 実際のアプリで合格（upgrade-0019b）: Search は明暗と 2 つの欄で 6.0〜7.1，画面 10 個とも合格，日本語の変換中も重ならない．残り: gate069 と公開
 <!-- SECTION:NOTES:END -->

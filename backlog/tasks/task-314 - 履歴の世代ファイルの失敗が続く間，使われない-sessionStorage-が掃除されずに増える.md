@@ -1,10 +1,10 @@
 ---
 id: TASK-314
 title: 履歴の世代ファイルの失敗が続く間，使われない sessionStorage が掃除されずに増える
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-28T18:28:55Z'
-updated_date: '2026-12-29T08:03:33Z'
+updated_date: '2026-12-29T09:01:13Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,8 +19,8 @@ TASK-310 の再レビュー（reports/session-storage-review-2-final.txt の後�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 余分な履歴ファイルを消せないだけの時は，掃除と ID の保存が続く
-- [ ] #2 ID の一覧を読めない時は，復元の対象を消さない
+- [x] #1 余分な履歴ファイルを消せないだけの時は，掃除と ID の保存が続く
+- [x] #2 ID の一覧を読めない時は，復元の対象を消さない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -45,4 +45,6 @@ TASK-310 の再レビュー（reports/session-storage-review-2-final.txt の後�
 2026-12-29: 後退の直し（558c54eea）はレビューで統合してよい．エンジンの試験を流している．upgrade-0019 の残り（消せない余分なファイル，閉じたタブ，Clear browsing data，消せない時の表示，0.0.17 と 0.0.18-preview.1 からの更新）は合格．残り: 直した後の実際のアプリでの確認
 
 2026-12-29: 後退の直しを 0.0.19 の束に合流．history_files_unittests 27 件合格．browser test と保護された音の試験を実行中
+
+2026-12-29: 直した候補（b382bb28b）を実際のアプリで再確認して合格（upgrade-0019b）: 読めない履歴 1 つで 3 回ともほかのタブが戻り，読めるようになると元のタブも戻る．0.0.17 と 0.0.18-preview.1 からの更新で失われた物は無し，異常終了 0．browser test と保護された音の試験も合格．残り: VM の全検査（gate069）と公開
 <!-- SECTION:NOTES:END -->
