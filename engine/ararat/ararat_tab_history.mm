@@ -96,6 +96,7 @@ std::unique_ptr<Writer> TabHistory::Bind(content::WebContents* contents, const s
   if (auto found = writers_.find(key); found != writers_.end()) found->second->Fence();
   auto writer = std::make_unique<Writer>(contents, directory, item, stamp);
   writers_[key] = writer.get();
+  if (!Areas(directory).CanSave(item)) writer->Fence();
   Areas(directory).Track(item, stamp, contents);
   Generation(directory);
   return writer;
@@ -137,20 +138,20 @@ void TabHistory::Purge(std::string profile, std::string item, uint64_t changed_a
 }
 
 void TabHistory::Read(std::string profile, std::string item, std::string row_url,
-                      base::OnceCallback<void(ReadResult)> reply) {
+                      base::OnceCallback<void(std::optional<Restore>)> reply) {
   auto& state = profiles_[profile];
   if (Blocked(profile)) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(std::move(reply), ReadResult(base::unexpected(ReadError::Absent))));
+        FROM_HERE, base::BindOnce(std::move(reply), std::nullopt));
     return;
   }
   const auto epoch = state.clear_epoch;
-  sequence_.Read(profile, std::move(item), std::move(row_url), base::BindOnce(
-      [](TabHistory* self, std::string profile, uint64_t epoch,
-         base::OnceCallback<void(ReadResult)> reply, ReadResult result) {
-        if (!self->Allows(profile, epoch)) result = base::unexpected(ReadError::Absent);
-        std::move(reply).Run(std::move(result));
-      }, base::Unretained(this), profile, epoch, std::move(reply)));
+  sequence_.Read(profile, item, std::move(row_url), base::BindOnce(
+      [](TabHistory* self, std::string profile, std::string item, uint64_t epoch,
+         base::OnceCallback<void(std::optional<Restore>)> reply, ReadResult result) {
+        std::move(reply).Run(self->Allows(profile, epoch)
+            ? self->Areas(profile).ForOpen(item, std::move(result)) : std::nullopt);
+      }, base::Unretained(this), profile, item, epoch, std::move(reply)));
 }
 
 void TabHistory::ApplyInvalidationPolicy(const std::string& profile, InvalidationSource source) {

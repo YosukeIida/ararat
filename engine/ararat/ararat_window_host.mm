@@ -1747,7 +1747,7 @@ NSDictionary* OrphanMoveSnapshot(NSString* window) {
 - (BOOL)checkRoutingDomain;
 - (BOOL)openURL:(NSString*)url commandId:(NSString*)commandId itemId:(NSString*)itemId external:(BOOL)external untrusted:(BOOL)untrusted profile:(NSString*)profile historyStamp:(uint64_t)stamp background:(BOOL)background;
 - (void)profileLoaded:(BOOL)loaded;
-- (void)historyLoaded:(ararat::tab_history::ReadResult)result command:(NSString*)command;
+- (void)historyLoaded:(std::optional<ararat::tab_history::Restore>)result command:(NSString*)command;
 - (void)positionPage;
 - (BOOL)dispatchWorkspaceCommand:(NSInteger)command keyEvent:(NSEvent*)event;
 - (NSString*)findLiveId;
@@ -2488,7 +2488,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   BOOL draining_opens_;
   BOOL loading_profile_;
   BOOL loading_history_;
-  std::map<std::string, ararat::tab_history::ReadResult> history_results_;
+  std::map<std::string, std::optional<ararat::tab_history::Restore>> history_results_;
   std::map<std::string, uint64_t> history_epochs_;
   BOOL emitted_change_;
   BOOL empty_reported_;
@@ -4943,7 +4943,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     __weak ARWindowHost* host = self;
     NSString* command = [commandId copy];
     ararat::tab_history::TabHistory::Get().Read(profile_name_value, base::SysNSStringToUTF8(itemId),
-        base::SysNSStringToUTF8(url), base::BindOnce(^(ararat::tab_history::ReadResult result) {
+        base::SysNSStringToUTF8(url), base::BindOnce(^(std::optional<ararat::tab_history::Restore> result) {
           [host historyLoaded:std::move(result) command:command];
         }));
     return YES;
@@ -5006,7 +5006,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     auto found = history_results_.find(command_key);
     if (found != history_results_.end() &&
         !ararat::tab_history::TabHistory::Get().Allows(profile_name_value, history_epochs_[command_key]))
-      found->second = base::unexpected(ararat::tab_history::ReadError::Absent);
+      found->second.reset();
     if (found != history_results_.end() && found->second) {
       auto& history = *found->second;
       ararat::DropUserAgentOverrides(history.entries, target->GetProfile());
@@ -5068,13 +5068,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   return NO;
 }
 
-- (void)historyLoaded:(ararat::tab_history::ReadResult)result command:(NSString*)command {
+- (void)historyLoaded:(std::optional<ararat::tab_history::Restore>)result command:(NSString*)command {
   loading_history_ = NO;
-  if (result == base::unexpected(ararat::tab_history::ReadError::Unreadable)) {
-    if ([self cancelPendingOpen:command]) [self emitOpenFailure:command];
-    [self drainPendingOpens];
-    return;
-  }
   for (NSDictionary* open in pending_opens_) {
     if ([open[@"command"] isEqualToString:command]) {
       history_results_[base::SysNSStringToUTF8(command)] = std::move(result);

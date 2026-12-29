@@ -53,6 +53,15 @@ class SessionAreas {
     if (ids.unreadable.empty()) context->StartScavengingUnusedSessionStorage();
   }
 
+  std::optional<tab_history::Restore> ForOpen(const std::string& item, ReadResult result) {
+    if (result) return std::move(*result);
+    if (result.error() == ReadError::Unreadable) protected_.insert(item);
+    else protected_.erase(item);
+    return std::nullopt;
+  }
+
+  bool CanSave(const std::string& item) const { return !protected_.contains(item); }
+
   Handle Acquire(Profile* profile, const std::string& item, const tab_history::Restore& history) {
     if (owner_.get() != profile) return nullptr;
     const auto& id = history.storage_id;
@@ -77,7 +86,7 @@ class SessionAreas {
     Handle handle = contents->GetController().GetDefaultSessionStorageNamespace();
     if (!handle) return;
     handle->MarkManagedByArarat();
-    current_[item] = {stamp, std::move(handle)};
+    if (CanSave(item)) current_[item] = {stamp, std::move(handle)};
   }
 
   void Purge(const std::string& item, uint64_t changed_at) {
@@ -102,6 +111,7 @@ class SessionAreas {
   std::map<std::string, Area> current_;
   std::map<std::string, uint64_t> purged_;
   std::map<std::string, uint64_t> unreadable_;
+  std::set<std::string> protected_;
   bool ready_ = false;
   base::WeakPtrFactory<SessionAreas> weak_factory_{this};
 };

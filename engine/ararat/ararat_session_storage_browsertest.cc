@@ -67,8 +67,7 @@ class AraratSessionStorageTest : public InProcessBrowserTest {
     SessionAreas::Handle handle;
     {
       base::ScopedAllowBlockingForTesting allow;
-      auto history = files_->Read(directory(), item, url.spec());
-      if (history == base::unexpected(ReadError::Unreadable)) return nullptr;
+      auto history = areas_.ForOpen(item, files_->Read(directory(), item, url.spec()));
       if (history) handle = areas_.Acquire(profile(), item, *history);
     }
     auto tab = content::WebContents::CreateWithSessionStorage(
@@ -82,13 +81,17 @@ class AraratSessionStorageTest : public InProcessBrowserTest {
     auto tab = Open(item, url);
     ASSERT_TRUE(tab);
     ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='draft'"));
+    ASSERT_TRUE(Persist(item, tab.get()));
+  }
+  bool Persist(const std::string& item, content::WebContents* tab) {
+    if (!areas_.CanSave(item)) return false;
     Restore history;
-    history.url = url.spec();
+    history.url = tab->GetLastCommittedURL().spec();
     history.selected = 0;
     history.entries.emplace_back();
     history.storage_id = tab->GetController().GetDefaultSessionStorageNamespace()->id();
     base::ScopedAllowBlockingForTesting allow;
-    ASSERT_TRUE(files_->WriteCurrent(directory(), item, 1, history));
+    return files_->WriteCurrent(directory(), item, 1, history);
   }
   void Check(const std::string& item, const GURL& url, const std::string& value) {
     auto tab = Open(item, url);
@@ -186,7 +189,6 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_RetryUnreadableHistory) {
 }
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, RetryUnreadableHistory) {
   Check("tab", site, "draft");
-  EXPECT_FALSE(Open("other", other));
   SetOtherHistoryPermissions(0600);
   Check("other", other, "draft");
 }
@@ -209,14 +211,55 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_PRE_UnreadableHistory) {
 }
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_UnreadableHistory) {
   Check("tab", site, "draft");
+  auto tab = Open("other", other);
+  ASSERT_TRUE(tab);
+  EXPECT_EQ("", content::EvalJs(tab.get(), "sessionStorage.note || ''"));
+  ASSERT_TRUE(content::NavigateToURL(tab.get(), site));
+  EXPECT_FALSE(Persist("other", tab.get()));
+  ASSERT_TRUE(content::NavigateToURL(tab.get(), other));
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='temporary'"));
   SetOtherHistoryPermissions(0600);
+  EXPECT_FALSE(Persist("other", tab.get()));
   EXPECT_TRUE(Stored("other", other));
   EXPECT_TRUE(Stored("closed", site));
 }
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, UnreadableHistory) {
   Check("other", other, "draft");
+  EXPECT_TRUE(areas_.CanSave("other"));
   EXPECT_FALSE(Stored("closed", site));
 }
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, ClearDuringStartup) {
+  Save("tab", site);
+  areas_.Shutdown();
+  base::ScopedAllowBlockingForTesting allow;
+  auto saved = files_->Read(directory(), "tab", site.spec());
+  ASSERT_TRUE(saved);
+  FileSequence sequence(profile()->GetPath().DirName());
+  std::map<std::string, SessionAreas> areas;
+  areas[directory()].Watch(profile(), sequence, {{"tab", site.spec()}});
+  areas.erase(directory());
+  auto& fresh = areas[directory()];
+  base::test::TestFuture<bool> cleared;
+  sequence.Clear(directory(), NewGeneration(), cleared.GetCallback());
+  ASSERT_TRUE(cleared.Get());
+  EXPECT_FALSE(fresh.Acquire(profile(), "tab", *saved));
+  Check("tab", site, "");
+}
+
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_BrokenGeneration) {
+  Save("tab", site);
+  base::ScopedAllowBlockingForTesting allow;
+  auto marker = profile()->GetPath().AppendASCII("Ararat Tab History Generation");
+  ASSERT_TRUE(base::DeleteFile(marker));
+  ASSERT_TRUE(base::CreateDirectory(marker));
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, BrokenGeneration) {
+  Check("tab", site, "");
+  EXPECT_FALSE(areas_.CanSave("tab"));
+  Check("other", other, "");
+  EXPECT_TRUE(areas_.CanSave("other"));
+}
+
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_Orphan) {
   Save("tab", site);
   Save("closed", site);

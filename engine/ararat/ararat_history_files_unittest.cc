@@ -243,7 +243,7 @@ TEST_F(HistoryFilesTest, UnreadableTabSurvivesScanAndReadUntilAccessReturns) {
   EXPECT_TRUE(reopened.Read("Default", "tab", saved.url));
 }
 
-TEST_F(HistoryFilesTest, RetryOpenRestoresNavigationAndStorageAfterReadFailure) {
+TEST_F(HistoryFilesTest, RestartRestoresNavigationAndStorageAfterReadFailure) {
   Files files(temp_.GetPath());
   auto saved = History();
   saved.entries.emplace_back();
@@ -255,7 +255,9 @@ TEST_F(HistoryFilesTest, RetryOpenRestoresNavigationAndStorageAfterReadFailure) 
   ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0000));
   EXPECT_EQ(base::unexpected(ReadError::Unreadable), files.Read("Default", "tab", saved.url));
   ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0600));
-  auto restored = files.Read("Default", "tab", saved.url);
+  EXPECT_TRUE(files.Read("Default", "tab", saved.url));
+  Files restarted(temp_.GetPath());
+  auto restored = restarted.Read("Default", "tab", saved.url);
   ASSERT_TRUE(restored);
   EXPECT_EQ(3u, restored->entries.size());
   EXPECT_EQ(1, restored->selected);
