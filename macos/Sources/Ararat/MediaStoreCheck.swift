@@ -50,6 +50,20 @@ enum MediaStoreCheck {
             guard await check("playing"), await clearPlayback() else { return false }
             return await check("reset")
         }
+        if scenario == "queued" {
+            let privacy = EnginePrivacySettingsHost.shared
+            var first: UInt64?
+            var refused = false
+            privacy.clearBrowsingData(profile: "Default", range: .allTime, types: .cookies) { first = $0 }
+            let failed: UInt64 = await withCheckedContinuation { done in
+                privacy.clearBrowsingData(profile: target, range: .allTime, types: .cookies) {
+                    done.resume(returning: $0)
+                }
+                EngineSiteSettingsHost.shared.clearPlaybackData { refused = !$0 && first == nil }
+            }
+            guard let first, first & (1 << 10) != 0, failed == 0, refused else { return false }
+            return await check("removed")
+        }
         if scenario == "immediate" || scenario == "busy" {
             guard await clear(target) == 0 else { return false }
             return await check("removed")
