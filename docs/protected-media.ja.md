@@ -309,7 +309,7 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | patch | 触るファイル | 目的 | 追加の目標 | 159での適用 |
 | --- | --- | --- | --- | --- |
 | `protected-media-skd-init-data.patch` | `media/base/eme_constants.{h,cc}`，`media/cdm/cdm_type_conversion.cc`，`components/cdm/renderer/external_clear_key_key_system_info.cc`，`third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc`，`third_party/blink/renderer/modules/encryptedmedia/media_key_session.cc` | 初期化データの種類に`skd`と`sinf`を加える．`skd`は，ページに届く`encrypted`イベントの種類を，Compassと同じ`skd`にするためである．ページが渡す文字列の`skd`は，`generateRequest`で，hookが受け入れた時だけ認識する（5.1節）．`sinf`は，`com.apple.fps`についての問い合わせに答えるための名前だけで，`generateRequest`では，どの文書でも拒否する | 29行 | Compassの5個は適用できた．158と159でファイルは一致する．`media_key_session.cc`はCompassが触らないファイルで，Araratのhunkを159で書いた |
-| `protected-media-hls-demuxer-hook.patch` | `media/filters/demuxer_manager.{h,cc}` | Chromium自身のHLS demuxerの前に，埋め込み側のdemuxerを試す．Blobのプレイリストを読むために，Chromium自身のHLS demuxerの読み取りを渡す | 37行 | Compassの2個は適用できた．158と159でファイルは一致する |
+| `protected-media-hls-demuxer-hook.patch` | `media/filters/demuxer_manager.{h,cc}`，Blinkの`platform/media/web_media_player_impl.{h,cc}`，`platform/media/media_player_client.h`，`core/html/media/html_media_element.{h,cc}` | Chromium自身のHLS demuxerの前に，埋め込み側のdemuxerを試す．Blobを読むためにChromiumのHLS demuxerの読み取り機能を渡す．交替を前の要素に通知するコールバックも渡す | 当初37行，交替通知を含めて77行 | Compassの2個は158と159でファイルが一致する．交替通知を含む7ファイルで159への適用を確認した |
 | `protected-media-renderer-hooks.patch` | `content/renderer/media/media_factory.cc`，`chrome/renderer/chrome_content_renderer_client.cc`，`chrome/renderer/BUILD.gn`，`media/mojo/clients/BUILD.gn` | rendererとCDMのfactoryを差し込むhook，鍵の方式の差し替え，Safariの層の実行 | 26行 | Compassの4個は適用できた．Araratのhunkは書き直すので，実装の時に確認する |
 | `protected-media-browser-hooks.patch` | `chrome/browser/chrome_browser_interface_binders.cc`，`chrome/browser/universal_web_contents_observers.cc` | frameのMojoの窓口の登録，WebContentsの作成の通知 | 12行 | 1個目はCompassのpatchが適用できた．2個目はCompassが触らないファイルである |
 | `protected-media-store.patch` | `chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc`，`chrome/browser/profiles/profiles_state.cc` | メディアのライセンスの消去への参加，所有の記録のLocal Stateへの登録 | 13行 | 段階4で追加 |
@@ -320,11 +320,11 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | --- | --- | --- |
 | Compassが同じ経路のために変更するChromiumのファイル | 21個 | 数えた |
 | その追加の行 | 空白行を除いて289行，空白行を含めて314行．削除は2行 | 数えた．`git apply --numstat`の値は314と2である |
-| Araratが触るファイル | 段階2の14個に段階4で2個を加え，16個 | 目標の15個を超えた1個は，プロファイルの削除の記録を登録している`profiles_state.cc`である．同じ場所に所有の記録を登録する1行を加えた |
-| Araratの追加の行 | 段階2の110行に段階4で13行を追加（削除は4行） | `git apply --numstat`で数える |
-| 下の「戻し方」を全部使った時のファイル | 20個 | 上限の見込み |
+| Araratが触るファイル | 段階2の14個に段階4で2個，交替通知でBlinkの5個を加え，21個 | 段階4で目標の15個を超えた1個は，プロファイルの削除の記録を登録している`profiles_state.cc`である．同じ場所に所有の記録を登録する1行を加えた |
+| Araratの追加の行 | 段階2の110行に段階4で13行，交替通知で40行を加え，163行（削除は4行） | `git apply --numstat`で数える |
+| 段階4で下の「戻し方」を全部使った時のファイル | 20個 | 交替通知を追加する前の見積もり |
 
-Compassの21個から外す9個は次のとおりである．
+当初の設計でCompassの21個から外した9個を次の表に示す．このうち`web_media_player_impl.cc`は交替通知のために変更する．MediaKeysの取り外しの処理は変えない．
 
 | 外すファイル | 数 | 外せる条件と，戻し方 |
 | --- | --- | --- |
@@ -391,7 +391,7 @@ browserが，文書ごとに次の物を持つ．CompassはCDMが再生ページ
 1. 文書ごとに，再生するプレイヤーは1つである．最後に作成したプレイヤーが再生する．プレイヤーの作成が読み込みを兼ね，1つのプレイヤーは1つのプレイリストだけを読み込む．
 2. プレイヤーの作成のたびに世代を1増やす．再生ページは，世代ごとに新しい`<video>`を作成し，前の`<video>`を止めて外す．前の世代のWebKitの鍵とsessionは，その時に全部閉じる．browserは，番号を増やす前に，前の世代の未完了の要求を失敗で返し，sessionを閉じ，再生ページの準備を待たせていたメッセージを捨てる．このため，失敗した`create`が送る`close`には前の世代の番号が付き，準備が終わった再生ページには最後の`load`だけが届く．
 3. browserから再生ページへの操作と，再生ページからの通知は，世代の番号を持つ．番号が現在の世代と違う通知は捨てる．再生ページは，`<video>`ごとのlistenerが作成の時の番号を持つので，前の`<video>`が遅れて出したイベントに新しい番号は付かない．
-4. 交替させられたプレイヤーには，エラーを1回返し，以後の操作を捨てる．
+4. browserは次のプレイリストを受理すると，前のプレイヤーへの操作を打ち切り，`OnReplaced`を1回送る．Blinkは前の要素を一時停止し，プレイヤーを解放する．要素の音源と再生位置は残す．
 5. sessionは，作成の時の世代に属する．世代が替わると，browserはそのsessionを閉じ，`OnSessionClosed`を1回送る．browserが持っていないsession，閉じたsessionへの`update`と`remove`は，再生ページに送らずに失敗で返す．`close`は成功で返す．再生ページが`create`に答える前のsessionも，まだ無い物として同じに扱い，そのsessionの通知は捨てる．CDMは，最初に登録された`ContentDecryptionModuleClient`だけに通知し，登録の前の作成は失敗で返す．
 6. CDMは再生ページを持たない．要求のたびに，文書の現在の再生ページを使う．再生ページの再作成は，次の読み込みだけで行う．sessionの作成には現在の世代の鍵の要求が必要で（決まり8），再生ページが無い時は要求も無いためである．再作成の後の最初のsessionの作成で，新しい再生ページにそのCDMのWebKitの鍵を作成する．
 7. Chromiumの要素には，FairPlayのMediaKeysを関連付けない．Safariの層の`webkitSetMediaKeys`は，`webkitKeys`の値を替えるだけで，Blinkの`setMediaKeys`を呼ばない．再生ページは，sessionの作成の時に，そのCDMの鍵を現在の`<video>`に付ける．Araratの`media::Renderer`は，`SetCdm`にはどのCDMでも失敗を返す．
@@ -404,15 +404,18 @@ browserが，文書ごとに次の物を持つ．CompassはCDMが再生ページ
 
 決まり7の理由は次のとおりである．URLの再生では，Chromiumの側の関連付けは復号に使われない（`webkit_renderer.cc:79-103`，`webkit_player.html:222-226`）．一方で，Blinkは，既にMediaKeysがある要素に別の物を設定する時と外す時に，最初に現在の物を外そうとし（`third_party/blink/renderer/modules/encryptedmedia/html_media_element_encrypted_media.cc` 159:203-229），`WebMediaPlayerImpl`はそれを拒否する（`web_media_player_impl.cc` 159:1674-1688）．Compassはこの拒否をpatchで外している．Araratは関連付けそのものを行わないので，拒否は起きず，patchも不要になる．本物のSafariでも，旧式の`webkitSetMediaKeys`は標準の`mediaKeys`を変えない．ページから見える違いは，標準の`video.mediaKeys`が空のままになる事である．再確認は，鍵を外した後と交換した後も前の鍵のsessionが使える事を，Safariとの違いとして挙げた．同じWebKitのソースでは，鍵の応答はsessionが結び付いた読み込みの要求に届き（`update`），sessionの解放は何もしない（`releaseKeys`）．要素から鍵を外す操作が，届いた鍵を取り消す処理は見つからなかったので，下の表の該当の2行は変えない．実際の鍵では確かめていない．
 
+決まり4は文書ごとに1曲だけ再生するAraratの制約に合わせた．HTML Standardの4.8.11.8節では，`play()`の手順は別の要素を停止しない．macOS版Safariでも，再生が許可された通常の`<audio>`は同時に再生できると判断した．WebKitの公開ソース（main，2026-12-29確認）では，`MediaSessionManagerInterface::resetRestrictions`は音声に制限を設けず，Macで使う`MediaSessionManagerCocoa`も同時再生を禁止していない．`enforceConcurrentPlaybackRestriction`が他の要素を一時停止するのは，`ConcurrentPlaybackNotPermitted`が指定された場合に限る．Safari実機での動作は未確認である．
+
 出来事ごとの動きは次のとおりである．
 
 | 出来事 | browser | 再生ページ | Spotifyのページから見える結果 |
 | --- | --- | --- | --- |
 | 同じ要素に新しい`src`（曲送り） | 新しいプレイヤーが再生する側になり，世代が1増える．前のプレイヤーの切断が後から届いても，何も変わらない | 新しい`<video>`を作成する．前の`<video>`，鍵，sessionを破棄する | 前の曲のsessionが閉じる．新しい曲の`webkitneedkey`が届く |
-| 再生中に，別の要素が読み込む | 同じ．前のプレイヤーにエラーを1回返す | 同じ | 前の要素が`error`になり，音は新しい要素の物に替わる |
+| 再生中に，別の要素が読み込む | 前のプレイヤーに交替を通知する | 同じ | 前の要素は`paused=true`，`error=null`，`ended=false`になり，`timeupdate`，`pause`の順に通知する．新しい要素の音だけが続く |
+| ページが前の要素の`play()`を呼ぶ | その音源を再び読み込むと新しい世代になる | 対応する`<video>`を作成する | 音源が有効なら一時停止した位置から再開し，それまで再生していた要素が一時停止する |
 | 前の曲の鍵の応答が，曲送りの後に届く | sessionは閉じているので，失敗で返す | 届かない | 前の曲のsessionに`webkitkeyerror`が出る．新しい曲には影響しない |
 | 前の曲の`createSession`が，曲送りの後に届く（内部のMediaKeysの作成を待つ間に`src`が替わった） | 番号の要求が現在の世代に無いので，失敗で返す．前後の初期化データが同じ時も同じである | 届かない．`<video>`の鍵は替わらない | 前の曲のsessionに`webkitkeyerror`が出る．新しい曲には影響しない |
-| 再生ページの準備の間に，曲送りをする | 待たせていた前の世代のメッセージを捨てる．未完了の要求は失敗で返す | 最後の`load`だけが届く | 前の要素が`error`になる |
+| 再生ページの準備の間に，曲送りをする | 前の世代のメッセージを捨て，未完了の要求を終了する | 最後の`load`だけが届く | 前の要素で待機中の`play()`は`AbortError`で拒否される．要素にも`<source>`にも`error`イベントは発生しない |
 | プレイヤーの切断（要素の破棄） | そのプレイヤーの未完了の要求を失敗で1回ずつ終え，枠を空ける．`stop`を送る | `<video>`を止めて空にする．再生できるまでの待機も終える | なし |
 | 前の曲の`seeked`，`ended`，`state`，`error`が遅れて届く | 世代が違うので捨てる | 変化なし | 影響しない |
 | `webkitSetMediaKeys(null)` | 届かない | 変化なし．鍵はsessionが閉じる時に破棄される | `webkitKeys`が`null`になる |
@@ -1297,7 +1300,7 @@ FairPlayの部分は，検査のコードが代わりをする．プレイリス
 
 #### 後半の判定
 
-記録を，`playlist accepted=1`の行ごとに区切り，1つを1回の再生として読む．1つの再生は，次の`playlist accepted`の行の前までである．曲が替わった時の`ended replaced`は，次の`playlist accepted=1`のすぐ後に出るが，前の再生の終わりを表す．上から順に見て，最初に当てはまった行で決める．
+記録を，`playlist accepted=1`の行ごとに区切り，1つを1回の再生として読む．1つの再生は，次の`playlist accepted`の行の前までである．曲が替わった時の`ended replaced`は，次の`playlist accepted=1`のすぐ後に出るが，前のプレイヤーの終了を表す．要素が曲の末尾に到達した事を示す`ended`イベントとは別である．上から順に見て，最初に当てはまった行で決める．
 
 | 順 | 記録と，ownerが聞いた事 | 判定 | 残す語 |
 | --- | --- | --- | --- |
@@ -1493,12 +1496,14 @@ CFFIXED_USER_HOME="$out/home" "$src/out/Ararat/protected_media_browser_tests" \
   --stability-skips=100 --stability-rotations=100
 ```
 
-時間と回数の指定を省くと，連続再生は30秒，`RepeatedSkips`と鍵の交替は各5回，残りの曲送りは各10回になる．指定できる範囲は6〜3,600秒，各1〜1,000回である．`--run-manual`を外すと，異常からの復帰だけを検査する．
+時間と回数の指定を省くと，連続再生は30秒，`RepeatedSkips`と鍵の交替は各5回，残りの手動の曲送りは各10回になる．指定できる範囲は6〜3,600秒，各1〜1,000回である．`--run-manual`を外すと，要素の回収，再生の再開，異常からの復帰を検査する．
 
 | 検査 | 操作と判定 |
 | --- | --- |
 | `ProtectedMediaStabilityTest.MANUAL_ContinuousPlayback` | 1時間の検査では，再生60秒ごとに，タブを隠す，12秒進める，12秒戻す，240秒シークする（前後交互），0.5秒停止して再開する，タブを表示する操作を順に繰り返す．通常再生中にWebKitの再生速度が0になる，1秒間に時刻が0.5秒未満しか進まない，タブが再生中の扱いから外れる，のいずれかを停止とする．停止は0回，報告の最大間隔は2秒以内，要素との時刻の差は最大1秒以内を合格とする（3.8節，段階2の結果）．シークと一時停止を含めた報告の最大間隔も別に記録する |
-| `ProtectedMediaStabilityTest.MANUAL_RepeatedSkips` | 曲の冒頭，中間，終了1.5秒前，区間の取得中，鍵の要求後の順に曲を送る．WebKit側では前の要素が停止して音源が外れた事を確認する．タブ側では前のblob URLを失効させ，要素への強参照を削除する．最後の曲だけが遅延応答の到着後も進む事を確認する |
+| `ProtectedMediaStabilityTest.ReleasesReplacedTracks` | ページが停止操作をせずに2回曲を送る．GC後に以前の要素が0個で，factory，demuxer，音声rendererが各1個である事を確認する |
+| `ProtectedMediaStabilityTest.ResumesReplacedTrack` | 12秒まで進めた曲から別の曲に替え，前の要素の`play()`で再開する．一時停止の通知，タブとWebKitの再生位置，曲の長さを確認する |
+| `ProtectedMediaStabilityTest.MANUAL_RepeatedSkips` | 曲の冒頭，中間，終了1.5秒前，区間の取得中，鍵の要求後の順に曲を送る．WebKit側では前の要素が停止して音源が外れた事を確認する．タブ側では前のblob URLを失効させ，要素への強参照を削除する．各GC後の件数を下の基準で判定し，最後の曲だけが遅延応答の到着後も進む事を確認する |
 | `ProtectedMediaStabilityTest.MANUAL_ReleasedSkips` | 上と同じ操作で，タブ側の前の要素も毎回停止し，音源を外す．再生中は再生ページ，ホスト接続，playerが各1，CDM，session，未完了の要求，鍵の要求とタイマー，取得中の区間は各0に戻る事を確認する |
 | `ProtectedMediaStabilityTest.MANUAL_PlainAudioSkips` | 保護対象外の文書で，同じ初期化区間と同じ数の無音AAC区間を連結し，MP4のblobを通常の音声要素で再生する．停止とシークは`ReleasedSkips`と同じである．区間の取得と鍵の要求は発生しないため，この2回はメタデータ取得後に曲を送る |
 | `ProtectedMediaRecoveryTest.*` | 再生開始後にWebContentを終了させる（`WebContentExit`）．ほかの3件では，230秒へシークし，区間1件の応答を3秒遅らせる（`DelayedSegment`），503を返す（`FailedSegment`），応答前に接続を閉じる（`ServerDisconnect`）．遅延時は自動で，エラー時は同じ音声要素の再読み込みと再生を1回実行して，再生に戻るかと所要時間を記録する |
@@ -1512,20 +1517,37 @@ CFFIXED_USER_HOME="$out/home" "$src/out/Ararat/protected_media_browser_tests" \
 
 2026-12-29の手元の検査では，曲送り500回でrendererのphysical footprintが16.95 MiBから58.02 MiBに増えた．後半の傾きは500回の検査で0.0719 MiB/回，100回で0.0810 MiB/回だった．連続再生の約67分間では19.22 MiBから18.17 MiBに変化した．当時のCSVにはGCの回数とrendererのオブジェクト数がないため，増加分のうち何が回収可能かは未確認である．
 
-エンジンの開発者は，まず前の音声要素をBlinkが保持しているかを調べる．タブの要素は作成時から文書ツリーの外にある．WebKit側で前の曲を停止しても，タブ側では再生中や読み込み中の要素がGC後も残り得る．次の表のAraratのファイルは`engine/ararat/`，BlinkのファイルはChromiumの`third_party/blink/renderer/`からの相対パスである．
+修正前の追加計測では，500回の曲送りで25回ごとにGCを実行した．`skips-8506.csv`の20回の`after_gc`すべてで，`old_unpaused`は曲送りの回数と一致し，`factories`と`demuxers`はそれぞれ1個多かった．最後は500，501，501で，500個のうち200個は`NETWORK_LOADING`だった．前の要素を停止して音源を外すと0，1，1に戻った（`released-42730.csv`）．後半の傾きはそれぞれ0.0653，0.00155 MiB/回で，通常の音声要素では0.00156 MiB/回だった（`plain-95270.csv`）．
+
+修正前の`ProtectedMediaPlayer::End("replaced")`は`OnError`を送っていた．`ProtectedMediaDemuxer::OnError`は一度でも再生可能になれば`PIPELINE_ERROR_DECODE`，それ以外は`DEMUXER_ERROR_COULD_NOT_OPEN`を返す．`WebMediaPlayerImpl::OnError`がこれをデコードエラーか形式エラーに変換し，Blinkの`HTMLMediaElement::MediaLoadingFailed`が次のように処理する．表は`play()`を呼び，まだ停止も自然終了もしていない要素について，Chromium 159のコードから求めた状態である．CSVでは`error`と`readyState`を計測していない．
+
+| 交替時の状態 | 交替後の`readyState` | `networkState` | `error`とイベント |
+| --- | --- | --- | --- |
+| 再生可能になった後 | 直前の値を維持．通常再生中は`HAVE_ENOUGH_DATA` | `NETWORK_IDLE` | `MediaEngineError`が`MEDIA_ERR_DECODE`を設定し，要素に`error`を送る |
+| メタデータ取得後，最初の再生を待つ`<source>` | 直前の値を維持 | 直前の値を維持．読み込み中なら`NETWORK_LOADING` | 形式エラーの処理対象から外れるため，`error`は`null`のまま．`error`イベントは発生しない |
+| メタデータ取得前，候補が1個の`<source>` | `HAVE_NOTHING` | `NETWORK_NO_SOURCE` | `WaitForSourceChange`で次の候補を待つ．要素の`error`は`null`のまま，`<source>`に`error`を送る |
+| 最初の再生を待つ`src`属性 | 直前の値を維持 | `NETWORK_NO_SOURCE` | `NoneSupported`が`MEDIA_ERR_SRC_NOT_SUPPORTED`を設定し，要素に`error`を送る．待機中の`play()`は`NotSupportedError`で拒否される |
+
+いずれも`paused=false`，`ended=false`のままで，`pause`と`ended`は発生しない．`StoppedDueToErrors()`は，メタデータ取得後にエラーがあり，現在位置がシーク可能な範囲外の場合だけ真になる．このため，現在位置が範囲内にある曲はエラー後も`CouldPlayIfEnoughData()`が真になり，`HasPendingActivityInternal()`が要素を保持する．
+
+修正後は交替の通知を受けたプレイヤーの弱参照を使い，タブのメインスレッドで`HTMLMediaElement::OnHlsPlayerReplaced`を呼ぶ．`PauseInternal`で一時停止し，シークと読み込みを終了して`HAVE_NOTHING`，`NETWORK_IDLE`にする．既に一時停止中なら`pause`を重ねて送らない．同じ要素が別の音源を読み込んでいれば，前のプレイヤーの弱参照は無効である．再開時には元の音源を再度読み込むため，blob URLは有効な状態で保持する必要がある．
+
+段階3での1曲の再生順は，手元のサーバーを使う`ProtectedMediaOnePlayTest.RecordsItFromPressToQuit`で検査する．`WrongPressesLeaveItJudged`では，次のプレイリストの受理，前の曲の`ended replaced`，次の曲の鍵が使える状態への移行をこの順に確認する．鍵を待つ間の交替は従来どおり`stopped key-abandoned`になる．
+
+次の表のAraratのファイルは`engine/ararat/`，BlinkのファイルはChromiumの`third_party/blink/renderer/`からの相対パスである．
 
 | 保持する箇所 | 確認する内容 |
 | --- | --- |
-| 検査ページの`ararat_protected_media_webkit_browsertest.mm:683–716`，`ararat_protected_media_stability_browsertest.mm:440–448,526–530` | 要素にイベント履歴`seen`，リスナー，blob URLと子の`source`がある．URLの失効と強参照の削除に加えて，`pause()`，`source`と`src`の削除，`load()`を実行した時の差を測る |
-| Blinkの`core/html/media/html_media_element.cc:4329–4365,4547–4597`，`platform/bindings/active_script_wrappable_manager.cc:27–42` | `HasPendingActivityInternal()`が読み込み，再生の継続可能性，シーク，未配信のイベントを検査する．該当する要素をBlinkが保持する．`load()`によるplayerの破棄は同じファイルの1205，4451–4467，4875–4885行にある |
+| 検査ページの`ararat_protected_media_webkit_browsertest.mm`の`PlayBlob`，`ararat_protected_media_stability_browsertest.mm`の`RepeatSkips` | 文書ツリーの外に作成した要素にイベント履歴`seen`，リスナー，blob URLと子の`source`がある．URLの失効と強参照の削除に加えて，`pause()`，`source`と`src`の削除，`load()`を実行した時の差を計測する |
+| Blinkの`core/html/media/html_media_element.cc`の`HasPendingActivityInternal`，`platform/bindings/active_script_wrappable_manager.cc:27–42` | Blinkは読み込み，再生の継続可能性，シーク，未配信のイベントを検査し，該当する要素を保持する．交替時のプレイヤーの破棄は`ResetMediaPlayerAndMediaSource`，再開は`StartDeferredLoad`で行う |
 | Safariの層の`ararat_safari_page.inc:116,148–159,195–225,259–310,405` | 要素とsessionの対応には`WeakMap`，転送済みのイベントと要素には`WeakSet`を使う．未消費の要求を保持する配列は最大64件である．5回に1回の鍵待ちだけでは320回を超えて件数が増え続ける説明にならない |
 | `ararat_protected_media_renderer.cc:176,231,283–333` | 鍵方式のラッパーとCDM factoryを数える．曲送りは`webkitneedkey`までで，`MojoCdm`を作る操作はない．Blinkの`MediaKeys`と`MediaKeySession`，browserのCDMとsessionの数も確認する |
 | `ararat_protected_media_renderer.cc:128–167,336–397,432–444`，`ararat_protected_media_audio_renderer.cc:21–35` | フレームは最後の`PlaylistReader`を1個保持する．factoryと音声rendererからdemuxerへの参照は弱参照である．playerごとのfactory，demuxer，音声rendererを別々に数える |
-| `ararat_protected_media_host.cc:241–245,341–354`，`ararat_protected_media_player.cc:98–113`，`ararat_protected_media_demuxer.cc:77–80,92–100,150–158` | browserは交替前のplayerに終了を通知して破棄する．demuxerは`Stop()`でMojoの両端点を閉じる．browserのplayerが1個でも，タブの以前の要素やdemuxerが残っている可能性がある |
+| `ararat_protected_media_host.cc`の`CreatePlayer`，`ararat_protected_media_player.cc`の`End`，`ararat_protected_media_demuxer.cc`の`OnReplaced` | browserはシークの失敗がデコードエラーとして届くのを防ぐため，未完了の要求を終了する前に操作用のMojo接続を閉じる．demuxerは交替を受信すると通知用の接続を閉じる．実際の障害は従来どおり`OnError`で処理する |
 
 ##### 実行手順
 
-検査に使うworktreeの`engine/ararat/`をビルドに反映し，そのworktreeから次を実行する．最初の実行では，曲送りの途中にGCを要求しない．2回目は25回ごとに要求する．5種類の操作が一巡して次の曲が再生中の時に測定するため，`--stability-gc-every`には0または5の倍数を指定する．既定は`RepeatedSkips`で0，残りは5である．
+検査に使うworktreeのChromiumのpatchと`engine/ararat/`をビルドに反映し，そのworktreeから次を実行する．最初の実行では，曲送りの途中にGCを要求しない．2回目は25回ごとに要求する．5種類の操作が一巡して次の曲が再生中の時に計測するため，`--stability-gc-every`には0または5の倍数を指定する．既定は`RepeatedSkips`で0，残りは5である．
 
 ```sh
 src=/Volumes/PRO-G40/chromium-build-drm/src
@@ -1559,7 +1581,7 @@ done
 
 ##### 合否の判定
 
-`ReleasedSkips`と`PlainAudioSkips`では，`after_gc`の古い要素，`media_keys`，`media_sessions`は各0を合格とする．`factories`，`demuxers`，`renderers`は保護対象で各1，通常の音声要素で各0とする．`RepeatedSkips`では音源を外す前の残存数を比較に使う．3件とも`unloaded`ではこれらがすべて0で，`readers`，`key_systems`，`cdm_factories`が`start`以下である事を確認する．
+3件とも，各`after_gc`で古い要素の5列，`old_unpaused`，`old_loading`，`old_seeking`，`media_keys`，`media_sessions`がすべて0である事を合格条件とする．`factories`，`demuxers`，`renderers`は`RepeatedSkips`と`ReleasedSkips`で各1，`PlainAudioSkips`で各0とする．`unloaded`ではこれらがすべて0で，`readers`，`key_systems`，`cdm_factories`が`start`以下である事を確認する．
 
 曲送りの総数を`N`とする．`ReleasedSkips`と`PlainAudioSkips`で100回以上送り，途中でGCを要求する場合は，間隔を`N / 10`以下にする．`after_gc`のうち，完了回数`x`が`N / 2`以上の5点以上を使う．`y`は`renderer_bytes / 1048576`（MiB），`x̄`と`ȳ`は各変数の平均である．
 
@@ -1568,13 +1590,13 @@ b = Σ((x − x̄)(y − ȳ)) / Σ((x − x̄)²)
 b ≤ 15 / max(250, N / 2)  MiB/回
 ```
 
-検査は最小二乗法で求めた傾き`b`をこの上限と比較する（`ararat_protected_media_stability_browsertest.mm:394–417`）．旧案の0.3 MiB/回では今回の増加を検出できない．後半の増加量の予算15 MiBを500回の検査に合わせ，100〜500回では0.06 MiB/回，1,000回では0.03 MiB/回を暫定の上限とした．短い検査と終了時だけGCを要求する検査では件数を判定する．連続再生は従来どおり`playback-*.csv`の後半で経過時間を分に換算し，各プロセスの傾きを0.5 MiB/分と比較する．こちらは参考値で，自動判定には使わない．
+検査は最小二乗法で求めた傾き`b`をこの上限と比較する（`ProtectedMediaStabilityTest::CheckSlope`）．旧案の0.3 MiB/回では今回の増加を検出できない．後半の増加量の予算15 MiBを500回の検査に合わせ，100〜500回では0.06 MiB/回，1,000回では0.03 MiB/回を暫定の上限とした．短い検査と終了時だけGCを要求する検査では件数を判定する．連続再生は従来どおり`playback-*.csv`の後半で経過時間を分に換算し，各プロセスの傾きを0.5 MiB/分と比較する．こちらは参考値で，自動判定には使わない．
 
 ### 8.2 保守の見積もり
 
 | 時 | 確認する物 |
 | --- | --- |
-| Chromiumの更新のたび | 5つのpatch（16ファイル）が適用できるか．unit testと2つの検査．先行のレビューの計数では，同じ経路のCompassのpatch 21ファイルのうち，156から157で6ファイル，157から158で9ファイルに上流の変更があった．変更があったファイルの数であり，適用できなかった数ではない |
+| Chromiumの更新のたび | 5つのpatch（21ファイル）が適用できるか．unit testと2つの検査．先行のレビューの計数では，同じ経路のCompassのpatch 21ファイルのうち，156から157で6ファイル，157から158で9ファイルに上流の変更があった．変更があったファイルの数であり，適用できなかった数ではない |
 | Chromiumの更新のたび（検査） | 初期化データの種類を並べる`switch`が増えていないか．Araratは警告をエラーにしない（`engine/args.gn:14`）ので，buildでは分からない．`skd`を，`encrypted`の種類の文字列，CDMへの変換，sessionの作成の3か所で往復させるunit testを持つ |
 | Chromiumの更新のたび（手） | `DemuxerManager`のHLSの分岐，`MediaFactory`のfactoryの作成，`RunScriptsAtDocumentStart`の位置，3.4節の呼び出しの順 |
 | macOSの更新のたび | 暗号化していないHLSの検査．`loadSimulatedRequest`の安全なcontext，画面に出さない窓での再生，独自のschemeでの区間の受け渡し，content rule listでの遮断 |
