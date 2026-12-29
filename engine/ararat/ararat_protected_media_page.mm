@@ -1,7 +1,7 @@
 // Copyright 2026 The Compass Authors. BSD-3-Clause; see third_party/compass/LICENSE.
 // Derived from Compass 647cb87e, media/webkit/browser/webkit_player_page.{h,mm}.
 // Changes: no private API; a per-profile data store and a window that is never shown;
-// WebKit is loaded when the first page is made; http and https are blocked, and the
+// WebKit is loaded on first use; http and https are blocked, and the
 // browser answers for the media segments; the view shows one page, opens no window,
 // downloads nothing, and only that page's own script is heard.
 
@@ -308,8 +308,11 @@ class WebKitPage : public ProtectedMediaPage {
 }  // namespace
 
 bool LoadProtectedMediaWebKit() {
+  if (!NSThread.isMainThread) return false;
   static void* webkit = dlopen("/System/Library/Frameworks/WebKit.framework/WebKit", RTLD_LAZY);
-  return webkit && NSClassFromString(@"WKWebsiteDataStore");
+  if (!webkit) return false;
+  static WKPreferences* preferences = [[NSClassFromString(@"WKPreferences") alloc] init];
+  return preferences && NSClassFromString(@"WKWebsiteDataStore");
 }
 
 std::unique_ptr<ProtectedMediaPage> CreateProtectedMediaPage(

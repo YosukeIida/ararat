@@ -437,6 +437,18 @@ WebKitのdata storeは，Chromiumのプロファイルのディレクトリの�
 
 このため，消す単位はdata storeの全体だけにする．種類と期間を指定した消去は使わない．区間はChromiumが取得するので（4.1節），WebKitはCDNのCookieを受け取らない．独自のschemeで渡した区間を，永続のdata storeでWebKitがMediaCacheに保存するかは未確認である．
 
+#### 再生前の一覧取得と削除
+
+起動時の復旧や「Clear All」では，最初の再生より先にdata storeを操作する．`LoadProtectedMediaWebKit`はメインスレッドでWebKitを読み込み，公開APIの`WKPreferences`を1個生成して保持する．一覧取得のためにWKWebViewやdata storeを作成する必要はない．
+
+WebKitの公開ソース（`main`，2026-12-29確認，パスは`Source/`から）で，次の呼び出しを確認した．
+
+- `WebKit/UIProcess/API/Cocoa/WKPreferences.mm`の`init`は`WebPreferences`を構築する．基底クラスの`API::Object`はコンストラクターで`InitializeWebKit2`を呼ぶ（`WebKit/UIProcess/WebPreferences.h`，`WebKit/Shared/API/APIObject.cpp`）．
+- `WebKit/Shared/Cocoa/WebKit2InitializeCocoa.mm`は初期化がメインスレッドであることを検査し，`WTF::initializeMainThread`を一度だけ呼ぶ．`WTF/wtf/MainThread.cpp`と`RunLoop.cpp`で現在のRunLoopをメインのRunLoopとして登録する．
+- `WebKit/UIProcess/API/Cocoa/WKWebsiteDataStore.mm`の一覧取得と削除は，クラスメソッドから直接C++の処理を呼ぶ．`WebKit/UIProcess/WebsiteData/Cocoa/WebsiteDataStoreCocoa.mm`はメインのRunLoopからの呼び出しを前提とし，ディスク操作後に`RunLoop::mainSingleton()`へ完了処理を送る．`dlopen`とクラスの検索だけでは，この送信先が未登録のままである．
+
+この初期化順はWebKitの実装に依存する．`protected_media_unittests`の`ProtectedMediaStoreTest.ListsStoresBeforeFirstPlayback`では，新しいプロセスで再生せずに一覧を取得し，メインスレッドで結果を受け取れることを確認する．
+
 #### 所有の記録
 
 Local Stateに，data storeごとの記録を持つ．プロファイルのディレクトリが消えた後も残る必要があるので，既存の削除の記録（`prefs::kAraratProfileDeletions`）と同じ場所に置く．
