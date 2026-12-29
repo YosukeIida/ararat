@@ -4,7 +4,7 @@ title: 復旧の途中で DB を戻した後にグループが退役すると，
 status: In Progress
 assignee: []
 created_date: '2026-12-28T17:34:20Z'
-updated_date: '2026-12-29T04:00:14Z'
+updated_date: '2026-12-29T04:31:54Z'
 labels: []
 dependencies: []
 priority: low
@@ -31,4 +31,6 @@ TASK-304/311 の再レビュー（reports/recovery-last-review-2-final.txt の�
 2026-12-29: 直しが届いた（16f2ff78e，Rust 1,643 合格）．Claude（recovery-retired-restore-review）がレビュー中．中継の試験は 0.0.18 の全件の後に親が流す
 
 2026-12-29: レビュー（reports/recovery-retired-restore-review-final.txt）は止める指摘なし．この直しが持ち込んだ後退 1 件（退役していないグループで Cancel を押すと，元の DB に戻しても再開できない）を，統合の前に直す（recovery-retired-restore-2，Codex medium）
+
+2026-12-29: 後退を直した（bfa467b63，Rust 1,645 合格）．最後のレビューは統合してよい．中継の試験の合格を待って 0.0.19 の束へ
 <!-- SECTION:NOTES:END -->

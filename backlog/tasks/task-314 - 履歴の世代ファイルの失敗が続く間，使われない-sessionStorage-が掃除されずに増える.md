@@ -1,10 +1,10 @@
 ---
 id: TASK-314
 title: 履歴の世代ファイルの失敗が続く間，使われない sessionStorage が掃除されずに増える
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-28T18:28:55Z'
-updated_date: '2026-12-29T04:05:04Z'
+updated_date: '2026-12-29T04:31:54Z'
 labels: []
 dependencies: []
 priority: low
@@ -35,4 +35,6 @@ TASK-310 の再レビュー（reports/session-storage-review-2-final.txt の後�
 2026-12-29: 2 回目のレビュー（reports/history-cleanup-2-review-final.txt）で止める指摘 3 件（コンパイルエラー，読めない 1 つで全タブの保存と復元が止まる，読めない履歴がタブを閉じても消えない）→ history-cleanup-3（Codex medium）
 
 2026-12-29: 止める指摘 3 件を直した（2ef25461e，構文検査は合格）．0.0.19 の束（pstack/batch-019/work）に合流し，エンジンの試験を流している．通ったらもう 1 度レビュー
+
+2026-12-29: 最後のレビュー（reports/low-fixes-final-review-final.txt）で統合してよい．history_files_unittests 27 件合格．0.0.19 の束に合流済み
 <!-- SECTION:NOTES:END -->
