@@ -221,9 +221,11 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PurgeUnopenedDuplicate) {
   Check("duplicate", site, "");
   EXPECT_EQ("draft", content::EvalJs(tab.get(), "sessionStorage.note"));
 }
-IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, ClearUnopenedDuplicate) {
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_ClearUnopenedDuplicate) {
   Save("tab", site);
   Save("other", other);
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, ClearUnopenedDuplicate) {
   auto [tab, writer] = Open("source", site);
   ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='draft'"));
   TabHistory::Get().Duplicate(directory(), "source", "duplicate", site.spec(), 2);
