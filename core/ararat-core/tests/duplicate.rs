@@ -150,3 +150,24 @@ fn duplicate_racing_parent_delete_repairs_into_source_space_in_both_orders() {
 fn create_folder_racing_parent_delete_repairs_into_source_space_in_both_orders() {
     creation_racing_parent_delete_keeps_source_space(true);
 }
+
+#[test]
+fn removing_a_copy_that_never_opened_purges_its_history_after_the_copy_was_made() {
+    let removals: [fn(&mut Workspace, &str, &str); 3] = [
+        |ws, _, tab| { ws.archive_item(tab).unwrap(); },
+        |ws, folder, _| { ws.delete_folder(folder).unwrap(); },
+        |ws, _, _| { ws.delete_space("space-work").unwrap(); },
+    ];
+    for remove in removals {
+        let mut ws = workspace();
+        let folder = duplicate(&mut ws, "folder-docs", "pin-work", "folder-docs");
+        let tab = ws.children(&folder)[0].id.clone();
+        assert_eq!(ws.items[&tab].lifecycle, Lifecycle::Unloaded);
+        let stamp = ws.items[&tab].lifecycle_changed_at;
+        let profile = ws.item_profile(&tab).unwrap().clone();
+        assert!(ws.history_purges.is_empty());
+        remove(&mut ws, &folder, &tab);
+        assert!(ws.history_purges.values().any(|(owner, item, cutoff)|
+            *owner == profile && *item == tab && *cutoff > stamp));
+    }
+}
