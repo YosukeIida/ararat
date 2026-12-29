@@ -532,7 +532,7 @@ final class TabSwitcherScreenCheck {
             }) { self.color(self.tab(runtime, red)?.favicon, "yellow", at: 0.5) }
             let initialIDs = Set(runtime.snapshot.spaces.flatMap { $0.today.map(\.id) })
             let duplicated = try adapter.session.queue.sync {
-                try adapter.session.store?.duplicateItem(windowId: runtime.windowID, id: red)
+                try adapter.session.store?.duplicateItem(windowId: runtime.windowID, id: red).snapshot
             }
             guard let duplicated, let unloaded = duplicated.spaces.flatMap(\.today).first(where: {
                 !initialIDs.contains($0.id) && $0.unloaded && $0.url == self.tab(runtime, red)?.url

@@ -5,7 +5,12 @@ fn duplicate(ws: &mut Workspace, id: &str, parent: &str, root: &str) -> String {
     let siblings = ws.children(parent);
     let position = siblings.iter().position(|i| i.id == root).unwrap();
     let next = siblings.get(position + 1).map(|i| i.id.clone());
-    let ops = ws.duplicate_item(id).unwrap();
+    let (ops, tabs) = ws.duplicate_item(id).unwrap();
+    for (source, destination) in tabs {
+        assert!(matches!(before.items[&source].kind, ItemKind::Tab { .. }));
+        assert_eq!(before.items[&source].kind, ws.items[&destination].kind);
+        assert!(!before.items.contains_key(&destination));
+    }
     let mut replay = before.clone(); for op in ops { replay.apply(&op); } assert_eq!(replay, *ws);
     ws.check_tree().unwrap();
     let siblings = ws.children(parent); let copy = siblings[position + 1];
@@ -72,7 +77,7 @@ fn duplicate_persists_and_journal_replays_synced_state_without_local_records() {
     let path = temp.path().join("workspace.sqlite"); assert!(!path.exists());
     let (store,_) = Store::open(&path).unwrap(); let mut ws=workspace();
     ws.set_folder_collapsed("folder-docs", true).unwrap();
-    store.write(ws.to_ops()); let ops=ws.duplicate_item("folder-docs").unwrap(); store.write(ops); store.flush().unwrap(); drop(store);
+    store.write(ws.to_ops()); let (ops, _)=ws.duplicate_item("folder-docs").unwrap(); store.write(ops); store.flush().unwrap(); drop(store);
     let (store,loaded)=Store::open(&path).unwrap(); assert_eq!(loaded,ws); drop(store);
     let conn=rusqlite::Connection::open(&path).unwrap();
     let rows: Vec<(String,String,String)>=conn.prepare("SELECT kind,id,body FROM journal ORDER BY seq").unwrap().query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap().map(Result::unwrap).collect();
@@ -124,7 +129,7 @@ fn creation_racing_parent_delete_keeps_source_space(create_folder: bool) {
     let mut creator = base.clone();
     let ops = if create_folder {
         creator.create_folder("home-child", "Child", "home-parent", 0, &[]).unwrap()
-    } else { creator.duplicate_item("home-tab").unwrap() };
+    } else { creator.duplicate_item("home-tab").unwrap().0 };
     let copy = creator.items.keys().find(|id| !base.items.contains_key(*id)).unwrap().clone();
     let deletion = base.clone().delete_folder("home-parent").unwrap();
     for batches in [[&ops, &deletion], [&deletion, &ops]] {
@@ -144,4 +149,25 @@ fn duplicate_racing_parent_delete_repairs_into_source_space_in_both_orders() {
 #[test]
 fn create_folder_racing_parent_delete_repairs_into_source_space_in_both_orders() {
     creation_racing_parent_delete_keeps_source_space(true);
+}
+
+#[test]
+fn removing_a_copy_that_never_opened_purges_its_history_after_the_copy_was_made() {
+    let removals: [fn(&mut Workspace, &str, &str); 3] = [
+        |ws, _, tab| { ws.archive_item(tab).unwrap(); },
+        |ws, folder, _| { ws.delete_folder(folder).unwrap(); },
+        |ws, _, _| { ws.delete_space("space-work").unwrap(); },
+    ];
+    for remove in removals {
+        let mut ws = workspace();
+        let folder = duplicate(&mut ws, "folder-docs", "pin-work", "folder-docs");
+        let tab = ws.children(&folder)[0].id.clone();
+        assert_eq!(ws.items[&tab].lifecycle, Lifecycle::Unloaded);
+        let stamp = ws.items[&tab].lifecycle_changed_at;
+        let profile = ws.item_profile(&tab).unwrap().clone();
+        assert!(ws.history_purges.is_empty());
+        remove(&mut ws, &folder, &tab);
+        assert!(ws.history_purges.values().any(|(owner, item, cutoff)|
+            *owner == profile && *item == tab && *cutoff > stamp));
+    }
 }

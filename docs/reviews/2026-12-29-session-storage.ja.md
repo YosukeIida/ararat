@@ -2,7 +2,15 @@
 
 通常プロファイルで「Restore windows and tabs」を選ぶと，開いているタブと休止中のタブは以前のsessionStorageを使う．通常終了時と次回の起動時の両方で復元を選んだ場合に限る．クラッシュとChromiumの再起動はTASK-307の判定に従う．プライベートとゲストは対象外である．
 
-Chromeとの違いが2点ある．Archiveから⇧⌘Tで開き直したタブと，サイドバーで複製したタブは空で始まる．複製時点の写しを作る310bは別の作業とした．
+Archiveから⇧⌘Tで開き直したタブと，休止中のタブを複製した場合の複製先は空で始まる．
+
+## TASK-312　開いているタブの複製
+
+サイドバーのDuplicateは，元のタブにWebContentsがある場合に，その時点のsessionStorageを別の名前空間に複製する．複製後は元のタブを変更しても閉じても，複製先の値は変わらない．フォルダとSplitでは各タブに同じ条件を適用する．プライベートウィンドウではDuplicateを使えない．
+
+Rustのduplicate_itemは元と先のタブIDの対応をSwiftに返す．WorkspaceAdapterは複製先を表示する前に，ARWindowHostを介してTabHistory::Duplicateを呼ぶ．同じプロファイルのWriterからWebContentsを取得し，ChromiumのCloneを呼ぶ．元の履歴を読み取れない場合も，画面で使っている一時的な名前空間を複製し，元のファイルは更新しない．
+
+複製先の履歴には行のURLを1件だけ入れ，新しい名前空間のIDを保存する．次回起動時は休止中のほかのタブと同じ手順で復元する．複製直後に異常終了すると，書き込みが間に合わず複製先が空になる場合がある．名前空間のIDと値は同期しない．
 
 ## 保存と復元
 
@@ -77,4 +85,4 @@ engine/ararat/ararat_privacy.mm:171–195 のサイトデータを含む閲覧�
 - content_browsertests の *DOMStorageBrowserTest.ReconnectWhileCollectingTabs* は収集前後の再接続を確認する．components_unittests の *SessionStorageImplTest.ClearAfterUnloadingArea* はメモリ解放後の消去を確認する．
 - history_files_unittests とSwiftのテストビルドを実行する．Araratの実際のウィンドウでの復元は，エンジン単体のテストでは確認できない．
 
-Chromeの複製経路は chrome/browser/ui/browser_commands.cc:398，content/browser/web_contents/web_contents_impl.cc:4510–4524，content/browser/renderer_host/navigation_controller_impl.cc:3097–3115 にある．同 session_storage_impl.cc:174–181 の kImmediate は未ロードの複製元を空として扱う．310bでは初回表示前のタブを複製した場合も検証する．
+Chromeの複製経路は chrome/browser/ui/browser_commands.cc:398，content/browser/web_contents/web_contents_impl.cc:4510–4524，content/browser/renderer_host/navigation_controller_impl.cc:3097–3115 にある．session_storage_impl.cc:174–181 の kImmediate は未ロードの複製元を空として扱う．

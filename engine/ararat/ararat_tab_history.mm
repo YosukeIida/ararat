@@ -37,6 +37,7 @@
 #include "components/prefs/pref_service.h"
 #include "components/sessions/content/content_serialized_navigation_builder.h"
 #include "components/sessions/core/session_constants.h"
+#include "content/browser/dom_storage/session_storage_namespace_handle_impl.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/browsing_data_remover.h"
 #include "content/public/browser/navigation_entry.h"
@@ -121,6 +122,28 @@ void TabHistory::Remove(Writer* writer) {
 Writer* TabHistory::FindWriter(const std::string& profile, const std::string& item) const {
   auto it = writers_.find({profile, item});
   return it == writers_.end() ? nullptr : it->second;
+}
+
+void TabHistory::Duplicate(const std::string& profile, const std::string& source, const std::string& destination,
+                           const std::string& url, uint64_t stamp) {
+  auto* writer = FindWriter(profile, source);
+  auto* contents = writer ? writer->DuplicateSource() : nullptr;
+  if (!contents || source == destination || FindWriter(profile, destination) || Blocked(profile)) return;
+  auto* owner = Profile::FromBrowserContext(contents->GetBrowserContext());
+  if (!owner->IsRegularProfile() || owner->ShutdownStarted() || owner->GetPath().BaseName().value() != profile) return;
+  GURL target(url);
+  if (!target.is_valid() || !ShouldTrackURLForRestore(target)) return;
+  auto* handle = contents->GetController().GetDefaultSessionStorageNamespace();
+  if (!handle) return;
+  auto copy = static_cast<content::SessionStorageNamespaceHandleImpl*>(handle)->Clone();
+  Restore history;
+  history.url = url;
+  history.selected = 0;
+  history.entries.emplace_back().set_virtual_url(target);
+  history.entries.front().set_index(0);
+  history.storage_id = copy->id();
+  Areas(profile).KeepDuplicate(destination, stamp, std::move(copy));
+  sequence_.WriteCurrent(profile, destination, stamp, std::move(history), base::DoNothing());
 }
 
 void TabHistory::Purge(std::string profile, std::string item, uint64_t changed_at,

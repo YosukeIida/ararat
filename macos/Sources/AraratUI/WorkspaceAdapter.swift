@@ -512,11 +512,20 @@ extension WorkspaceAdapter {
     }
 
     public func edit(_ edit: SidebarItemEdit, completion: @escaping Completion<WorkspaceSnapshot>) {
+        if case let .duplicate(id) = edit {
+            enqueue({ try self.opened().duplicateItem(windowId: self.windowID, id: id) }) { result in
+                completion(result.flatMap { copy in
+                    self.session.duplicateSessionStorage(copy.tabs, window: self.windowID)
+                    return Result { try self.queue.sync { try self.opened().snapshot(windowId: self.windowID) } }
+                })
+            }
+            return
+        }
         enqueueEdit({
             let store = try self.opened()
             switch edit {
             case let .duplicate(id):
-                return try store.duplicateItem(windowId: self.windowID, id: id)
+                return try store.duplicateItem(windowId: self.windowID, id: id).snapshot
             case let .createFolder(id, container, index):
                 return try store.createFolder(windowId: self.windowID, id: id, name: "Untitled", container: container, index: UInt32(index), wrapping: [])
             case let .rename(id, title, folder):

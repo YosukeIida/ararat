@@ -4838,6 +4838,13 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   return NO;
 }
 
+- (void)duplicateSessionStorage:(NSString*)source destination:(NSString*)destination profile:(NSString*)profile
+                           url:(NSString*)url stamp:(uint64_t)stamp {
+  if ([self isPrivateWindow]) return;
+  ararat::tab_history::TabHistory::Get().Duplicate(base::SysNSStringToUTF8(profile), base::SysNSStringToUTF8(source),
+      base::SysNSStringToUTF8(destination), base::SysNSStringToUTF8(url), stamp);
+}
+
 - (BOOL)openURL:(NSString*)url commandId:(NSString*)commandId itemId:(NSString*)itemId {
   return [self openURL:url commandId:commandId itemId:itemId external:NO untrusted:NO profile:self.profileDirectory historyStamp:0 background:NO];
 }
