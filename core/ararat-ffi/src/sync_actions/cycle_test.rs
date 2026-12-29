@@ -1698,7 +1698,21 @@ fn recovery_approval(origin: &str, group: [u8; 16]) -> serde_json::Value {
 }
 
 #[test]
-fn cancel_recovery_after_removal_and_database_rollback_requires_verified_retirement() {
+fn cancel_recovery_after_verified_removal_and_database_rollback() {
+    restored_recovery("cancel");
+}
+
+#[test]
+fn resume_recovery_after_verified_removal_and_database_rollback() {
+    restored_recovery("resume");
+}
+
+#[test]
+fn cancel_recovery_after_database_rollback_without_removal_requires_verified_retirement() {
+    restored_recovery("unverified");
+}
+
+fn restored_recovery(case: &str) {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("before.sqlite");
@@ -1712,7 +1726,9 @@ fn cancel_recovery_after_removal_and_database_rollback_requires_verified_retirem
     let mut plan = recovery_approval(loopback(), group);
     plan["credentials"] = json!(null);
     plan["cancelling"] = json!(true);
-    plan["removed"] = json!(vec![2u8; 32]);
+    if case != "unverified" {
+        plan["removed"] = json!(vec![2u8; 32]);
+    }
     let saved = serde_json::to_vec(&plan).unwrap();
     mac.stop_after_plan.store(true, SeqCst);
     assert!(mac.recovery_save(None, saved.clone()).is_err());
@@ -1720,6 +1736,25 @@ fn cancel_recovery_after_removal_and_database_rollback_requires_verified_retirem
     let cancel = || reopen().cancel_replica_recovery(None, mac.clone());
     assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
     *mac.reply.lock().unwrap() = Some(Box::new(|_| (404, Value::Null)));
+    if case != "unverified" {
+        let finish = || if case == "cancel" { cancel() } else { reopen().advance_replica_recovery(None, mac.clone()) };
+        for field in ["group", "signing"] {
+            let mut changed = plan.clone();
+            changed["candidate"][field][0] = json!(plan["candidate"][field][0].as_u64().unwrap() ^ 1);
+            let raw = serde_json::to_vec(&changed).unwrap();
+            *mac.recovery.lock().unwrap() = Some(raw.clone());
+            assert!(finish().is_err());
+            assert!(mac.recovery_read().unwrap().as_ref() == Some(&raw));
+        }
+        *mac.recovery.lock().unwrap() = Some(saved.clone());
+        mac.refuse_clear.store(true, SeqCst);
+        assert!(matches!(finish(), Err(CoreError::Store { message }) if message == "Clear interrupted"));
+        assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
+        assert!(matches!(finish().unwrap(), SyncReplicaRecoveryStep::Review));
+        assert!(mac.recovery_read().unwrap().is_none());
+        assert_eq!(tabs(&reopen()), edits);
+        return;
+    }
     let result = cancel();
     assert!(matches!(&result, Err(CoreError::Store { message })
         if message.starts_with("Ararat can’t verify the old sync group. Your edits stay on this Mac.")), "{:?}", result.err());
@@ -10673,7 +10708,7 @@ fn retired_approval_after_add() { finish_after_corrupt(false, true); }
 #[ignore]
 fn retired_approval_after_rotation() { finish_after_corrupt(true, true); }
 
-enum ApprovalDb { Corrupt, Restored, PreviousMember, RetiredMember }
+enum ApprovalDb { Corrupt, Restored, PreviousMember, RetiredMember, RemovedMember }
 
 fn finish_reopen_after_rewrite_case(rotate: bool, db: ApprovalDb) {
     let restore = !matches!(db, ApprovalDb::Corrupt);
@@ -10691,7 +10726,7 @@ fn finish_reopen_after_rewrite_case(rotate: bool, db: ApprovalDb) {
     };
     let (b, mac) = second(&dir, "recover");
     let path = dir.join("recover.sqlite");
-    let (b, mac) = if matches!(db, ApprovalDb::PreviousMember | ApprovalDb::RetiredMember) {
+    let (b, mac) = if matches!(db, ApprovalDb::PreviousMember | ApprovalDb::RetiredMember | ApprovalDb::RemovedMember) {
         let peer = admit(&a, &owner, &group, &b, &mac, dir.join("original").display().to_string());
         install(&peer, &mac).unwrap();
         settle_copy(&b, &mac, &mut peer.1.credential_bytes().unwrap());
@@ -10725,6 +10760,21 @@ fn finish_reopen_after_rewrite_case(rotate: bool, db: ApprovalDb) {
     a.create_tab("w".into(), "https://reopen-other.test".into()).unwrap();
     let other = tabs(&a).into_iter().find(|id| !before_other.contains(id)).unwrap();
     settle_copy(&a, &owner, &mut ka);
+    if matches!(db, ApprovalDb::RemovedMember) {
+        let plan = || serde_json::from_slice::<serde_json::Value>(&mac.recovery_read().unwrap().unwrap()).unwrap();
+        let candidate: Device = serde_json::from_value(plan()["plan"]["device"].clone()).unwrap();
+        let current = restore_replica_group(ka, owner.clone()).unwrap();
+        remove_and_switch(&a, &owner, &current, &[candidate]);
+        mac.stop_after_plan.store(true, SeqCst);
+        assert!(next().is_err());
+        assert!(plan()["removed"].is_array());
+        let restored = open(&backup_db, mac.clone());
+        assert!(restored.can_cancel_replica_recovery(mac.clone()).unwrap());
+        assert!(matches!(restored.cancel_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Review));
+        assert!(mac.recovery_read().unwrap().is_none());
+        assert!(tabs(&restored).contains(&created));
+        return;
+    }
     let path = if restore {
         if matches!(db, ApprovalDb::RetiredMember) {
             let saved = mac.recovery_read().unwrap();
@@ -10813,6 +10863,10 @@ fn restored_approval_on_previous_member() { finish_reopen_after_rewrite_case(fal
 #[test]
 #[ignore]
 fn retired_approval_on_restored_member() { finish_reopen_after_rewrite_case(false, ApprovalDb::RetiredMember); }
+
+#[test]
+#[ignore]
+fn cancel_removed_recovery_on_restored_member() { finish_reopen_after_rewrite_case(false, ApprovalDb::RemovedMember); }
 
 #[test]
 #[ignore]
