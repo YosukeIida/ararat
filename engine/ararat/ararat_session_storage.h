@@ -116,8 +116,8 @@ class SessionAreas {
     }
   }
 
-  void Shutdown() {
-    for (auto& [item, area] : current_) area.handle->SetShouldPersist(true);
+  void Shutdown(bool persist = true) {
+    for (auto& [item, area] : current_) area.handle->SetShouldPersist(persist);
     current_.clear();
   }
 

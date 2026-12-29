@@ -183,6 +183,7 @@ void TabHistory::ApplyInvalidationPolicy(const std::string& profile, Invalidatio
   if (source == InvalidationSource::Expiration) return;
   auto& state = profiles_[profile];
   ++state.clear_epoch;
+  Areas(profile).Shutdown(false);
   areas_.erase(profile);
   state.generation = NewGeneration();
   state.blocked = false;
