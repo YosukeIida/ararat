@@ -58,7 +58,7 @@ class Writer : public content::WebContentsObserver {
  public:
   Writer(content::WebContents* contents, std::string profile, std::string item, uint64_t stamp);
   ~Writer() override;
-  enum class State { Active, Unreadable, Invalidated };
+  enum class State { Active, Unreadable, HistoryCleared, Invalidated };
   void Fence(State reason = State::Invalidated);
   void ReplaceContents(content::WebContents* contents);
   void Save(base::OnceCallback<void(bool)> reply);

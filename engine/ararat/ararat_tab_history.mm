@@ -37,6 +37,7 @@
 #include "components/prefs/pref_service.h"
 #include "components/sessions/content/content_serialized_navigation_builder.h"
 #include "components/sessions/core/session_constants.h"
+#include "content/browser/dom_storage/dom_storage_context_wrapper.h"
 #include "content/browser/dom_storage/session_storage_namespace_handle_impl.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/browsing_data_remover.h"
@@ -134,16 +135,17 @@ void TabHistory::Duplicate(const std::string& profile, const std::string& source
   if (!owner->IsRegularProfile() || owner->ShutdownStarted() || owner->GetPath().BaseName().value() != profile) return;
   GURL target(url);
   if (!target.is_valid() || !ShouldTrackURLForRestore(target)) return;
-  auto* handle = contents->GetController().GetDefaultSessionStorageNamespace();
-  if (!handle) return;
-  auto copy = static_cast<content::SessionStorageNamespaceHandleImpl*>(handle)->Clone();
+  auto* handle = static_cast<content::SessionStorageNamespaceHandleImpl*>(
+      contents->GetController().GetDefaultSessionStorageNamespace());
+  if (!handle || handle->context()->IsClearingSessionStorage()) return;
+  auto copy = handle->Clone();
   Restore history;
   history.url = url;
   history.selected = 0;
   history.entries.emplace_back().set_virtual_url(target);
   history.entries.front().set_index(0);
   history.storage_id = copy->id();
-  Areas(profile).KeepDuplicate(destination, stamp, std::move(copy));
+  Areas(profile).KeepDuplicate(owner, destination, stamp, std::move(copy));
   sequence_.WriteCurrent(profile, destination, stamp, std::move(history), base::DoNothing());
 }
 
@@ -184,7 +186,8 @@ void TabHistory::ApplyInvalidationPolicy(const std::string& profile, Invalidatio
   areas_.erase(profile);
   state.generation = NewGeneration();
   state.blocked = false;
-  for (const auto& [key, writer] : writers_) if (key.first == profile) writer->Fence();
+  for (const auto& [key, writer] : writers_)
+    if (key.first == profile) writer->Fence(Writer::State::HistoryCleared);
   PostClear(profile);
 }
 
@@ -355,10 +358,14 @@ void CheckDelete(Profile* profile, NSInteger mode, base::OnceCallback<void(bool)
 Writer::Writer(content::WebContents* contents, std::string profile, std::string item, uint64_t stamp)
     : profile_(std::move(profile)), item_(std::move(item)), admitted_at_(stamp) { Observe(contents); }
 Writer::~Writer() { TabHistory::Get().Remove(this); }
-void Writer::Fence(State reason) { state_ = reason; timer_.Stop(); }
+void Writer::Fence(State reason) {
+  if (state_ != State::Invalidated) state_ = reason;
+  timer_.Stop();
+}
 void Writer::ReplaceContents(content::WebContents* contents) {
   Observe(contents);
-  if (state_ != State::Invalidated) TabHistory::Get().Areas(profile_).Track(item_, admitted_at_, contents, false);
+  if (state_ == State::Active || state_ == State::Unreadable)
+    TabHistory::Get().Areas(profile_).Track(item_, admitted_at_, contents, false);
   SaveSoon();
 }
 void Writer::SaveSoon() {

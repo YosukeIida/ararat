@@ -99,7 +99,8 @@ class SessionAreas {
     return !temporary;
   }
 
-  void KeepDuplicate(const std::string& item, uint64_t stamp, Handle handle) {
+  void KeepDuplicate(Profile* profile, const std::string& item, uint64_t stamp, Handle handle) {
+    owner_ = profile->GetWeakPtr();
     handle->MarkManagedByArarat();
     current_[item] = {stamp, std::move(handle)};
   }
