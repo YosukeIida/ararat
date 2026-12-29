@@ -326,6 +326,20 @@ TEST_F(HistoryFilesTest, FailedGenerationChangeBlocksRestoreAcrossLaunches) {
   EXPECT_TRUE(fresh.Read("Default", "tab", History().url));
 }
 
+TEST_F(HistoryFilesTest, ClearReportsFailureWhenNoDirectoryIsWritable) {
+  Files files(temp_.GetPath());
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 1, History()));
+  auto dir = Path("Default", "tab").DirName();
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0500));
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir.DirName(), 0500));
+  ASSERT_TRUE(base::SetPosixFilePermissions(temp_.GetPath(), 0500));
+  EXPECT_FALSE(files.Clear("Default", NewGeneration()));
+  EXPECT_FALSE(files.Read("Default", "tab", History().url));
+  EXPECT_TRUE(base::SetPosixFilePermissions(temp_.GetPath(), 0700));
+  EXPECT_TRUE(base::SetPosixFilePermissions(dir.DirName(), 0700));
+  EXPECT_TRUE(base::SetPosixFilePermissions(dir, 0700));
+}
+
 TEST_F(HistoryFilesTest, FailedClearCanRetryTheSameGeneration) {
   Files files(temp_.GetPath());
   auto generation = files.Ensure("Default");

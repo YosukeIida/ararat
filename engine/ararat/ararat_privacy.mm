@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "ararat/core/ararat_tab_history.h"
 #include "ararat/core/public/AraratHostAPI.h"
 
 #include "base/command_line.h"
@@ -179,6 +180,15 @@ void AraratClearBrowsingData(NSString* profile, double begin_seconds, uint64_t t
   const base::Time begin = begin_seconds > 0 ? base::Time::FromSecondsSinceUnixEpoch(begin_seconds)
                                              : base::Time();
   const base::Time end = base::Time::Max();
+  if ((types & 1) && report) {
+    auto directory = target->GetPath().BaseName().value();
+    auto finish = report;
+    report = ^(uint64_t failed) {
+      ararat::tab_history::CheckDeletionBarrier(directory, base::BindOnce(^(bool ok) {
+        finish(ok ? failed : failed | chrome_browsing_data_remover::DATA_TYPE_HISTORY);
+      }));
+    };
+  }
   auto* observer = new ClearObserver(remover, report);
   remover->RemoveAndReply(begin, end, mask, content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB,
                           observer);
