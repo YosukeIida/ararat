@@ -181,6 +181,7 @@ test("protected_media_unittests") {
     "ararat_protected_media_playlist_unittest.cc",
     "ararat_protected_media_record_unittest.cc",
     "ararat_protected_media_renderer_unittest.cc",
+    "ararat_protected_media_store_unittest.mm",
   ]
   deps = [
     ":enabled_features",
