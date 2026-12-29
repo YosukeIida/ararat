@@ -2933,9 +2933,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             let cancellation: Cancellation
             if let data {
-                guard let device = try? JSONDecoder().decode(SavedPair.self, from: data).device else {
-                    throw invalid("Ararat couldn’t read the pending pairing on this Mac.")
-                }
+                let device = try decodeSyncRecord(SavedPair.self, from: data).device
                 if let pending {
                     let candidate = try SyncDeviceAction.restorePairingCredential(bytes: device).candidate()
                     guard try syncCandidateCode(candidate: candidate) == pending.map({ String(format: "%02x", $0) }).joined() else {
@@ -3161,7 +3159,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             emit(.status(status))
             return
         }
-        let saved = try JSONDecoder().decode(SavedPair.self, from: data)
+        let saved = try decodeSyncRecord(SavedPair.self, from: data)
         guard saved.replica else { throw invalid("Pending pairing credentials are unavailable.") }
         let deployment = SyncDeployment(origin: saved.origin, generation: saved.generation, operator: saved.operatorKey)
         let device = try SyncDeviceAction.restorePairingCredential(bytes: saved.device)

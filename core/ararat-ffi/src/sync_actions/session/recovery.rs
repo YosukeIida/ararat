@@ -40,8 +40,13 @@ impl Pending {
     }
 }
 
-fn decode(bytes: &[u8]) -> Result<Pending, CoreError> {
-    serde_json::from_slice(bytes).map_err(|_| invalid("Invalid recovery plan."))
+#[uniffi::export]
+pub fn unreadable_sync_message() -> String {
+    StoreError::unreadable_sync().0
+}
+
+fn decode(bytes: &[u8]) -> Result<Pending, StoreError> {
+    serde_json::from_slice(bytes).map_err(|_| StoreError::unreadable_sync())
 }
 
 fn encode(value: &impl serde::Serialize) -> Result<Vec<u8>, CoreError> {
@@ -51,7 +56,7 @@ fn encode(value: &impl serde::Serialize) -> Result<Vec<u8>, CoreError> {
 fn update(
     bytes: &[u8], platform: &dyn SyncPlatform, edit: impl FnOnce(&mut Pending),
 ) -> Result<Zeroizing<Vec<u8>>, StoreError> {
-    let mut saved = decode(bytes).map_err(|_| StoreError::new("Invalid recovery plan.".into()))?;
+    let mut saved = decode(bytes)?;
     edit(&mut saved);
     let next = Zeroizing::new(encode(&saved).map_err(|_| StoreError::new("Invalid recovery plan.".into()))?);
     platform.recovery_save(Some(bytes.to_vec()), next.to_vec())

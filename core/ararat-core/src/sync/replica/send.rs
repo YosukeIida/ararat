@@ -123,11 +123,11 @@ impl Image {
         let [_, generation, group, epoch, _, _] = tuple(&manifest.scope)?;
         let group = fixed(group)?;
         let epoch = natural(epoch)?;
-        if !client.matches_state(group, fixed(generation)?)
-            || digest(&public_key(&client.signing)) != self.pin.stored.local
-            || !(1..=128).contains(&size)
-        {
+        if !client.matches_state(group, fixed(generation)?) || !(1..=128).contains(&size) {
             return Err(invalid("Invalid replica session"));
+        }
+        if digest(&public_key(&client.signing)) != self.pin.stored.local {
+            return Err(Error::unreadable_sync());
         }
         Ok(Session {
             client,

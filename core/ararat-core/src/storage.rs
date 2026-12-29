@@ -90,6 +90,7 @@ pub enum StoreFailure {
     Http(u16, Option<u64>),
     DatabaseBusy,
     SyncDatabaseBusy,
+    DatabaseCorrupt,
     LocalStorage,
     SyncReview,
     GroupKeyChanged,
@@ -106,6 +107,19 @@ pub enum StoreFailure {
 pub struct StoreError(pub String, pub StoreFailure);
 
 impl StoreError {
+    const BACKUP: &'static str = "Keep a backup of this Mac and report the problem at github.com/YosukeIida/ararat/issues. Don’t include your recovery phrase.";
+
+    pub fn unreadable_sync() -> Self {
+        Self::new(format!("Ararat can’t read or verify this Mac’s saved sync data. Your spaces and tabs stay on this Mac. {}", Self::BACKUP))
+    }
+
+    fn sync_guidance(mut self) -> Self {
+        if self.1 == StoreFailure::DatabaseCorrupt {
+            self.0 = format!("Ararat can’t read this Mac’s workspace database, including its sync data. {}", Self::BACKUP);
+        }
+        self
+    }
+
     pub fn new(message: String) -> Self {
         Self(message, StoreFailure::Other)
     }
@@ -153,9 +167,10 @@ impl StoreError {
 
 impl From<rusqlite::Error> for StoreError {
     fn from(e: rusqlite::Error) -> Self {
-        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseCorrupt, DatabaseLocked, NotADatabase};
         let kind = match e.sqlite_error_code() {
             Some(DatabaseBusy | DatabaseLocked) => StoreFailure::DatabaseBusy,
+            Some(DatabaseCorrupt | NotADatabase) => StoreFailure::DatabaseCorrupt,
             Some(_) => StoreFailure::LocalStorage,
             None => StoreFailure::Other,
         };
@@ -325,7 +340,7 @@ impl Store {
             return Err(StoreError::new("Independent sync pins are required".into()));
         };
         self.flush()?;
-        run(db, pins)
+        run(db, pins).map_err(StoreError::sync_guidance)
     }
 
     fn refresh_replica_clear(&self) -> Result<(), StoreError> {
@@ -532,7 +547,7 @@ impl Store {
         if error.1 == StoreFailure::DatabaseBusy && self.replica_active() {
             error.1 = StoreFailure::SyncDatabaseBusy;
         }
-        error
+        error.sync_guidance()
     }
 
     pub(crate) fn sync_transaction<T: Send + 'static>(&self,

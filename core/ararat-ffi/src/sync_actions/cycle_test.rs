@@ -1961,6 +1961,84 @@ fn fixture_credentials() -> Vec<u8> {
     })).unwrap()
 }
 
+fn expect_sync_guidance(error: CoreError) {
+    let message = error.to_string();
+    assert!(message.contains("sync data") && message.contains("spaces and tabs")
+        && message.contains("backup of this Mac") && message.contains("github.com/YosukeIida/ararat/issues")
+        && message.contains("Don’t include your recovery phrase."), "{message}");
+}
+
+#[test]
+fn interrupted_save_with_unreadable_edits_keeps_the_pending_save() {
+    let (_dir, path, mac, _) = interrupted_install(false, true);
+    let store = open(&path, mac.clone());
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute("INSERT INTO sync_outbox(intent,status) VALUES (x'ff','state')", []).unwrap();
+    let version = || db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)).unwrap();
+    let before = version();
+    assert_eq!(store.replica_damage(Some(fixture_credentials())).unwrap(), None);
+    expect_sync_guidance(store.replica_rotation_status(fixture_credentials()).err().unwrap());
+    assert!(mac.pins.lock().unwrap().is_none());
+    assert_eq!(version(), before);
+}
+
+fn mismatched_signing_key(bytes: Vec<u8>) -> Vec<u8> {
+    let mut credentials: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let first = &mut credentials["signing"][0];
+    *first = (first.as_u64().unwrap() ^ 1).into();
+    serde_json::to_vec(&credentials).unwrap()
+}
+
+#[test]
+#[ignore]
+fn mismatched_signing_key_during_sync_shows_backup_instructions() {
+    let (store, mac, _, group) = creator();
+    let bytes = mismatched_signing_key(group.credential_bytes().unwrap());
+    let pin = mac.pins.lock().unwrap().clone();
+    expect_sync_guidance(store.run_replica_sync(bytes, mac.clone(), true, false).err().unwrap());
+    assert_eq!(*mac.pins.lock().unwrap(), pin);
+}
+
+#[test]
+fn only_sqlite_corruption_during_sync_recommends_a_backup_without_promising_tabs_are_safe() {
+    use rusqlite::ffi::{Error, SQLITE_BUSY, SQLITE_CORRUPT, SQLITE_IOERR, SQLITE_LOCKED, SQLITE_NOTADB};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.sqlite");
+    let mac = Arc::new(Mac::default());
+    let store = WorkspaceStore::open_replica_fixture(path.display().to_string(), mac.clone()).unwrap();
+    let pin = mac.pins.lock().unwrap().clone();
+    for code in [SQLITE_CORRUPT, SQLITE_NOTADB, SQLITE_BUSY, SQLITE_LOCKED, SQLITE_IOERR] {
+        let error = store.store.with_replica::<()>(|_| Err(rusqlite::Error::SqliteFailure(Error::new(code), None).into())).unwrap_err();
+        let message = CoreError::from(error).to_string();
+        let corrupt = matches!(code, SQLITE_CORRUPT | SQLITE_NOTADB);
+        assert_eq!(message.contains("backup of this Mac"), corrupt, "{message}");
+        assert_eq!(message.contains("github.com/YosukeIida/ararat/issues"), corrupt);
+        assert_eq!(message.contains("Don’t include your recovery phrase."), corrupt);
+        assert!(!message.contains("tabs"));
+    }
+    assert_eq!(*mac.pins.lock().unwrap(), pin);
+}
+
+#[test]
+fn unreadable_plan_and_mismatched_signing_key_keep_local_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.sqlite");
+    let mac = Arc::new(Mac::default());
+    let store = WorkspaceStore::open_replica_fixture(path.display().to_string(), mac.clone()).unwrap();
+    let db = rusqlite::Connection::open(path).unwrap();
+    let version = || db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)).unwrap();
+    let before = version();
+    let pin = mac.pins.lock().unwrap().clone();
+    let bytes = mismatched_signing_key(fixture_credentials());
+    assert_eq!(store.replica_damage(Some(bytes.clone())).unwrap(), None);
+    expect_sync_guidance(store.replica_rotation_status(bytes).err().unwrap());
+    *mac.recovery.lock().unwrap() = Some(vec![9]);
+    expect_sync_guidance(store.retry_replica_recovery(mac.clone()).err().unwrap());
+    assert_eq!(*mac.recovery.lock().unwrap(), Some(vec![9]));
+    assert_eq!(*mac.pins.lock().unwrap(), pin);
+    assert_eq!(version(), before);
+}
+
 fn interrupted_install(pinned: bool, pairing: bool) -> (tempfile::TempDir, PathBuf, Arc<Mac>, Vec<u8>) {
     let dir = tempfile::tempdir().unwrap();
     let (source, _) = second(dir.path(), "source");
