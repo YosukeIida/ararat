@@ -11,13 +11,13 @@ Chromeは chrome/browser/sessions/session_service_base.cc:290–317 で既定パ
 Araratは engine/patches/ararat/browser-window-factory.patch:26–27 で標準の復元を無効にしている．従来は独自の履歴から復元する際に名前空間の引数に nullptr を渡していた．
 
 - engine/ararat/ararat_tab_history.mm:48–66 と engine/ararat/ararat_history_files.cc:174–181,228–245 は，選択中の履歴エントリの extended_info_map にIDを保存する．プロファイルとitem IDごとの既存ファイルを使うため，DB移行は不要で，IDはRustにも同期先にも渡らない．旧ファイルの履歴はそのまま読める．
-- core/ararat-ffi/src/lib.rs の session_storage_rows と macos/Sources/Ararat/main.swift:12213–12221 は，対象のプロファイルで復元できるitem IDとURLを返す．Archive配下のタブは除く．削除が未完了でも，削除要求の後に戻したタブは復元対象に含める．engine/ararat/ararat_tab_history.mm はプロファイルを読み込むたびに全対象の履歴を同じキューで読み，収集完了後にだけ掃除を開始する．世代ファイルの読み書きや古い履歴の整理に失敗した場合は掃除を見送り，次回の起動時に再収集する．
+- core/ararat-ffi/src/lib.rs の session_storage_rows と macos/Sources/Ararat/main.swift:12213–12221 は，対象のプロファイルで復元できるitem IDとURLを返す．Archive配下のタブは除く．削除が未完了でも，削除要求の後に戻したタブは復元対象に含める．engine/ararat/ararat_tab_history.mm はプロファイルを読み込むたびに全対象の履歴を同じキューで読み，収集完了後にだけ掃除を開始する．TASK-314 では，余分なファイルを削除できなくても ID の保存と掃除を続ける．世代ファイルの読み書きや履歴ディレクトリの列挙に失敗した場合，または履歴の候補を読み取れず削除もできなかった場合は，復元対象を特定できないため掃除を見送る．
 - core/ararat-core/src/live.rs:245–264 と macos/Sources/AraratKit/EngineAdapter.swift:820,2245–2265 を経て，engine/ararat/ararat_window_host.mm:4944,5011–5015 が履歴とハンドルを渡す．engine/ararat/ararat_session_storage.h:22–57 はプロファイル，item ID，保存IDの一致と参照数を確認する．別のWebContentsが使っている場合，IDがない場合，重複や破損がある場合は空で開く．同ファイル:59–71 が削除と終了時の保持を扱う．WebContentsの置換は engine/ararat/ararat_window_host.mm:5260 と engine/ararat/ararat_tab_history.mm:341–346 で追跡する．
 - core/ararat-core/src/edit.rs:1778,1849–1883 の削除要求は engine/ararat/ararat_tab_history.mm:131 でハンドルを解放する．Chromiumの ContentPlatformSpecificTabData に参照を残すと，閉じた後も領域が残る．Araratが管理するハンドルはその参照から外した．macos/Sources/Ararat/main.swift:2721–2747,2968 の再オープンでは元のIDを渡さない．
 
 ## 消去とサービス再接続
 
-このMacでArchiveに移すと，finish_listed_item は HistoryPurge を作り，戻る・進むの履歴ファイルとsessionStorageを削除対象にする．同期でArchiveへの移動を受信した場合も同じ範囲を削除する．以前は受信時にページだけを閉じていたため，開き直すと以前の履歴とsessionStorageが復元されていた．core/ararat-core/src/sync/store.rs の cleanup_removed_items はツリーの修復後に受信前と比較し，スペースの削除でArchiveに移った場合も受信と同じトランザクションで削除要求を保存する．プロファイル変更時は移動元だけを対象とする．
+このMacでArchiveに移すと，finish_listed_item は HistoryPurge を作り，戻る・進むの履歴ファイルとsessionStorageを削除対象にする．同期でArchiveへの移動を受信した場合も同じ範囲を削除する．以前は受信時にページだけを閉じていたため，開き直すと以前の履歴とsessionStorageが復元されていた．core/ararat-core/src/sync/store.rs の cleanup_item_state_after_merge はツリーの修復後に受信前と比較し，スペースの削除でArchiveに移った場合も受信と同じトランザクションで削除要求を保存する．プロファイル変更時は移動元だけを対象とする．
 
 以下のChromiumの行番号は159にTASK-307を適用した時点のもの．
 
