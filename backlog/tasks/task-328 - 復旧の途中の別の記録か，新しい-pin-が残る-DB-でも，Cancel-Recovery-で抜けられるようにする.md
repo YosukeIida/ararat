@@ -4,7 +4,7 @@ title: 復旧の途中の別の記録か，新しい pin が残る DB でも，C
 status: In Progress
 assignee: []
 created_date: '2026-12-29T18:27:12Z'
-updated_date: '2026-12-29T20:40:26Z'
+updated_date: '2026-12-29T21:28:28Z'
 labels: []
 dependencies: []
 priority: low
@@ -21,3 +21,9 @@ TASK-321 のレビュー（reports/cancel-recovery-review-final.txt の「task �
 <!-- AC:BEGIN -->
 - [ ] #1 どちらの状態からも，画面の操作で抜けられるか，抜けられない理由と次の操作が画面に出る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+直した（67b890948，試験 c7fe23469，branch pstack/cancel-recovery-journal-review/work）．レビュー（reports/cancel-recovery-journal-review-final.txt）合格，中継の復旧の試験 177 件と Swift の同期・復旧の試験 284 件合格．画面の文 2 点を直してから統合する
+<!-- SECTION:NOTES:END -->
