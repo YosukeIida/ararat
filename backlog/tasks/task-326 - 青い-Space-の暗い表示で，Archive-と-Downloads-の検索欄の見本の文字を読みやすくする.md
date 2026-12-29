@@ -4,7 +4,7 @@ title: 青い Space の暗い表示で，Archive と Downloads の検索欄の�
 status: Review
 assignee: []
 created_date: '2026-12-29T16:31:40Z'
-updated_date: '2026-12-29T17:58:42Z'
+updated_date: '2026-12-29T21:08:21Z'
 labels: []
 dependencies: []
 priority: low
@@ -26,4 +26,6 @@ TASK-323 の残り．実際のアプリの確認（reports/upgrade-0020-final.tx
 
 <!-- SECTION:NOTES:BEGIN -->
 commit 6ab4736c1．暗い表示の欄だけ不透明にした．直す前 黄 2.0，緑 2.4，青 3.3，赤 3.6 → 4.9．明るい表示は 6.0 で変えていない．次の束に入れる
+
+実際のアプリでの確認に合格（0.0.21 の候補，reports/upgrade-0021-final.txt．321 は中継の試験で確認）
 <!-- SECTION:NOTES:END -->

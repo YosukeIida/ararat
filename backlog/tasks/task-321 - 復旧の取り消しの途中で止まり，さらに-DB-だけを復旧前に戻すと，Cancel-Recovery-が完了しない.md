@@ -4,7 +4,7 @@ title: 復旧の取り消しの途中で止まり，さらに DB だけを復旧
 status: Review
 assignee: []
 created_date: '2026-12-29T04:31:51Z'
-updated_date: '2026-12-29T19:17:33Z'
+updated_date: '2026-12-29T21:08:21Z'
 labels: []
 dependencies: []
 priority: low
@@ -28,4 +28,6 @@ TASK-313 の最後のレビュー（reports/low-fixes-final-review-final.txt）�
 1 行の直し（75f9e599f）は，グループが退役済みの時しか抜けられないとレビューで分かった（reports/cancel-recovery-review-final.txt）．除外は署名済みの名簿で検証した後にだけ保存され，外された鍵は再登録できないので，条件を「除外も退役も検証できない時は，鍵と計画を残す」に改めて直し直す（cancel-recovery-removed）
 
 直し直した（d865d84a5，試験 15c40cde0）．除外を署名済みの名簿で検証済みなら，グループが残っていても Cancel と Resume のどちらでも抜けられる．レビュー 2 回目（reports/cancel-recovery-review-2-final.txt）合格，中継の復旧の試験 175 件合格．pstack/batch-021/work に合流
+
+実際のアプリでの確認に合格（0.0.21 の候補，reports/upgrade-0021-final.txt．321 は中継の試験で確認）
 <!-- SECTION:NOTES:END -->

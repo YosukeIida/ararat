@@ -4,7 +4,7 @@ title: 履歴を消した後に複製したタブでも，sessionStorage を写�
 status: Review
 assignee: []
 created_date: '2026-12-29T14:02:12Z'
-updated_date: '2026-12-29T19:58:52Z'
+updated_date: '2026-12-29T21:08:21Z'
 labels: []
 dependencies: []
 priority: low
@@ -30,4 +30,6 @@ TASK-312 のレビュー（reports/duplicate-storage-review-final.txt）から�
 消し残し 2 つも直した（レビュー reports/cleared-storage-review-final.txt）．pstack/batch-021/work に合流．エンジンの試験を実行中
 
 エンジンの試験: Ararat の分は全部合格（SessionStorage ほか，HistoryFiles 27）．「すべてのサイト」の画面の消去は，元の Chrome と同じく sessionStorage を対象にしない（docs/reviews/2026-12-29-session-storage.ja.md）．一覧に足す案は，消したサイトが一覧に残るので外した
+
+実際のアプリでの確認に合格（0.0.21 の候補，reports/upgrade-0021-final.txt．321 は中継の試験で確認）
 <!-- SECTION:NOTES:END -->
