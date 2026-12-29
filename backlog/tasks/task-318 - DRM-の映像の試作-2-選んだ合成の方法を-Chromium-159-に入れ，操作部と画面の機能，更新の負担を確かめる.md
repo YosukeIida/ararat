@@ -1,0 +1,45 @@
+---
+id: TASK-318
+title: 'DRM の映像の試作 2: 選んだ合成の方法を Chromium 159 に入れ，操作部と画面の機能，更新の負担を確かめる'
+status: To Do
+assignee: []
+created_date: '2026-12-28T21:28:13Z'
+updated_date: '2026-12-28T21:29:14Z'
+labels: []
+dependencies:
+  - TASK-317
+references:
+  - reports/2026-12-29-drm-video/fable.md
+  - reports/2026-12-29-drm-video/codex.txt
+priority: medium
+ordinal: 324000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+決定 decision-002 の 2 つ目の試作．owner が承認した（2026-12-29）．試作 1 で選んだ合成の方法を Chromium 159 に入れ，ページの video の再生を WebKit に中継する．専用の branch で行い，develop には入れない．機能は既定で無効にする．
+
+素材は手元の暗号化なしの映像だけを使う．配信サービスには接続しない．
+
+分かっている事（ソースを読んだだけで，未実行）:
+- B を選んだ時も viz の patch が要る．159 は映像の穴を白で塗る（skia_renderer.cc:1719-1727，2933-2941）．
+- Mac の Dolby Vision と E-AC-3 は既定で無効（media_options.gni:73-75，97-98）．有効にしても，isTypeSupported，MediaCapabilities，key system の答えは別に直す必要がある．
+- Prime Video は MSE ではなく HLS を直接渡すので，Spotify の経路に近い．MSE のサービスとは入口が違う．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 MSE の映像を WebKit に中継し，再生，一時停止，シーク，画質の切り替えがページの中でできる
+- [ ] #2 字幕と操作ボタンが映像の上に出て，スクロール，分割表示，タブの切り替え，全画面，ピクチャーインピクチャーで映像の位置が合う．ずれは frame 数で示す
+- [ ] #3 4K と HDR10，Dolby Vision，E-AC-3 の結果を，試作 1 の値と比べて示す
+- [ ] #4 isTypeSupported と decodingInfo の答えを Safari の答えと並べ，対象外のページの答えが変わらない事を試験で示す
+- [ ] #5 映像のために増えた Chromium の patch の数，ファイル数，行数と，別の版のソースに当てた時に当たらない数を示す
+- [ ] #6 続けるか，止めるかの勧めを記録に残す．その後は，配信サービスで試す前に owner に聞く
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-29: 317 の結論（A か B か，進めないか）を待つ．Spotify の段階 4 と 5 が済んだ code を土台にする
+<!-- SECTION:NOTES:END -->

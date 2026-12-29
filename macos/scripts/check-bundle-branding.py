@@ -96,6 +96,7 @@ def check_locale_packs(resources, engine_out):
 
     messages = runpy.run_path(str(REPO / "engine/scripts/product-branding-strings.py"))["MESSAGES"]
     names = {name for parts in messages.values() for group in parts.values() for name in group}
+    names.add("IDS_PREFERENCES_CORRUPT_ERROR")
     manifests = (
         "chrome/branded_strings_en-US.pak.info",
         "components/strings/components_branded_strings_en-US.pak.info",
@@ -117,6 +118,8 @@ def check_locale_packs(resources, engine_out):
             if name == "IDS_VERSION_UI_LICENSE":
                 value, credits = re.subn(PROJECT_CREDIT, "", value, count=1)
                 require(credits == 1, f"{path}: missing upstream project link in {resource_id}")
+            if name == "IDS_SAFETY_CHECK_EXTENSIONS_POLICY_VIOLATION":
+                value = value.replace("Chrome Web Store" if locale == "en" else "Chrome ウェブストア", "")
             require(value and not re.search(r"\b(?:Chromium|Chrome)\b", value, re.IGNORECASE),
                     f"{path}: wrong product name in {name} ({resource_id})")
             if locale == "en" or name in ("IDS_SETTINGS_ABOUT_PROGRAM", "IDS_SHORT_PRODUCT_NAME"):

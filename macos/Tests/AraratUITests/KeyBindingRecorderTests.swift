@@ -648,6 +648,7 @@ func leavingTheRecorderCancelsTheRecordingAndKeysReachTheSearchField() async thr
         detail.layoutSubtreeIfNeeded()
         return bindingDescendants(detail).compactMap { $0 as? NSTextField }.first {
             $0.accessibilityLabel() == "Search shortcuts" || $0.placeholderString == "Search"
+                || $0.placeholderAttributedString?.string == "Search"
         }
     }
     func focusedSearchEditor() -> NSTextView? {

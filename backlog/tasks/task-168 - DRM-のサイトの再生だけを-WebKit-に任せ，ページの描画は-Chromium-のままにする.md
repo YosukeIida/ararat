@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-28T21:21:53Z'
+updated_date: '2026-12-29T03:34:16Z'
 labels: []
 dependencies: []
 priority: medium
@@ -126,4 +126,24 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-29: 段階 4 の code を pstack/protected-media/work に合流（3ad681669）し，エンジンの build と試験を流している．その後，別の系統のレビュー
 
 2026-12-29: 段階 4 が届いた（ba96d7ee6．Rust 1,420 件合格）．レビュー中（protected-media-store-review，Claude xhigh）．エンジンの build と試験も進行中
+
+2026-12-29: 映像の方針を owner が決めた（decision-002）: ページは Chromium のまま，再生だけを WebKit に中継する．WebKit のページは，利用者が選ぶ予備．試作 317 → 318 の分だけ，映像の実装の保留を解いた．配信サービスでの確認と，develop に製品の code を入れる事は含まない
+
+2026-12-29: 段階 4 のレビュー: 消しすぎる道は無し．止める指摘 1（無効の起動で Local State が壊れると，表示なしで残る）と，待つ上限など 3 件 → protected-media-store-2．段階 5 → protected-media-settings（どちらも Codex xhigh）．「全部消す」は Preview より先に入れる
+
+2026-12-29: 段階 5 が届いた（protected-media-settings，9de6d71cc）．Settings › Websites に「Play Spotify with the macOS player」（既定は無効，再起動で反映，同期しない），理由 8 つの通知，Site controls，全部消す操作．Swift を流している．エンジンの試験と画面の写しは，段階 4 の仕上げと合わせてから
+
+2026-12-29: 段階 4 の仕上げが届いた（protected-media-store-2，835f6cc64）．レビューの 4 件を直し，待つ上限（起動 5 秒，消去と削除 30 秒）を付けた．段階 5 と合わせて build と試験へ．残り: VM の vm-media-store.sh（ディスクに曲の区間が残るかを含む），直しの再レビュー，段階 5 のレビュー，画面の写し
+
+2026-12-29: 段階 4 の直しと段階 5 のレビュー（reports/protected-media-review-5-final.txt）: 消し残しを成功と見せる道，消しすぎる道，無効の人への影響は無し．止める指摘は画面の文の 2 件（プロキシの勧め，消した後の表示）→ protected-media-notices（Codex xhigh）
+
+2026-12-29: 画面の文と通知の直しが届き（7d54cead7），段階 4 と 5 が pstack/protected-media/work（ba0231e32，0.0.17 の束を含む）にそろった．エンジンの build と試験，Swift 全件を実行中．次: VM の vm-media-store.sh と画面の写し → owner に見せる
+
+2026-12-29: **VM の確認で不合格**: 再生していない状態の Clear All と，プロファイルの削除の途中で終わった後の起動で，アプリが落ちる（WebKit の初期化が無い）．再生の直後の削除は「使用中」で失敗する．直しの案は VM で全ケース合格 → protected-media-store-3（Codex xhigh）．曲の区間はディスクに残らなかった．画面の写し: data/protected-vm/shots/
+
+2026-12-29: 落ちる問題の直しが届いた（9504069f7）．WebKit を使う前に WKPreferences を main thread で 1 つ作り（公開のソースで，RunLoop の初期化がここで行われる事を確認），使用中の data store は 100 ms ごとに期限までやり直す．検査が終わらない「準備で停止」は原因が未確定で，記録を足した．pstack/protected-media/work に合流．build，試験，VM の全ケースのやり直しは，0.0.17 の計測と全検査の後
+
+2026-12-29: 2 つの直しと 0.0.17 との合流のレビュー（reports/protected-media-review-6-final.txt）: Preview に入れてよい．止める指摘なし．段階 3 のやり直しは不要．残りの指摘（譲った要素の位置，消去の期限）→ protected-media-position（Codex xhigh）．**段階 6 で owner に確かめてもらう物に足す: 曲送り，自然に次の曲へ進む時，「前の曲」で先頭に戻る時**
+
+2026-12-29: **VM のやり直しが合格**（protected-media-vm-2，d889d0023 の候補）: 21 ケースを元の台本のまま 1 回で合格，画面からの Clear All 6 回と起動 22 回で落ちた事は 0 回，曲の区間はディスクに残らない，0.0.17 からの更新で失われた物は無し，無効のままなら WebKit の process は 0．検査の「準備で停止」は，異常終了の後に macOS が出す画面が原因（TASK-320）．その後に合流した消去の順番の直しは，0.0.18 の候補で確かめる
 <!-- SECTION:NOTES:END -->

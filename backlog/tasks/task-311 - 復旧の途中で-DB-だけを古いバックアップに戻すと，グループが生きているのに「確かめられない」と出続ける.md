@@ -1,10 +1,10 @@
 ---
 id: TASK-311
 title: 復旧の途中で DB だけを古いバックアップに戻すと，グループが生きているのに「確かめられない」と出続ける
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-28T16:01:32Z'
-updated_date: '2026-12-28T17:34:23Z'
+updated_date: '2026-12-29T02:44:03Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,7 +19,7 @@ TASK-306 のレビュー（reports/recovery-approval-review-final.txt）から�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 この状態で，続けるか取り消すかができる，または次にする事が画面で分かる
+- [x] #1 この状態で，続けるか取り消すかができる，または次にする事が画面で分かる
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -34,4 +34,6 @@ TASK-306 のレビュー（reports/recovery-approval-review-final.txt）から�
 2026-12-29: レビューの 2 件の直しが届いた（recovery-last-exits-2，d51321c53．Rust 1,636 件合格）．直した差分の再レビュー中（recovery-last-review-2，Claude medium）
 
 2026-12-29: 再レビューは統合してよい（中継の 9 件と，core・ffi の復旧の試験が合格）．0.0.17 の束に入れた．さらにまれな 1 件は TASK-313．残り: Swift の SyncStatusTests と，束の全試験・全検査
+
+2026-12-29: ��中継の restored_approval_on_previous_member ほかで確認．退役が重なる場合は TASK-313
 <!-- SECTION:NOTES:END -->

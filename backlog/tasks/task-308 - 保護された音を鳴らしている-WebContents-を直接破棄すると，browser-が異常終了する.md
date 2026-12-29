@@ -1,10 +1,10 @@
 ---
 id: TASK-308
 title: 保護された音を鳴らしている WebContents を直接破棄すると，browser が異常終了する
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-28T15:33:47Z'
-updated_date: '2026-12-28T20:58:46Z'
+updated_date: '2026-12-28T21:57:05Z'
 labels: []
 dependencies: []
 priority: medium
@@ -19,7 +19,7 @@ TASK-168 の unit test で見つかった．製品のタブを閉じる操作で
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 タブ，窓，Space，プロファイルを閉じる操作のどれでも，鳴っている間に異常終了しない
+- [x] #1 タブ，窓，Space，プロファイルを閉じる操作のどれでも，鳴っている間に異常終了しない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -28,4 +28,6 @@ TASK-168 の unit test で見つかった．製品のタブを閉じる操作で
 2026-12-29: 機能を製品に入れる事が決まったので Medium に上げ，protected-media-destroy（Codex xhigh）に出した
 
 2026-12-29: 直しが届いた（8e1fc8267，製品 5 行）．WebContentsDestroyed で，音の監視役が生きている間に再生を終える．タブ，窓，プロファイルを閉じる普通の操作でも起こりえた（code で確認）．pstack/protected-media/work に合流．build と試験を親が流している
+
+2026-12-29: 鳴らしたまま閉じる試験を含むエンジンの試験が合格（unit 91，browser の既存と新しい物）
 <!-- SECTION:NOTES:END -->

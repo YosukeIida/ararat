@@ -306,3 +306,37 @@ func automaticPictureInPictureUsesEnginePermissionRow() throws {
         NSRect(x: 135, y: 16, width: 111, height: 48),
     ])
 }
+
+@Test @MainActor
+func siteControlsShowsFullPermissionNamesAt262Points() throws {
+    let types = [
+        "geolocation", "geolocation-with-options", "media-stream-camera", "camera-pan-tilt-zoom",
+        "media-stream-mic", "sensors", "notifications", "javascript", "images", "popups",
+        "window-placement", "subresource-filter", "background-sync", "sound", "automatic-downloads",
+        "protected-media-identifier", "midi-sysex", "clipboard", "nfc-devices", "usb-guard",
+        "hid-guard", "serial-guard", "file-system-write-guard", "local-fonts", "bluetooth-guard",
+        "bluetooth-scanning", "hand-tracking", "vr", "ar", "idle-detection", "webid-api",
+        "auto-picture-in-picture", "captured-surface-control", "automatic-fullscreen", "keyboard-lock",
+        "pointer-lock", "web-app-installation", "web-printing", "local-network", "loopback-network",
+        "storage-access", "cookies", "fullscreen", "midi", "payment-handler", "serial", "usb", "hid",
+    ]
+    func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+    for type in types {
+        let state = try #require(SiteState(["document": "1", "origin": "https://example.org",
+                                            "security": "secure", "permissions": [permissionRow(type: type)]]))
+        let content = SiteControlsContent(model: state, includesFullPage: true)
+        content.setFrameSize(content.preferredSize)
+        content.layoutSubtreeIfNeeded()
+        #expect(content.bounds.width == 262)
+        let row = try #require(content.checkPermissionRows.first)
+        let label = try #require(views(content).compactMap { $0 as? NSTextField }.first { $0.stringValue == row.name })
+        let frame = content.convert(label.bounds, from: label)
+        let full = NSTextField(wrappingLabelWithString: row.name)
+        full.font = label.font
+        full.preferredMaxLayoutWidth = frame.width
+        #expect(frame.height >= full.intrinsicContentSize.height, "Missing text in \(row.name)")
+        #expect(frame.maxX <= row.frame.minX)
+        #expect(row.frame.maxX <= 262 - 16)
+        #expect(frame.maxY <= content.footerFrame.minY)
+    }
+}
