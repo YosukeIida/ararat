@@ -4,7 +4,7 @@ title: 履歴の世代ファイルの失敗が続く間，使われない sessio
 status: Review
 assignee: []
 created_date: '2026-12-28T18:28:55Z'
-updated_date: '2026-12-29T04:31:54Z'
+updated_date: '2026-12-29T06:33:08Z'
 labels: []
 dependencies: []
 priority: low
@@ -37,4 +37,6 @@ TASK-310 の再レビュー（reports/session-storage-review-2-final.txt の後�
 2026-12-29: 止める指摘 3 件を直した（2ef25461e，構文検査は合格）．0.0.19 の束（pstack/batch-019/work）に合流し，エンジンの試験を流している．通ったらもう 1 度レビュー
 
 2026-12-29: 最後のレビュー（reports/low-fixes-final-review-final.txt）で統合してよい．history_files_unittests 27 件合格．0.0.19 の束に合流済み
+
+2026-12-29: sessionStorage の browser test 20 段階も合格．残り: 0.0.19 の束の全件と公開
 <!-- SECTION:NOTES:END -->

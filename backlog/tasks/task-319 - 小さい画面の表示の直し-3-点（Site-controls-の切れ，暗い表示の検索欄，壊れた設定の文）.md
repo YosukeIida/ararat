@@ -4,7 +4,7 @@ title: 小さい画面の表示の直し 3 点（Site controls の切れ，暗�
 status: In Progress
 assignee: []
 created_date: '2026-12-29T00:07:08Z'
-updated_date: '2026-12-29T03:52:52Z'
+updated_date: '2026-12-29T06:33:08Z'
 labels: []
 dependencies: []
 priority: low
@@ -28,4 +28,6 @@ TASK-168 の VM の確認（data/protected-vm/shots/）で見つかった．前�
 2026-12-29: owner の「Low のものについても取り組み始めて良い」に基づき，Codex（small-screens，medium）に出した．0.0.18 の Preview には入れない
 
 2026-12-29: 直しが届いた（e89ebcc14）．差分は確認済み．試験の期待 2 か所を親が直し，Swift の全件を流し直し中．画面とエンジンの文字列の確認は 0.0.19 の束で
+
+2026-12-29: 0.0.19 の束の Swift 全件 1,699 件合格．残り: 画面の写し
 <!-- SECTION:NOTES:END -->

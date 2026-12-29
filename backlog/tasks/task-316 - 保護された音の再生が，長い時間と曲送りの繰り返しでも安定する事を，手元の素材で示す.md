@@ -1,10 +1,10 @@
 ---
 id: TASK-316
 title: 保護された音の再生が，長い時間と曲送りの繰り返しでも安定する事を，手元の素材で示す
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-28T19:52:16Z'
-updated_date: '2026-12-29T03:12:16Z'
+updated_date: '2026-12-29T06:33:07Z'
 labels: []
 dependencies: []
 priority: medium
@@ -43,4 +43,6 @@ owner の依頼（2026-12-29，t27t 経由）: Spotify が安定して再生で�
 2026-12-29: 直しが届いた（13a799a2d）．次の曲に譲った時，前の要素をエラーでなく一時停止にして部品を放す．もう 1 度 play() すると，止めた位置から再開する．pstack/protected-media/work に合流．build と試験は，0.0.17 の起動時間の計測の後に親が流す
 
 2026-12-29: 直した後の 500 回: renderer は 20.9 MiB で落ち着き（直す前 51.2），前の要素は 0 個，傾き 0.002 MiB/回（普通の音と同じ）．エンジンの試験の全件を 3 回続けて流した結果も記録（b7ipf3o5g）．記録: data/protected-stability/．残り: 0.0.18 の公開
+
+2026-12-29: 0.0.18-preview.1 で公開した（9d54f58ae）
 <!-- SECTION:NOTES:END -->
