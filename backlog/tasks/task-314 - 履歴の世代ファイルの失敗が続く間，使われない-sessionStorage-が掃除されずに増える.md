@@ -4,7 +4,7 @@ title: 履歴の世代ファイルの失敗が続く間，使われない sessio
 status: In Progress
 assignee: []
 created_date: '2026-12-28T18:28:55Z'
-updated_date: '2026-12-29T03:35:28Z'
+updated_date: '2026-12-29T03:52:51Z'
 labels: []
 dependencies: []
 priority: low
@@ -27,4 +27,6 @@ TASK-310 の再レビュー（reports/session-storage-review-2-final.txt の後�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-29: owner の「Low のものについても取り組み始めて良い」に基づき，Codex（history-cleanup，medium）に出した．0.0.18 の Preview には入れない
+
+2026-12-29: 直しが届いた（9db64a1b3，Rust 1,422 合格）．データの消し方に関わるので，Claude（history-cleanup-review）がレビュー中．エンジンの試験は 0.0.18 の全検査の後
 <!-- SECTION:NOTES:END -->
