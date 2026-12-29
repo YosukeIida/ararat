@@ -1,26 +1,14 @@
---- a/content/public/browser/dom_storage_context.h
-+++ b/content/public/browser/dom_storage_context.h
-@@ -29,4 +29,7 @@
-   using GetSessionStorageUsageCallback =
-       base::OnceCallback<void(const std::vector<SessionStorageUsageInfo>&)>;
-+  using SessionStorageMatcher = base::RepeatingCallback<bool(const blink::StorageKey&)>;
-+  virtual void DeleteMatchingSessionStorage(SessionStorageMatcher matcher,
-+                                            base::OnceClosure callback) = 0;
-   virtual void GetSessionStorageUsage(GetSessionStorageUsageCallback callback) = 0;
-
 --- a/content/browser/dom_storage/dom_storage_context_wrapper.h
 +++ b/content/browser/dom_storage/dom_storage_context_wrapper.h
-@@ -80,4 +80,9 @@
+@@ -79,4 +79,7 @@
+   void PerformLocalStorageCleanup(base::OnceClosure callback);
    void PerformSessionStorageCleanup(base::OnceClosure callback);
-
 +  void BeginSessionStorageClear() { ++session_storage_clears_; }
 +  void EndSessionStorageClear() { --session_storage_clears_; }
 +  bool IsClearingSessionStorage() const { return session_storage_clears_ != 0; }
-+  void DeleteMatchingSessionStorage(SessionStorageMatcher matcher,
-+                                    base::OnceClosure callback) override;
-   void GetSessionStorageUsage(GetSessionStorageUsageCallback callback) override;
 
-@@ -196,4 +201,5 @@
+   void GetSessionStorageUsage(GetSessionStorageUsageCallback callback) override;
+@@ -196,4 +199,5 @@
    std::optional<storage::StoragePolicyObserver> storage_policy_observer_;
    bool scavenging_started_ = false;
 +  size_t session_storage_clears_ = 0;
@@ -28,77 +16,58 @@
 
 --- a/content/browser/storage_partition_impl.cc
 +++ b/content/browser/storage_partition_impl.cc
-@@ -474,4 +474,8 @@
-   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
-
-+  dom_storage_context->BeginSessionStorageClear();
-+  callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-+      base::BindOnce(&DOMStorageContextWrapper::EndSessionStorageClear,
-+                     dom_storage_context).Then(std::move(callback)));
-   dom_storage_context->GetSessionStorageUsage(
-       base::BindOnce(&OnSessionStorageUsageInfo, dom_storage_context,
-@@ -944,4 +948,10 @@
-
- }  // namespace
-+
-+void DOMStorageContextWrapper::DeleteMatchingSessionStorage(
-+    SessionStorageMatcher matcher, base::OnceClosure callback) {
-+  ClearSessionStorage(base::WrapRefCounted(this), std::move(matcher), false,
-+                      std::move(callback));
-+}
-
- // Static.
-@@ -3182,6 +3192,5 @@
+@@ -3179,8 +3179,11 @@
+     // TODO(crbug.com/41457196): Sometimes SessionStorage fails to call its
+     // callback. Figure out why.
++    dom_storage_context->BeginSessionStorageClear();
+     ClearSessionStorage(
          base::WrapRefCounted(dom_storage_context), generic_filter,
          perform_storage_cleanup,
--        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+         mojo::WrapCallbackWithDefaultInvokeIfNotRun(
 -            CreateTaskCompletionClosure(TracingDataType::kSessionStorage)));
-+        CreateTaskCompletionClosure(TracingDataType::kSessionStorage));
++            base::BindOnce(&DOMStorageContextWrapper::EndSessionStorageClear,
++                           base::WrapRefCounted(dom_storage_context))
++                .Then(CreateTaskCompletionClosure(TracingDataType::kSessionStorage))));
    }
-
 --- a/components/browsing_data/content/browsing_data_model.cc
 +++ b/components/browsing_data/content/browsing_data_model.cc
-@@ -201,4 +201,5 @@
-   void BackendFinished();
-
-+  std::set<blink::StorageKey> session_keys_;
-   bool removing_ = false;
-   base::OnceClosure completed_;
-@@ -263,6 +264,5 @@
+@@ -263,6 +263,9 @@
      const content::SessionStorageUsageInfo& session_storage_usage_info) {
-   if (types.Has(BrowsingDataModel::StorageType::kSessionStorage)) {
+-  if (types.Has(BrowsingDataModel::StorageType::kSessionStorage)) {
 -    helper->storage_partition_->GetDOMStorageContext()->DeleteSessionStorage(
 -        session_storage_usage_info, helper->GetCompleteCallback());
-+    helper->session_keys_.insert(session_storage_usage_info.storage_key);
++  const auto& key = session_storage_usage_info.storage_key;
++  if (types.Has(BrowsingDataModel::StorageType::kSessionStorage) &&
++      !key.origin().opaque()) {
++    helper->storage_partition_->ClearData(
++        content::StoragePartition::REMOVE_DATA_MASK_LOCAL_STORAGE, key,
++        base::Time(), base::Time::Max(), helper->GetCompleteCallback());
    }
  }
-@@ -353,4 +353,11 @@
-   }
-
-+  if (!session_keys_.empty()) {
-+    storage_partition_->GetDOMStorageContext()->DeleteMatchingSessionStorage(
-+        base::BindRepeating([](const std::set<blink::StorageKey>& keys,
-+                               const blink::StorageKey& key) { return keys.contains(key); },
-+                            std::move(session_keys_)),
-+        GetCompleteCallback());
-+  }
-   std::move(sync_completion).Run();
- }
-@@ -882,4 +889,11 @@
+@@ -882,4 +885,14 @@
    storage_partition_->GetDOMStorageContext()->GetLocalStorageUsage(
        base::BindOnce(&OnLocalStorageLoaded, this, completion));
 +  storage_partition_->GetDOMStorageContext()->GetSessionStorageUsage(
 +      base::BindOnce([](BrowsingDataModel* model, base::OnceClosure done,
 +                        const std::vector<content::SessionStorageUsageInfo>& usage) {
-+        for (const auto& info : usage)
-+          model->AddBrowsingData(info, StorageType::kSessionStorage, kSmallAmountOfDataInBytes);
++        for (const auto& info : usage) {
++          if (HasStorageScheme(info.storage_key.origin()))
++            model->AddBrowsingData(content::SessionStorageUsageInfo{info.storage_key, {}},
++                                   StorageType::kSessionStorage, kSmallAmountOfDataInBytes);
++        }
 +        std::move(done).Run();
 +      }, this, completion));
 
    // Cookies
 --- a/chrome/browser/sessions/BUILD.gn
 +++ b/chrome/browser/sessions/BUILD.gn
-@@ -345,4 +345,5 @@
+@@ -324,4 +324,5 @@
+       "//base",
+       "//chrome/browser/collaboration/messaging",
++      "//chrome/browser/extensions:test_support",
+       "//chrome/browser/page_content_annotations:extraction_service",
+       "//chrome/browser/prefs:util",
+@@ -345,4 +346,5 @@
        "//chrome/test:test_support",
        "//chrome/test/base:test_launcher_utils",
 +      "//components/browsing_data/content",

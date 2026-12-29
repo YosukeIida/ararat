@@ -1,3 +1,5 @@
+#include <set>
+
 #include "ararat/core/ararat_tab_history.h"
 #include "ararat/core/ararat_hooks.h"
 #include "base/files/file_util.h"
@@ -9,11 +11,13 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
 #include "chrome/browser/content_settings/cookie_settings_factory.h"
+#include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_test_util.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/test/base/chrome_test_path_utils.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/browsing_data/content/browsing_data_model.h"
 #include "components/content_settings/core/browser/cookie_settings.h"
@@ -284,6 +288,38 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, SiteDataRemovalSeparatesEmbedde
   ASSERT_TRUE(partitioned.Wait());
   EXPECT_FALSE(has_embedded());
   Check("other", other, "draft");
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, AllSitesExcludesExtensionSessionStorage) {
+  extensions::ChromeTestExtensionLoader loader(profile());
+  auto extension = loader.LoadExtension(chrome_test_utils::GetTestFilePath(
+      base::FilePath("extensions"), base::FilePath("simple_with_file")));
+  ASSERT_TRUE(extension);
+  auto* page = browser()->GetTabStripModel()->GetActiveWebContents();
+  ASSERT_TRUE(content::NavigateToURL(page, extension->GetResourceURL("file.html")));
+  ASSERT_TRUE(content::ExecJs(page, "sessionStorage.note='keep'"));
+  using Usage = std::vector<content::SessionStorageUsageInfo>;
+  base::test::TestFuture<const Usage&> usage;
+  profile()->GetDefaultStoragePartition()->GetDOMStorageContext()->GetSessionStorageUsage(usage.GetCallback());
+  ASSERT_TRUE(std::ranges::any_of(usage.Get(), [&](const auto& info) {
+    return info.storage_key.origin() == extension->origin();
+  }));
+  Save("tab", site);
+  ASSERT_TRUE(Stored("tab", site));
+  base::test::TestFuture<std::unique_ptr<BrowsingDataModel>> built;
+  BrowsingDataModel::BuildFromDisk(profile(), nullptr, built.GetCallback());
+  auto model = built.Take();
+  std::set<BrowsingDataModel::DataOwner> owners;
+  for (const auto& entry : *model)
+    owners.insert(*entry.data_owner);
+  EXPECT_FALSE(owners.contains(extension->origin()));
+  ASSERT_TRUE(owners.contains(site.GetHost()));
+  for (const auto& owner : owners) {
+    base::test::TestFuture<void> cleared;
+    model->RemoveUnpartitionedBrowsingData(owner, cleared.GetCallback());
+    ASSERT_TRUE(cleared.Wait());
+  }
+  Check("tab", site, "");
+  EXPECT_EQ("keep", content::EvalJs(page, "sessionStorage.note"));
 }
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, DuplicateAfterSiteListOpened) {
   auto [tab, writer] = Open("tab", site);
