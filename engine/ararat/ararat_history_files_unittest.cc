@@ -164,10 +164,47 @@ TEST_F(HistoryFilesTest, PurgeDoesNotDependOnRemovingUnrelatedStrayFiles) {
   ASSERT_TRUE(base::WriteFile(stray.AppendASCII("child"), "x"));
   ASSERT_TRUE(base::SetPosixFilePermissions(stray, 0500));
   Files reopened(temp_.GetPath());
-  EXPECT_EQ(std::nullopt, reopened.SessionIds("Default", {{"item", History().url}}));
   EXPECT_TRUE(reopened.Purge("Default", "item", 2));
   EXPECT_FALSE(base::PathExists(Path("Default", "item")));
   EXPECT_TRUE(base::SetPosixFilePermissions(stray, 0700));
+}
+
+TEST_F(HistoryFilesTest, UndeletableStrayAllowsSessionStorageSaveAndRestore) {
+  auto stray = Path("Default", "tab").DirName().AppendASCII("stray");
+  ASSERT_TRUE(base::CreateDirectory(stray));
+  ASSERT_TRUE(base::WriteFile(stray.AppendASCII("child"), "x"));
+  ASSERT_TRUE(base::SetPosixFilePermissions(stray, 0500));
+  auto saved = History();
+  saved.storage_id = "1c135d6b_f6cb_427c_8daa_0c0b4d510fb9";
+  Files files(temp_.GetPath());
+  EXPECT_TRUE(files.WriteCurrent("Default", "tab", 9, saved));
+  Files reopened(temp_.GetPath());
+  SessionRows rows{{"tab", saved.url}};
+  StorageIds expected{{"tab", {saved.storage_id, 9}}};
+  EXPECT_EQ(expected, reopened.SessionIds("Default", rows));
+  EXPECT_TRUE(reopened.WriteCurrent("Default", "tab", 10, saved));
+  EXPECT_TRUE(base::PathExists(stray.AppendASCII("child")));
+  EXPECT_TRUE(base::SetPosixFilePermissions(stray, 0700));
+}
+
+TEST_F(HistoryFilesTest, IncompleteHistoryScanPreservesTheRestorableSession) {
+  Files files(temp_.GetPath());
+  auto saved = History();
+  saved.storage_id = "1c135d6b_f6cb_427c_8daa_0c0b4d510fb9";
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 9, saved));
+  auto tab = Path("Default", "tab");
+  auto dir = tab.DirName();
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0000));
+  Files reopened(temp_.GetPath());
+  SessionRows rows{{"tab", saved.url}};
+  EXPECT_EQ(std::nullopt, reopened.SessionIds("Default", rows));
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0500));
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0000));
+  EXPECT_EQ(std::nullopt, reopened.SessionIds("Default", rows));
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0600));
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0700));
+  StorageIds expected{{"tab", {saved.storage_id, 9}}};
+  EXPECT_EQ(expected, reopened.SessionIds("Default", rows));
 }
 
 TEST_F(HistoryFilesTest, UnreadableMarkerPreservesTheRestorableSession) {
@@ -180,6 +217,7 @@ TEST_F(HistoryFilesTest, UnreadableMarkerPreservesTheRestorableSession) {
   Files reopened(temp_.GetPath());
   SessionRows rows{{"tab", saved.url}};
   EXPECT_EQ(std::nullopt, reopened.SessionIds("Default", rows));
+  EXPECT_FALSE(reopened.WriteCurrent("Default", "tab", 10, History()));
   ASSERT_TRUE(base::SetPosixFilePermissions(marker, 0600));
   StorageIds expected{{"tab", {saved.storage_id, 9}}};
   EXPECT_EQ(expected, reopened.SessionIds("Default", rows));

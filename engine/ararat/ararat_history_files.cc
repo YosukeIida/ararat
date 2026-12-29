@@ -74,15 +74,18 @@ bool Prune(const base::FilePath& dir, const std::string& generation) {
       {}, base::FileEnumerator::FolderSearchPolicy::ALL,
       base::FileEnumerator::ErrorPolicy::STOP_ENUMERATION);
   const auto cutoff = base::Time::Now() - base::Days(90);
-  bool ok = true;
+  bool readable = true;
   for (auto path = files.Next(); !path.empty(); path = files.Next()) {
     std::array<char, kPrefix> prefix;
     int count = base::ReadFile(path, prefix.data(), prefix.size());
-    if (!ValidName(path.BaseName().value()) || files.GetInfo().GetLastModifiedTime() < cutoff ||
-        count != static_cast<int>(kPrefix) || !PrefixMatches(std::string_view(prefix.data(), kPrefix), generation))
-      ok = base::DeletePathRecursively(path) && ok;
+    const bool valid_name = ValidName(path.BaseName().value());
+    if (!valid_name || files.GetInfo().GetLastModifiedTime() < cutoff ||
+        count != static_cast<int>(kPrefix) || !PrefixMatches(std::string_view(prefix.data(), kPrefix), generation)) {
+      if (!base::DeletePathRecursively(path) && valid_name && count < 0 && !files.GetInfo().IsDirectory())
+        readable = false;
+    }
   }
-  return files.GetError() == base::File::FILE_OK && ok;
+  return files.GetError() == base::File::FILE_OK && readable;
 }
 }  // namespace
 
@@ -128,7 +131,7 @@ std::optional<std::string> Files::Ensure(const std::string& profile) {
     generation = NewGeneration();
     if (!base::CreateDirectory(root) || !base::ImportantFileWriter::WriteFileAtomically(marker, generation))
       return std::nullopt;
-    if (!DeleteDirectoryContents(root.AppendASCII(kDirectory))) return std::nullopt;
+    DeleteDirectoryContents(root.AppendASCII(kDirectory));
   }
   if (!Prune(root.AppendASCII(kDirectory), generation)) return std::nullopt;
   generations_.emplace(profile, generation);
