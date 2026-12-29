@@ -10,6 +10,7 @@
 #include "base/pickle.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/task_environment.h"
+#include "base/time/time.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace ararat::tab_history {
@@ -198,6 +199,8 @@ TEST_F(HistoryFilesTest, IncompleteHistoryScanPreservesTheRestorableSession) {
   Files reopened(temp_.GetPath());
   SessionRows rows{{"tab", saved.url}};
   EXPECT_EQ(std::nullopt, reopened.SessionIds("Default", rows));
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0400));
+  EXPECT_EQ(std::nullopt, reopened.SessionIds("Default", rows));
   ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0500));
   ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0000));
   EXPECT_EQ(std::nullopt, reopened.SessionIds("Default", rows));
@@ -205,6 +208,40 @@ TEST_F(HistoryFilesTest, IncompleteHistoryScanPreservesTheRestorableSession) {
   ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0700));
   StorageIds expected{{"tab", {saved.storage_id, 9}}};
   EXPECT_EQ(expected, reopened.SessionIds("Default", rows));
+}
+
+TEST_F(HistoryFilesTest, UnreadableTabSurvivesScanAndReadUntilAccessReturns) {
+  Files files(temp_.GetPath());
+  auto saved = History();
+  saved.storage_id = "1c135d6b_f6cb_427c_8daa_0c0b4d510fb9";
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 9, saved));
+  auto tab = Path("Default", "tab");
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0000));
+  SessionRows rows{{"tab", saved.url}};
+  EXPECT_EQ(std::nullopt, files.SessionIds("Default", rows));
+  EXPECT_FALSE(files.Read("Default", "tab", saved.url));
+  Files reopened(temp_.GetPath());
+  EXPECT_EQ(std::nullopt, reopened.SessionIds("Default", rows));
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0600));
+  StorageIds expected{{"tab", {saved.storage_id, 9}}};
+  EXPECT_EQ(expected, reopened.SessionIds("Default", rows));
+  EXPECT_TRUE(reopened.Read("Default", "tab", saved.url));
+}
+
+TEST_F(HistoryFilesTest, ExpiredHistoryIsNotRestoredWhenRemovalFails) {
+  Files files(temp_.GetPath());
+  auto saved = History();
+  saved.storage_id = "1c135d6b_f6cb_427c_8daa_0c0b4d510fb9";
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 9, saved));
+  auto tab = Path("Default", "tab");
+  auto old = base::Time::Now() - base::Days(91);
+  ASSERT_TRUE(base::TouchFile(tab, old, old));
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab.DirName(), 0500));
+  Files reopened(temp_.GetPath());
+  EXPECT_EQ(StorageIds(), reopened.SessionIds("Default", {{"tab", saved.url}}));
+  EXPECT_FALSE(reopened.Read("Default", "tab", saved.url));
+  EXPECT_TRUE(base::PathExists(tab));
+  EXPECT_TRUE(base::SetPosixFilePermissions(tab.DirName(), 0700));
 }
 
 TEST_F(HistoryFilesTest, UnreadableMarkerPreservesTheRestorableSession) {
