@@ -393,7 +393,7 @@ impl WorkspaceStore {
         let c = &p.candidate;
         let keys = p.keys();
         let installed = self.store.replica_active() && !self.store.moved_pairing()?
-            && !(p.credentials.is_some() && self.store.missing_key_writer()?.is_some()) && !self.store.replica_retired()?;
+            && self.store.missing_key_writer()?.is_none() && !self.store.replica_retired()?;
         if preview.is_some() && (p.credentials.is_none() || installed) {
             return Err(invalid("Recovery changed."));
         }
