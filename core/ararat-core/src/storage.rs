@@ -309,17 +309,23 @@ impl Store {
     }
 
     pub(crate) fn with_replica_connection<T>(&self, run: impl FnOnce(&Connection, &dyn PinStorage) -> Result<T, StoreError>) -> Result<T, StoreError> {
+        self.with_locked_replica(|db, pins| {
+            let result = run(db, pins);
+            if !self.waiting_clear().is_empty() {
+                let refreshed = self.refresh_replica_clear();
+                if result.is_ok() { refreshed?; }
+            }
+            result
+        })
+    }
+
+    pub(crate) fn with_locked_replica<T>(&self, run: impl FnOnce(&Connection, &dyn PinStorage) -> Result<T, StoreError>) -> Result<T, StoreError> {
         let connection = self.replica_db.lock().unwrap();
         let (Some(db), Some(pins)) = (connection.as_ref(), self.pins.as_deref()) else {
             return Err(StoreError::new("Independent sync pins are required".into()));
         };
         self.flush()?;
-        let result = run(db, pins);
-        if !self.waiting_clear().is_empty() {
-            let refreshed = self.refresh_replica_clear();
-            if result.is_ok() { refreshed?; }
-        }
-        result
+        run(db, pins)
     }
 
     fn refresh_replica_clear(&self) -> Result<(), StoreError> {
