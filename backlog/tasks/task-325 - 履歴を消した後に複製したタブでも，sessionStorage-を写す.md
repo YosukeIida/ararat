@@ -1,0 +1,22 @@
+---
+id: TASK-325
+title: 履歴を消した後に複製したタブでも，sessionStorage を写す
+status: To Do
+assignee: []
+created_date: '2026-12-29T14:02:12Z'
+labels: []
+dependencies: []
+priority: low
+ordinal: 331000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-312 のレビュー（reports/duplicate-storage-review-final.txt）から．履歴を消すと，開いているタブの Writer が無効になり，そのタブを開き直すまで，複製しても sessionStorage は空のまま．履歴の URL を 1 件だけ消した時も同じ．Chrome とは違う．消した物が戻らない事を保ったまま写せるかを見る
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 履歴を消した後も，開いているタブの複製で sessionStorage が読める．できない時は，その制限を docs に書く
+<!-- AC:END -->

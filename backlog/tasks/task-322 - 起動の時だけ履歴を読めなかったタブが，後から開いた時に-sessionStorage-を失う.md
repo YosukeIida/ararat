@@ -1,7 +1,7 @@
 ---
 id: TASK-322
 title: 起動の時だけ履歴を読めなかったタブが，後から開いた時に sessionStorage を失う
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-29T07:22:35Z'
 updated_date: '2026-12-29T09:01:13Z'
@@ -29,4 +29,6 @@ TASK-314 の直しのレビュー（reports/history-cleanup-4-review-final.txt�
 2026-12-29: 実際のアプリの確認（reports/upgrade-0019b-final.txt）で，近い道が見つかった: 履歴を読めないタブを，読めるようになる前に開くと，新しい履歴が元のファイルを上書きし，戻る・進むと sessionStorage を失う．隣のタブを閉じて自動で選ばれた時も同じ．案: 読めないファイルは上書きしない（データの扱いが変わるので，別の系統のレビューを通す）
 
 2026-12-29: レビュー 2 回（reports/unreadable-history-review-final.txt，-review-2-final.txt）の後，統合してよい．pstack/batch-020/work に合流．残り: エンジンの試験（SessionStorage 33，HistoryFiles 27）と，実際のアプリでの確認
+
+2026-12-29: エンジンの試験に合格（HistoryFiles 27，SessionStorage ほか 58）．残り: 実際のアプリでの確認と公開
 <!-- SECTION:NOTES:END -->
