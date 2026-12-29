@@ -511,9 +511,10 @@ final class SiteControlsContent: NSView {
         let line = NSView()
         let icon = NSImageView(image: NSImage(systemSymbolName: row.iconName, accessibilityDescription: row.displayName) ?? NSImage())
         icon.contentTintColor = .secondaryLabelColor
-        let label = NSTextField(labelWithString: row.displayName)
+        let popupWidth: CGFloat = 108
+        let label = NSTextField(wrappingLabelWithString: row.displayName)
         label.font = .systemFont(ofSize: 13)
-        label.lineBreakMode = .byTruncatingTail
+        label.preferredMaxLayoutWidth = Self.width - 2 * Self.padding - 16 - 2 * 8 - popupWidth
         let control: NSView
         if row.isReadOnly || row.allowed.isEmpty {
             let value = NSTextField(labelWithString: row.current?.title ?? "Unsupported")
@@ -565,7 +566,7 @@ final class SiteControlsContent: NSView {
             } else {
                 popup.selectItem(at: 0)
             }
-            popup.widthAnchor.constraint(equalToConstant: 108).isActive = true
+            popup.widthAnchor.constraint(equalToConstant: popupWidth).isActive = true
             popup.heightAnchor.constraint(equalToConstant: Self.rowHeight).isActive = true
             permissionPopups.append(popup)
             control = popup
@@ -577,7 +578,9 @@ final class SiteControlsContent: NSView {
         line.addSubview(label)
         line.addSubview(control)
         NSLayoutConstraint.activate([
-            line.heightAnchor.constraint(equalToConstant: Self.rowHeight),
+            line.widthAnchor.constraint(equalToConstant: Self.width - 2 * Self.padding),
+            line.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.rowHeight),
+            line.heightAnchor.constraint(greaterThanOrEqualTo: label.heightAnchor),
             icon.leadingAnchor.constraint(equalTo: line.leadingAnchor),
             icon.centerYAnchor.constraint(equalTo: line.centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 16),
