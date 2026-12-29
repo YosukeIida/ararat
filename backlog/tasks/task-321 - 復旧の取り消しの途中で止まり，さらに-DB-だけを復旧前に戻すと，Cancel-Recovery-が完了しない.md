@@ -4,7 +4,7 @@ title: 復旧の取り消しの途中で止まり，さらに DB だけを復旧
 status: In Progress
 assignee: []
 created_date: '2026-12-29T04:31:51Z'
-updated_date: '2026-12-29T18:07:06Z'
+updated_date: '2026-12-29T18:27:12Z'
 labels: []
 dependencies: []
 priority: low
@@ -21,3 +21,9 @@ TASK-313 の最後のレビュー（reports/low-fixes-final-review-final.txt）�
 <!-- AC:BEGIN -->
 - [ ] #1 この状態から Cancel Recovery が完了する．退役を検証できない時は鍵と計画を残す
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+1 行の直し（75f9e599f）は，グループが退役済みの時しか抜けられないとレビューで分かった（reports/cancel-recovery-review-final.txt）．除外は署名済みの名簿で検証した後にだけ保存され，外された鍵は再登録できないので，条件を「除外も退役も検証できない時は，鍵と計画を残す」に改めて直し直す（cancel-recovery-removed）
+<!-- SECTION:NOTES:END -->

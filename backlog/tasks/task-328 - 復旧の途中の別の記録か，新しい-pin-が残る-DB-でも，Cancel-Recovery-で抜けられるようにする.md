@@ -1,0 +1,22 @@
+---
+id: TASK-328
+title: 復旧の途中の別の記録か，新しい pin が残る DB でも，Cancel Recovery で抜けられるようにする
+status: To Do
+assignee: []
+created_date: '2026-12-29T18:27:12Z'
+labels: []
+dependencies: []
+priority: low
+ordinal: 334000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-321 のレビュー（reports/cancel-recovery-review-final.txt の「task にする物」）から．前からある，まれな行き止まり．どちらもコードを読んだ結果で，再現はしていない．1. removed を保存した後に，DB が復旧の途中の別の記録（例: Upload）へ戻ると「Recovery confirmation changed」で止まる．2. removed があり，DB より新しい pin が残る時も Cancel が失敗する．鍵とデータは失わない
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 どちらの状態からも，画面の操作で抜けられるか，抜けられない理由と次の操作が画面に出る
+<!-- AC:END -->
