@@ -37,6 +37,7 @@
 #include "components/prefs/pref_service.h"
 #include "components/sessions/content/content_serialized_navigation_builder.h"
 #include "components/sessions/core/session_constants.h"
+#include "content/browser/dom_storage/session_storage_namespace_handle_impl.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/browsing_data_remover.h"
 #include "content/public/browser/navigation_entry.h"
@@ -96,7 +97,7 @@ std::unique_ptr<Writer> TabHistory::Bind(content::WebContents* contents, const s
   if (auto found = writers_.find(key); found != writers_.end()) found->second->Fence();
   auto writer = std::make_unique<Writer>(contents, directory, item, stamp);
   writers_[key] = writer.get();
-  Areas(directory).Track(item, stamp, contents);
+  if (!Areas(directory).Track(item, stamp, contents)) writer->Fence(Writer::State::Unreadable);
   Generation(directory);
   return writer;
 }
@@ -123,6 +124,28 @@ Writer* TabHistory::FindWriter(const std::string& profile, const std::string& it
   return it == writers_.end() ? nullptr : it->second;
 }
 
+void TabHistory::Duplicate(const std::string& profile, const std::string& source, const std::string& destination,
+                           const std::string& url, uint64_t stamp) {
+  auto* writer = FindWriter(profile, source);
+  auto* contents = writer ? writer->DuplicateSource() : nullptr;
+  if (!contents || source == destination || FindWriter(profile, destination) || Blocked(profile)) return;
+  auto* owner = Profile::FromBrowserContext(contents->GetBrowserContext());
+  if (!owner->IsRegularProfile() || owner->ShutdownStarted() || owner->GetPath().BaseName().value() != profile) return;
+  GURL target(url);
+  if (!target.is_valid() || !ShouldTrackURLForRestore(target)) return;
+  auto* handle = contents->GetController().GetDefaultSessionStorageNamespace();
+  if (!handle) return;
+  auto copy = static_cast<content::SessionStorageNamespaceHandleImpl*>(handle)->Clone();
+  Restore history;
+  history.url = url;
+  history.selected = 0;
+  history.entries.emplace_back().set_virtual_url(target);
+  history.entries.front().set_index(0);
+  history.storage_id = copy->id();
+  Areas(profile).KeepDuplicate(destination, stamp, std::move(copy));
+  sequence_.WriteCurrent(profile, destination, stamp, std::move(history), base::DoNothing());
+}
+
 void TabHistory::Purge(std::string profile, std::string item, uint64_t changed_at,
                        base::OnceCallback<void(bool)> reply) {
   if (AraratProfileBlocked(base::FilePath(profile))) { std::move(reply).Run(false); return; }
@@ -145,12 +168,12 @@ void TabHistory::Read(std::string profile, std::string item, std::string row_url
     return;
   }
   const auto epoch = state.clear_epoch;
-  sequence_.Read(profile, std::move(item), std::move(row_url), base::BindOnce(
-      [](TabHistory* self, std::string profile, uint64_t epoch,
-         base::OnceCallback<void(std::optional<Restore>)> reply, std::optional<Restore> result) {
-        if (!self->Allows(profile, epoch)) result.reset();
-        std::move(reply).Run(std::move(result));
-      }, base::Unretained(this), profile, epoch, std::move(reply)));
+  sequence_.Read(profile, item, row_url, base::BindOnce(
+      [](TabHistory* self, std::string profile, std::string item, std::string row_url, uint64_t epoch,
+         base::OnceCallback<void(std::optional<Restore>)> reply, ReadResult result) {
+        std::move(reply).Run(self->Allows(profile, epoch)
+            ? self->Areas(profile).ForOpen(item, row_url, std::move(result)) : std::nullopt);
+      }, base::Unretained(this), profile, item, row_url, epoch, std::move(reply)));
 }
 
 void TabHistory::ApplyInvalidationPolicy(const std::string& profile, InvalidationSource source) {
@@ -258,13 +281,7 @@ class HistoryWatcher : public history::HistoryServiceObserver, public ProfileMan
     if (profile->IsRegularProfile() && !TabHistory::Get().Blocked(directory)) {
       auto& tabs = TabHistory::Get();
       auto rows = profile->ShouldRestoreOldSessionCookies() ? RestorableRows(directory) : SessionRows();
-      tabs.sequence().SessionIds(directory, std::move(rows), base::BindOnce(
-          [](base::WeakPtr<Profile> profile, std::string directory, uint64_t epoch, std::optional<StorageIds> ids) {
-            if (!ids || !profile || AraratProfileBlocked(base::FilePath(directory))) return;
-            auto& tabs = TabHistory::Get();
-            if (!tabs.Allows(directory, epoch)) ids->by_item.clear();
-            tabs.Areas(directory).Restore(profile.get(), *ids);
-          }, profile->GetWeakPtr(), directory, tabs.Epoch(directory)));
+      tabs.Areas(directory).Watch(profile, tabs.sequence(), std::move(rows));
     }
     auto* service = HistoryServiceFactory::GetForProfile(profile, ServiceAccessType::EXPLICIT_ACCESS);
     if (!service || history_.IsObservingSource(service)) return;
@@ -337,23 +354,24 @@ void CheckDelete(Profile* profile, NSInteger mode, base::OnceCallback<void(bool)
 Writer::Writer(content::WebContents* contents, std::string profile, std::string item, uint64_t stamp)
     : profile_(std::move(profile)), item_(std::move(item)), admitted_at_(stamp) { Observe(contents); }
 Writer::~Writer() { TabHistory::Get().Remove(this); }
-void Writer::Fence() { fenced_ = true; timer_.Stop(); }
+void Writer::Fence(State reason) { state_ = reason; timer_.Stop(); }
 void Writer::ReplaceContents(content::WebContents* contents) {
   Observe(contents);
-  if (fenced_) return;
-  TabHistory::Get().Areas(profile_).Track(item_, admitted_at_, contents);
+  if (!fenced()) TabHistory::Get().Areas(profile_).Track(item_, admitted_at_, contents);
   SaveSoon();
 }
 void Writer::SaveSoon() {
-  if (fenced_) { TabHistory::Get().Blocked(profile_); return; }
+  if (state_ == State::Unreadable && TabHistory::Get().Areas(profile_).Track(item_, admitted_at_, web_contents()))
+    state_ = State::Active;
+  if (fenced()) { TabHistory::Get().Blocked(profile_); return; }
   unsaved_ = true;
   if (!timer_.IsRunning()) timer_.Start(FROM_HERE, base::Milliseconds(2500), base::BindOnce(
       [](Writer* writer) { writer->Save(base::DoNothing()); }, base::Unretained(this)));
 }
 void Writer::Save(base::OnceCallback<void(bool)> reply) {
   timer_.Stop();
-  if (fenced_ || !web_contents()) {
-    if (fenced_) TabHistory::Get().Blocked(profile_);
+  if (fenced() || !web_contents()) {
+    if (fenced()) TabHistory::Get().Blocked(profile_);
     std::move(reply).Run(false);
     return;
   }

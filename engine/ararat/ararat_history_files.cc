@@ -224,58 +224,51 @@ bool Files::WriteCurrent(const std::string& profile, const std::string& item,
   return generation && Write(profile, item, *generation, admitted_at, history);
 }
 
-std::optional<Restore> Files::Read(const std::string& profile, const std::string& item,
-                                   const std::string& row_url) {
-  bool readable;
-  return Load(profile, item, row_url, true, readable);
+ReadResult Files::Read(const std::string& profile, const std::string& item,
+                       const std::string& row_url) {
+  return Load(profile, item, row_url, true);
 }
 
-std::optional<Restore> Files::Load(const std::string& profile, const std::string& item,
-                                   const std::string& row_url, bool prune, bool& readable) {
-  readable = true;
+ReadResult Files::Load(const std::string& profile, const std::string& item,
+                       const std::string& row_url, bool prune) {
   auto path = HistoryPath(profile, item);
+  if (path.empty()) return base::unexpected(ReadError::Absent);
   auto generation = Ensure(profile);
-  if (path.empty() || !generation) return std::nullopt;
   base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_READ);
-  if (!file.IsValid()) {
-    readable = file.error_details() == base::File::FILE_ERROR_NOT_FOUND;
-    return std::nullopt;
-  }
+  if (!file.IsValid())
+    return base::unexpected(file.error_details() == base::File::FILE_ERROR_NOT_FOUND
+                                ? ReadError::Absent : ReadError::Unreadable);
+  if (!generation) return base::unexpected(ReadError::Unreadable);
   base::File::Info info;
-  if (!file.GetInfo(&info)) {
-    readable = false;
-    return std::nullopt;
-  }
-  if (info.is_directory) return std::nullopt;
+  if (!file.GetInfo(&info)) return base::unexpected(ReadError::Unreadable);
+  if (info.is_directory) return base::unexpected(ReadError::Absent);
   std::string bytes;
   if (info.size >= static_cast<int64_t>(kPrefix) && info.size <= static_cast<int64_t>(kMaxFile) &&
       info.last_modified >= base::Time::Now() - kRetention) {
     bytes.resize(info.size);
     if (!file.ReadAtCurrentPosAndCheck(base::as_writable_byte_span(bytes))) {
-      readable = false;
-      return std::nullopt;
+      return base::unexpected(ReadError::Unreadable);
     }
   }
-  if (!PrefixMatches(bytes, *generation)) {
+  auto invalid = [&] {
     if (prune) base::DeleteFile(path);
-    return std::nullopt;
-  }
+    return base::unexpected(ReadError::Absent);
+  };
+  if (!PrefixMatches(bytes, *generation)) return invalid();
   auto pickle = base::PickleIterator::WithData(base::as_byte_span(std::string_view(bytes).substr(kPrefix)));
   std::string stored_item;
   Restore result;
   int count;
   if (!pickle.ReadString(&stored_item) || stored_item != item || !pickle.ReadString(&result.url) ||
       !RowAcceptsHistory(result.url, row_url) || !pickle.ReadInt(&result.selected) ||
-      !pickle.ReadInt(&count) || count <= 0 || count > 13 || result.selected < 0 || result.selected >= count) {
-    if (prune) base::DeleteFile(path);
-    return std::nullopt;
-  }
+      !pickle.ReadInt(&count) || count <= 0 || count > 13 || result.selected < 0 || result.selected >= count)
+    return invalid();
   for (int i = 0; i < count; ++i) {
     sessions::SerializedNavigationEntry entry;
-    if (!entry.ReadFromPickle(&pickle)) { if (prune) base::DeleteFile(path); return std::nullopt; }
+    if (!entry.ReadFromPickle(&pickle)) return invalid();
     result.entries.push_back(std::move(entry));
   }
-  if (!pickle.ReachedEnd()) { if (prune) base::DeleteFile(path); return std::nullopt; }
+  if (!pickle.ReachedEnd()) return invalid();
   result.admitted_at = Stamp(bytes);
   const auto& extended_info = result.entries[result.selected].extended_info_map();
   if (auto it = extended_info.find("ararat.storage"); it != extended_info.end()) {
@@ -289,12 +282,15 @@ std::optional<Restore> Files::Load(const std::string& profile, const std::string
 }
 
 std::optional<StorageIds> Files::SessionIds(const std::string& profile, const SessionRows& rows) {
-  if (!Ensure(profile)) return std::nullopt;
   StorageIds ids;
+  if (!Ensure(profile)) {
+    if (rows.empty()) return std::nullopt;
+    for (const auto& [item, url] : rows) ids.unreadable.insert(item);
+    return ids;
+  }
   for (const auto& [item, url] : rows) {
-    bool readable;
-    auto history = Load(profile, item, url, false, readable);
-    if (!readable) ids.complete = false;
+    auto history = Load(profile, item, url, false);
+    if (history == base::unexpected(ReadError::Unreadable)) ids.unreadable.insert(item);
     if (history && !history->storage_id.empty())
       ids.by_item.emplace(item, std::make_pair(history->storage_id, history->admitted_at));
   }

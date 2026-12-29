@@ -388,7 +388,7 @@ func littleWindowSpaceSearchKeepsTextAfterItsSearchButton() {
     let panel = LittleWindowMenuPanel(width: LittleWindowMetrics.menuWidth, rows: [], showsSearch: true)
     panel.layoutSubtreeIfNeeded()
     let field = panel.checkSearchField
-    #expect(field.placeholderString == "Search spaces")
+    #expect(field.placeholderAttributedString?.string == "Search spaces")
     for text in ["", "per"] {
         field.stringValue = text
         #expect(field.searchTextBounds.minX >= field.searchButtonBounds.maxX + 4)

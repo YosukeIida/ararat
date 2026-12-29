@@ -4838,6 +4838,13 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   return NO;
 }
 
+- (void)duplicateSessionStorage:(NSString*)source destination:(NSString*)destination profile:(NSString*)profile
+                           url:(NSString*)url stamp:(uint64_t)stamp {
+  if ([self isPrivateWindow]) return;
+  ararat::tab_history::TabHistory::Get().Duplicate(base::SysNSStringToUTF8(profile), base::SysNSStringToUTF8(source),
+      base::SysNSStringToUTF8(destination), base::SysNSStringToUTF8(url), stamp);
+}
+
 - (BOOL)openURL:(NSString*)url commandId:(NSString*)commandId itemId:(NSString*)itemId {
   return [self openURL:url commandId:commandId itemId:itemId external:NO untrusted:NO profile:self.profileDirectory historyStamp:0 background:NO];
 }
@@ -5011,7 +5018,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
       auto& history = *found->second;
       ararat::DropUserAgentOverrides(history.entries, target->GetProfile());
       auto storage = ararat::tab_history::TabHistory::Get().Areas(profile_name_value).Acquire(
-          target->GetProfile(), base::SysNSStringToUTF8(itemId), history.storage_id);
+          target->GetProfile(), base::SysNSStringToUTF8(itemId), history);
       contents = chrome::AddRestoredTab(target, history.entries, target->GetTabStripModel()->count(),
           history.selected, std::string(), std::nullopt, !background, false, base::TimeTicks::Now(),
           base::Time::Now(), storage.get(), sessions::SerializedUserAgentOverride(), {}, true, std::nullopt);

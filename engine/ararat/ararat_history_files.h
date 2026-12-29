@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/files/file_path.h"
+#include "base/types/expected.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
 
 namespace ararat::tab_history {
@@ -18,7 +19,7 @@ using SessionRows = std::map<std::string, std::string>;
 
 struct StorageIds {
   std::map<std::string, std::pair<std::string, uint64_t>> by_item;
-  bool complete = true;
+  std::set<std::string> unreadable = {};
   bool operator==(const StorageIds&) const = default;
 };
 
@@ -29,6 +30,9 @@ struct Restore {
   std::string storage_id;
   uint64_t admitted_at = 0;
 };
+
+enum class ReadError { Absent, Unreadable };
+using ReadResult = base::expected<Restore, ReadError>;
 
 struct FileState {
   bool exists = false;
@@ -51,14 +55,14 @@ class Files {
              const Restore& history);
   bool WriteCurrent(const std::string& profile, const std::string& item,
                     uint64_t admitted_at, const Restore& history);
-  std::optional<Restore> Read(const std::string& profile, const std::string& item,
-                              const std::string& row_url);
+  ReadResult Read(const std::string& profile, const std::string& item,
+                  const std::string& row_url);
   FileState Inspect(const std::string& profile, const std::string& item);
   std::optional<StorageIds> SessionIds(const std::string& profile, const SessionRows& rows);
 
  private:
-  std::optional<Restore> Load(const std::string& profile, const std::string& item,
-                              const std::string& row_url, bool prune, bool& readable);
+  ReadResult Load(const std::string& profile, const std::string& item,
+                  const std::string& row_url, bool prune);
   base::FilePath ProfilePath(const std::string& profile) const;
   base::FilePath HistoryPath(const std::string& profile, const std::string& item) const;
   base::FilePath user_data_;

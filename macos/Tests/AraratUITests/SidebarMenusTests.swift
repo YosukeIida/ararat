@@ -40,7 +40,7 @@ private final class MenuFixture {
                 case let .rename(id, title, folder): result = try folder ? self.store.renameFolder(windowId: "menus", id: id, name: title) : self.store.renameTab(windowId: "menus", id: id, title: title)
                 case let .setPinnedURL(id, url): result = try self.store.setTabUrl(windowId: "menus", id: id, url: url)
                 case let .collapse(id, collapsed): result = try self.store.setFolderCollapsed(windowId: "menus", id: id, collapsed: collapsed)
-                case let .duplicate(id): result = try self.store.duplicateItem(windowId: "menus", id: id)
+                case let .duplicate(id): result = try self.store.duplicateItem(windowId: "menus", id: id).snapshot
                 case let .deleteFolder(id): result = try self.store.deleteFolder(windowId: "menus", id: id)
                 case let .collapseSection(spaceID, collapsed): result = try self.store.setSectionCollapsed(windowId: "menus", spaceId: spaceID, collapsed: collapsed)
                 }
@@ -545,7 +545,7 @@ func createSpaceFocusWaitsForTheKeyWindowAndAnOpenForm() throws {
         try #require(f.window.makeFirstResponder(f.sidebar))
         f.sidebar.setCreateSpaceOpen(true)
         let name = try #require(descendants(f.sidebar).compactMap { $0 as? NSTextField }
-            .first { $0.placeholderString == "Name" })
+            .first { $0.accessibilityLabel() == "Space name" && $0.isEditable })
         #expect(f.window.firstResponder === f.sidebar)
         if closeBeforeActivation { f.sidebar.setCreateSpaceOpen(false, scrolling: true) }
         f.window.setKey(true)

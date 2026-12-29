@@ -360,7 +360,7 @@ struct SettingsPasswordsSection: View {
             if model.state == .empty || model.state == .ready {
                 HStack {
                     if model.state == .ready {
-                        TextField("Search passwords", text: $model.query).frame(maxWidth: 290)
+                        SettingsInput(label: "Search passwords", text: $model.query).frame(maxWidth: 290)
                             .background(SettingsMarker(id: "passwords-search"))
                     }
                     Spacer()
@@ -438,7 +438,7 @@ struct SettingsPasswordsSection: View {
                 SettingsCardRow(first: true) {
                     Text("User name")
                     Spacer()
-                    TextField("User name", text: $model.username).labelsHidden().frame(width: 220)
+                    SettingsInput(label: "User name", text: $model.username).labelsHidden().frame(width: 220)
                     Button("Copy") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(row.username, forType: .string)
@@ -488,8 +488,8 @@ struct SettingsPasswordsSection: View {
         VStack(spacing: SettingsMetrics.cardGap) {
             Text("Add password").font(.title.bold())
             SettingsGroupCard {
-                SettingsCardRow(first: true) { TextField("Website", text: $model.website) }
-                SettingsCardRow { TextField("User name", text: $model.username) }
+                SettingsCardRow(first: true) { SettingsInput(label: "Website", text: $model.website) }
+                SettingsCardRow { SettingsInput(label: "User name", text: $model.username) }
                 SettingsCardRow {
                     Text("Password")
                     Spacer()

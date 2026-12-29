@@ -939,7 +939,7 @@ impl World {
             Act::TurnSplit(split) => next.convert_split(&id(split)),
             Act::Separate(pane) => next.separate_pane(&id(pane)),
             Act::DeleteFolder(folder) => next.delete_folder(&id(folder)),
-            Act::Duplicate(item) => next.duplicate_item(&id(item)),
+            Act::Duplicate(item) => next.duplicate_item(&id(item)).map(|(ops, _)| ops),
             Act::RenameProfile => next
                 .rename_profile("Default".into(), &name)
                 .map(|op| vec![op]),

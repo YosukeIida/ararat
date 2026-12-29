@@ -162,16 +162,17 @@ struct SidebarFaviconCacheTests {
         #expect(!matches())
     }
 
-    @Test func splitFaviconRequiresYellowFixturePixels() {
-        func icon(_ color: NSColor) -> NSImage {
-            NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
-                color.setFill()
-                rect.fill()
-                return true
-            }
+    @Test func splitFaviconRequiresYellowFixturePixels() throws {
+        func icon(red: CGFloat, green: CGFloat) throws -> NSImage {
+            let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+            let context = try #require(CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64, space: space,
+                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(CGColor(srgbRed: red, green: green, blue: 0, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+            return NSImage(cgImage: try #require(context.makeImage()), size: NSSize(width: 16, height: 16))
         }
-        #expect(SplitCommandsCheck.yellow(icon(.yellow)))
-        #expect(!SplitCommandsCheck.yellow(icon(.red)))
+        #expect(try SplitCommandsCheck.yellow(icon(red: 1, green: 1)))
+        #expect(try !SplitCommandsCheck.yellow(icon(red: 1, green: 0)))
         #expect(!SplitCommandsCheck.yellow(nil))
         let check = SplitCommandsCheck()
         let capture = "capture_unloaded-favicon"

@@ -469,7 +469,7 @@ impl Workspace {
         Ok(self.commit_edit(vec![Op::Put(Record::Item(item))]))
     }
 
-    pub fn duplicate_item(&mut self, id: &str) -> Result<Vec<Op>, EditError> {
+    pub fn duplicate_item(&mut self, id: &str) -> Result<(Vec<Op>, std::collections::HashMap<String, String>), EditError> {
         self.check_tree().map_err(EditError)?;
         let original = self.movable_item(id)?;
         let list_root = self.list_for(&original.id).unwrap().0.to_string();
@@ -519,7 +519,8 @@ impl Workspace {
             }
             ops.push(Op::Put(Record::Item(item)));
         }
-        Ok(self.commit_edit(ops))
+        ids.retain(|source, _| matches!(self.items[source].kind, ItemKind::Tab { .. }));
+        Ok((self.commit_edit(ops), ids))
     }
 
     fn commit_edit(&mut self, ops: Vec<Op>) -> Vec<Op> {

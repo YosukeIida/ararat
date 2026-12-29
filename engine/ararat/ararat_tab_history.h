@@ -33,6 +33,8 @@ class TabHistory {
   void Remove(Writer* writer);
   std::string Generation(const std::string& profile);
   Writer* FindWriter(const std::string& profile, const std::string& item) const;
+  void Duplicate(const std::string& profile, const std::string& source, const std::string& destination,
+                 const std::string& url, uint64_t stamp);
   FileSequence& sequence() { return sequence_; }
   SessionAreas& Areas(const std::string& profile) { return areas_[profile]; }
   void Unload(const std::string& profile);
@@ -56,7 +58,8 @@ class Writer : public content::WebContentsObserver {
  public:
   Writer(content::WebContents* contents, std::string profile, std::string item, uint64_t stamp);
   ~Writer() override;
-  void Fence();
+  enum class State { Active, Unreadable, Invalidated };
+  void Fence(State reason = State::Invalidated);
   void ReplaceContents(content::WebContents* contents);
   void Save(base::OnceCallback<void(bool)> reply);
   void NavigationEntryCommitted(const content::LoadCommittedDetails&) override;
@@ -67,14 +70,15 @@ class Writer : public content::WebContentsObserver {
   const std::string& profile() const { return profile_; }
   const std::string& item() const { return item_; }
   uint64_t admitted_at() const { return admitted_at_; }
-  bool fenced() const { return fenced_; }
+  bool fenced() const { return state_ != State::Active; }
+  content::WebContents* DuplicateSource() const { return state_ == State::Invalidated ? nullptr : web_contents(); }
 
  private:
   void SaveSoon();
   std::string profile_;
   std::string item_;
   uint64_t admitted_at_;
-  bool fenced_ = false;
+  State state_ = State::Active;
   bool unsaved_ = false;
   base::OneShotTimer timer_;
 };

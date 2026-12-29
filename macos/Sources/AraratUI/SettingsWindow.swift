@@ -539,20 +539,36 @@ struct SettingsSpaceIconTile: View {
     }
 }
 
-private struct SettingsSearchField: View {
+struct SettingsInput: View {
+    let label: String
     @Binding var text: String
+    var plain = false
+    var secure = false
+    var focus: FocusState<Bool>.Binding?
     @FocusState private var focused: Bool
     @State private var composing = false
 
     var body: some View {
-        TextField("Search", text: $text, prompt: Text(verbatim: "")).textFieldStyle(.plain).focused($focused)
+        let active = focus ?? $focused
+        Group {
+            if secure {
+                SecureField(label, text: $text, prompt: Text(verbatim: ""))
+            } else {
+                TextField(label, text: $text, prompt: Text(verbatim: ""))
+            }
+        }
+            .accessibilityLabel(label)
+            .focused(active)
             .onReceive(NotificationCenter.default.publisher(for: NSText.didChangeNotification)) { note in
+                guard active.wrappedValue else { return }
                 let editor = note.object as? NSTextView
                 composing = editor?.hasMarkedText() == true && editor?.string.isEmpty == false
             }
+            .onChange(of: active.wrappedValue) { _, value in if !value { composing = false } }
             .overlay(alignment: .leading) {
-                if text.isEmpty && !(focused && composing) {
-                    Text("Search").foregroundStyle(SettingsColor.searchPrompt)
+                if text.isEmpty && !composing {
+                    Text(label).foregroundStyle(SettingsColor.searchPrompt)
+                        .lineLimit(1).padding(.horizontal, plain ? 0 : 6)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
@@ -565,7 +581,7 @@ private struct SettingsRail: View {
         VStack(spacing: 8) {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(SettingsColor.foreground.opacity(0.6))
-                SettingsSearchField(text: $model.query).accessibilityLabel("Search settings")
+                SettingsInput(label: "Search", text: $model.query, plain: true).textFieldStyle(.plain).accessibilityLabel("Search settings")
                     // The result list's keyboard model (D7): arrows move the selection, Return opens
                     // it. A text field would otherwise use the arrows for the caret.
                     .onKeyPress(.upArrow) { _ = model.handleSearchKey(.up); return .handled }
@@ -1067,7 +1083,7 @@ private struct SettingsShortcutsSection: View {
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    SettingsSearchField(text: $model.shortcutQuery).accessibilityLabel("Search shortcuts")
+                    SettingsInput(label: "Search", text: $model.shortcutQuery, plain: true).textFieldStyle(.plain).accessibilityLabel("Search shortcuts")
                 }
                 .padding(.horizontal, 10).frame(height: 30).background(SettingsColor.capsule, in: Capsule())
                 filterButton
@@ -1295,6 +1311,7 @@ struct SettingsAirTrafficSection: View {
             accessibility: SettingsModel.routeUrlAccessibilityLabel(position)) {
             airTraffic.editText(rule.id, text: $0)
         }
+        .background(SettingsMarker(id: "atc-url-\(position)"))
     }
 
     private func destinationPicker(_ rule: Rule, position: Int) -> some View {
@@ -1370,7 +1387,7 @@ struct SettingsAirTrafficSection: View {
                 Text(answer).font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
-            TextField("https://…", text: $probe).textFieldStyle(.roundedBorder)
+            SettingsInput(label: "https://…", text: $probe).textFieldStyle(.roundedBorder)
                 .frame(width: 220)
                 .onChange(of: probe) { _, probe in ask(probe) }
                 .onSubmit { ask(probe) }
@@ -1412,7 +1429,7 @@ struct SettingsField: View {
     @FocusState private var focused: Bool
     var body: some View {
         HStack {
-            TextField(label, text: $draft).textFieldStyle(.roundedBorder).labelsHidden().accessibilityLabel(accessibility ?? label).focused($focused)
+            SettingsInput(label: label, text: $draft, focus: $focused).textFieldStyle(.roundedBorder).labelsHidden().accessibilityLabel(accessibility ?? label)
             .onAppear { draft = value }.onChange(of: value) { _, value in if !focused { draft = value } }
             .onChange(of: draft) { _, next in
                 guard characterPalette, next != value else { return }

@@ -982,7 +982,7 @@ struct SyncSettingsPane: View {
     @ViewBuilder private var joinControls: some View {
         let link = pairingLink
         let invitation = try? parseSyncPairingLink(link: link)
-        TextField("Paste pairing link", text: $pairingLink)
+        SettingsInput(label: "Paste pairing link", text: $pairingLink)
             .onChange(of: pairingLink) { pairingCode = "" }
         if let invitation {
             if invitation.deployment != setupServer {
@@ -995,7 +995,7 @@ struct SyncSettingsPane: View {
         } else if !link.isEmpty {
             Text("Ararat can’t read this link. Copy the whole link again. If that doesn’t help, update Ararat on both Macs.")
         }
-        SecureField("8-digit code", text: $pairingCode)
+        SettingsInput(label: "8-digit code", text: $pairingCode, secure: true)
         Button("Start pairing") {
             let code = Self.pastedCode(pairingCode)
             pairingCode = ""
@@ -1195,7 +1195,7 @@ struct SyncSettingsPane: View {
     private func deploymentField(_ title: String, text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.callout).background { SettingsMarker(id: "sync-field-\(title)", text: title) }
-            TextField(title, text: text).labelsHidden()
+            SettingsInput(label: title, text: text).labelsHidden()
         }
     }
 
@@ -1419,7 +1419,7 @@ struct SyncSettingsPane: View {
                 }
             } else {
                 deploymentFields
-                SecureField("24-word recovery phrase", text: $words)
+                SettingsInput(label: "24-word recovery phrase", text: $words, secure: true)
                 if model.busy { Text("Checking the sync group…") }
                 Button("Continue") {
                     withDeployment { deployment in

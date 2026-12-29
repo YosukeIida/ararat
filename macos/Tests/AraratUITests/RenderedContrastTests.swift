@@ -41,13 +41,13 @@ private func views<View: NSView>(_ type: View.Type, in root: NSView) -> [View] {
 }
 
 @Test
-func settingsSearchPromptsAreReadableAsTheAppDrawsThem() throws {
+func promptsAndNoticeButtonsAreReadableAsTheAppDrawsThem() throws {
     let directory = try testTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let run = try runHarness(in: directory, commands: "settings-shot \(directory.path)\n", timeoutSeconds: 30)
+    let run = try runHarness(in: directory, commands: "settings-shot \(directory.path)\n", timeoutSeconds: 60)
     let reply = try #require(run.output.split(separator: "\n").first { $0.hasPrefix("ok settings-shot ") }, "\(run.output)\(run.error)")
     let shots = reply.split(separator: " ").dropFirst(2)
-    #expect(shots.count == 8)
+    #expect(Set(shots).count == 58)
     for shot in shots {
         let parts = shot.split(separator: ":").map(String.init)
         let data = try Data(contentsOf: directory.appendingPathComponent(parts[0]))
@@ -55,12 +55,13 @@ func settingsSearchPromptsAreReadableAsTheAppDrawsThem() throws {
         let frame = parts.dropFirst().compactMap(Int.init)
         let rep = try #require(NSBitmapImageRep(data: data))
         let ratio = try drawnContrast(rep, x: frame[0], top: frame[1], width: frame[2], height: frame[3])
-        #expect(ratio >= 4.5, "\(parts[0]) \(ratio)")
+        print("contrast \(parts[0]) \(ratio)")
+        #expect(ratio >= (parts[0].hasSuffix("Dismiss.png") ? 3 : 4.5), "\(parts[0]) \(ratio)")
     }
 }
 
-@Test @MainActor
-func settingsSearchPromptLeavesRoomForTextBeingComposed() async throws {
+@Test(arguments: ["Search", "Paste pairing link"]) @MainActor
+func settingsPromptLeavesRoomForTextBeingComposed(label: String) async throws {
     _ = NSApplication.shared
     try await SharedFieldEditor.settings.withLock {
         let adapter = WorkspaceAdapter(windowID: "search-composition")
@@ -69,7 +70,11 @@ func settingsSearchPromptLeavesRoomForTextBeingComposed() async throws {
                                   keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
         let controller = SettingsWindowController(model: model)
         let window = try #require(controller.window)
-        defer { window.contentViewController = nil }
+        if label != "Search" {
+            window.contentViewController = nil
+            window.contentView = SettingsCheckProbe.emptyInput(label)
+        }
+        defer { window.contentViewController = nil; window.contentView = nil }
         let content = try #require(window.contentView)
         try await waitUntil {
             content.layoutSubtreeIfNeeded()
@@ -86,7 +91,7 @@ func settingsSearchPromptLeavesRoomForTextBeingComposed() async throws {
             content.layoutSubtreeIfNeeded()
             let frame = content.convert(field.bounds, from: field)
             let top = content.isFlipped ? frame.minY : content.bounds.height - frame.maxY
-            return try drawnContrast(render(content), x: Int(frame.minX) + 24, top: Int(top), width: Int(frame.width) - 24, height: Int(frame.height))
+            return try drawnContrast(render(content), x: Int(frame.minX) + 24, top: Int(top) + 3, width: Int(frame.width) - 30, height: Int(frame.height) - 6)
         }
         try await waitUntil { (try? contrast()).map { $0 > 3 } ?? false }
         compose("い")

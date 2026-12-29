@@ -725,7 +725,7 @@ extension Runtime {
                     && awaitTab(panes[1]) && yellow) else { return }
         do {
           let copy = try adapter.session.queue.sync {
-            try adapter.session.store?.duplicateItem(windowId: windowID, id: original)
+            try adapter.session.store?.duplicateItem(windowId: windowID, id: original).snapshot
           }
           let before = Set(today.map(\.id))
           let added = copy?.spaces.first { $0.id == snapshot.shownSpaceId }?.today.filter { !before.contains($0.id) } ?? []

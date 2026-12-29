@@ -53,7 +53,7 @@ final class DownloadsPageView: NSView, NSTableViewDataSource, NSTableViewDelegat
         super.init(frame: frame)
         title.font = .systemFont(ofSize: SidebarMetrics.libraryFontSize, weight: .semibold)
         title.setAccessibilityLabel("Downloads")
-        search.placeholderString = "Search Downloads"
+        search.setPrompt("Search Downloads")
         search.setAccessibilityLabel("Search Downloads")
         search.sendsSearchStringImmediately = true
         search.delegate = self

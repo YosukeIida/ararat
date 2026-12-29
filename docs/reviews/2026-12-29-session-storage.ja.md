@@ -2,7 +2,15 @@
 
 通常プロファイルで「Restore windows and tabs」を選ぶと，開いているタブと休止中のタブは以前のsessionStorageを使う．通常終了時と次回の起動時の両方で復元を選んだ場合に限る．クラッシュとChromiumの再起動はTASK-307の判定に従う．プライベートとゲストは対象外である．
 
-Chromeとの違いが2点ある．Archiveから⇧⌘Tで開き直したタブと，サイドバーで複製したタブは空で始まる．複製時点の写しを作る310bは別の作業とした．
+Archiveから⇧⌘Tで開き直したタブと，休止中のタブを複製した場合の複製先は空で始まる．
+
+## TASK-312　開いているタブの複製
+
+サイドバーのDuplicateは，元のタブにWebContentsがある場合に，その時点のsessionStorageを別の名前空間に複製する．複製後は元のタブを変更しても閉じても，複製先の値は変わらない．フォルダとSplitでは各タブに同じ条件を適用する．プライベートウィンドウではDuplicateを使えない．
+
+Rustのduplicate_itemは元と先のタブIDの対応をSwiftに返す．WorkspaceAdapterは複製先を表示する前に，ARWindowHostを介してTabHistory::Duplicateを呼ぶ．同じプロファイルのWriterからWebContentsを取得し，ChromiumのCloneを呼ぶ．元の履歴を読み取れない場合も，画面で使っている一時的な名前空間を複製し，元のファイルは更新しない．
+
+複製先の履歴には行のURLを1件だけ入れ，新しい名前空間のIDを保存する．次回起動時は休止中のほかのタブと同じ手順で復元する．複製直後に異常終了すると，書き込みが間に合わず複製先が空になる場合がある．名前空間のIDと値は同期しない．
 
 ## 保存と復元
 
@@ -17,11 +25,11 @@ Araratは engine/patches/ararat/browser-window-factory.patch:26–27 で標準�
 
 ### TASK-314　履歴の読み取りとsessionStorageの掃除
 
-従来は履歴を1件でも読み取れないとFiles::SessionIdsがnulloptを返し，HistoryWatcher::Watchがほかのタブの復元も見送っていた．現在はEnsureが失敗した場合だけnulloptを返す．個別の読み取りに失敗しても残りの履歴を読み，StorageIdsのby_itemに復元できるIDと保存時刻を入れ，completeをfalseにする．SessionAreas::Restoreは読めた分を復元し，completeがtrueのときだけ未使用の名前空間の掃除を開始する．消去中に世代が変わった場合はby_itemだけを空にし，掃除の可否は維持する．
+従来は履歴を1件でも読み取れないとFiles::SessionIdsがnulloptを返し，HistoryWatcher::Watchがほかのタブの復元も見送っていた．TASK-314では，読めた分だけ復元し，全件を確認できたときだけ未使用の名前空間の掃除を開始するようにした．消去中に世代が変わった場合も掃除の可否は維持する．
 
 休止中のタブも起動時の一覧に含め，後から開く際は個別にReadとAcquireを行う．プロファイルの破棄時にはUnloadがハンドルを保持対象にして解放し，再読み込み時にはOnProfileAddedからWatchを再実行する．Araratは--no-startup-windowで起動し，Chromiumの標準のセッション復元を無効にしている．ストレージサービスの再接続時には，すでに掃除を開始していた場合だけ再開する．
 
-AraratSessionStorageTest.UnreadableHistoryは3回の起動で，読めるタブの復元，読めないタブと復元対象外の名前空間の保持，権限回復後の復元と掃除を確認する．読み取れないタブ自体を開いて新しい履歴を保存した場合は，元のIDが上書きされる可能性があり，この試験の対象外である．
+AraratSessionStorageTest.UnreadableHistoryは3回の起動で，読めるタブの復元，読めないタブと復元対象外の名前空間の保持，権限回復後の復元と掃除を確認する．
 
 | 履歴の状態 | 履歴ファイルの扱い | sessionStorageの掃除 |
 |---|---|---|
@@ -34,6 +42,24 @@ AraratSessionStorageTest.UnreadableHistoryは3回の起動で，読めるタブ�
 | 世代を確定できない，履歴ディレクトリを列挙できない，または検索権限がない（0400，0000など） | 保存と復元を保留する | 見送る |
 
 起動時にPruneが正しい名前で期限内のファイルの先頭44バイトを確認し，Loadが復元候補の内容を1回読む．Loadは開いたファイルの更新日時で期限を判定する．
+
+### TASK-322　履歴を読み取れないタブを開く場合
+
+履歴ファイルを読み取れなくても，親ディレクトリに書き込めればファイルを置換できる．世代を確定できない場合は，履歴がある全タブで読み取りに失敗し得る．いずれの場合もタブは行のURLで開く．SessionAreas::ForOpenはUnreadableのときだけ行のURLを記録し，読み取りに成功した場合とAbsentの場合に記録を消す．
+
+| 操作 | dcb095274で通常の保存が成功した場合 | TASK-322での復元対象 |
+|---|---|---|
+| 読めないまま開き，同じURLで終了 | 今回の履歴とsessionStorage | 元の履歴とsessionStorage．今回の一時データは残らない |
+| 別のURLに移動するか，リダイレクトされる | 移動後の履歴とsessionStorage．ピン留めのタブは行のURLが変わらないので，移動したまま終了するとどちらも残らない | 同左．その後元のURLに戻っても通常の保存を続ける |
+| 読めるようになってから開き直す | 復元後の変更 | 同左 |
+| ファイルがないか，読み取れた内容が無効 | 今回の履歴とsessionStorage | 同左 |
+| タブを閉じるか履歴を消去する | 消去対象の履歴は復元しない | 同左．消去前のWriterは移動後も保存しない |
+
+Bindは読めないタブのWriterを一時的に停止する．Trackは初期エントリを除き，確定したURLがRowAcceptsHistoryで行のURLと一致しなくなった時点で保護を解除する．一時的な名前空間は永続化せず，保護を解除した時点で通常の保存対象にする．別のウィンドウに移動しても，SessionServiceBase::TabInsertedはAraratが管理する名前空間の設定を変更しない．元のファイルが無効だった場合や元のURLがすでに行と異なっていた場合，同じURLのまま終了しても次回は復元できない．
+
+起動時に読めない項目があれば，未使用の名前空間の掃除を見送る．プロファイルの破棄が始まった場合は応答を破棄する．ApplyInvalidationPolicyはclear_epochの更新と同時にareas_から対象を削除する．SessionIdsの応答はWatch時のSessionAreasへのWeakPtrを使うため，消去後に同じプロファイルの領域を作り直しても古いIDを渡せない．
+
+UnreadableHistoryはHistoryWatcherの起動からRead，Bind，Writer::Saveを経て，再起動後に戻る操作とsessionStorageを検査する．試験側でRestorableRowsとAraratProfileDeletionCommittedを定義し，WebContentsの復元にはNavigationControllerを使う．実際のウィンドウのopenURLとSwiftのコールバックは通らない．OrphanとRestartRestoresNavigationAndStorageAfterReadFailureはこの試験に統合した．ClearAfterUnreadableOpenDoesNotRestoreOldHistoryは消去後に移動するClearAfterUnreadableOpenに置き換えた．
 
 ## 消去とサービス再接続
 
@@ -59,4 +85,4 @@ engine/ararat/ararat_privacy.mm:171–195 のサイトデータを含む閲覧�
 - content_browsertests の *DOMStorageBrowserTest.ReconnectWhileCollectingTabs* は収集前後の再接続を確認する．components_unittests の *SessionStorageImplTest.ClearAfterUnloadingArea* はメモリ解放後の消去を確認する．
 - history_files_unittests とSwiftのテストビルドを実行する．Araratの実際のウィンドウでの復元は，エンジン単体のテストでは確認できない．
 
-Chromeの複製経路は chrome/browser/ui/browser_commands.cc:398，content/browser/web_contents/web_contents_impl.cc:4510–4524，content/browser/renderer_host/navigation_controller_impl.cc:3097–3115 にある．同 session_storage_impl.cc:174–181 の kImmediate は未ロードの複製元を空として扱う．310bでは初回表示前のタブを複製した場合も検証する．
+Chromeの複製経路は chrome/browser/ui/browser_commands.cc:398，content/browser/web_contents/web_contents_impl.cc:4510–4524，content/browser/renderer_host/navigation_controller_impl.cc:3097–3115 にある．session_storage_impl.cc:174–181 の kImmediate は未ロードの複製元を空として扱う．
