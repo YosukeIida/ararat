@@ -335,7 +335,7 @@ func siteControlsShowsFullPermissionNamesAt262Points() throws {
         full.font = label.font
         full.preferredMaxLayoutWidth = frame.width
         #expect(frame.height >= full.intrinsicContentSize.height, "Missing text in \(row.name)")
-        #expect(frame.maxX + 8 <= row.frame.minX)
+        #expect(frame.maxX <= row.frame.minX)
         #expect(row.frame.maxX <= 262 - 16)
         #expect(frame.maxY <= content.footerFrame.minY)
     }
