@@ -40,10 +40,11 @@
 namespace {
 dispatch_block_t delayed;
 base::TimeTicks started;
+int attempts;
 bool retried;
 
 void Delay(dispatch_block_t success) {
-  started = base::TimeTicks::Now();
+  if (started.is_null()) started = base::TimeTicks::Now();
   delayed = [success copy];
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 45 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
     if (delayed) exit(1);
@@ -56,10 +57,24 @@ void Delay(dispatch_block_t success) {
 
 @implementation ARDelayedMediaStore
 + (void)fetchAllDataStoreIdentifiers:(void (^)(NSArray<NSUUID*>*))reply {
+  if (@available(macOS 14.0, *)) {
+    if (attempts)
+      return [NSClassFromString(@"WKWebsiteDataStore") fetchAllDataStoreIdentifiers:reply];
+  }
   Delay(^{ reply(@[]); });
 }
 
 + (void)removeDataStoreForIdentifier:(NSUUID*)uuid completionHandler:(void (^)(NSError*))reply {
+  if (!attempts++) started = base::TimeTicks::Now();
+  if (attempts <= 3) {
+    return reply([NSError errorWithDomain:@"WKWebSiteDataStore" code:WKErrorUnknown
+                                userInfo:@{NSLocalizedDescriptionKey : @"Data store is in use"}]);
+  }
+  if (@available(macOS 14.0, *)) {
+    if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-media-case") == "busy")
+      return [NSClassFromString(@"WKWebsiteDataStore") removeDataStoreForIdentifier:uuid
+                                                               completionHandler:reply];
+  }
   Delay(^{ reply(nil); });
 }
 @end
@@ -258,7 +273,7 @@ Class MediaStoreCheckWebKit() {
     delayed = nil;
     success();
   }
-  if (!retried && (scenario == "timeout" || scenario == "stalled"))
+  if (!retried && (scenario == "busy" || scenario == "timeout" || scenario == "stalled"))
     return ARDelayedMediaStore.class;
   return NSClassFromString(@"WKWebsiteDataStore");
 }
@@ -314,7 +329,7 @@ void CheckMediaStoreArguments(int argc, const char** argv, const std::string& te
   if (argc != static_cast<int>(expected.size()) + 1 || args != expected ||
       !std::set<std::string>{"seed", "copy", "clear", "intent", "pending", "marked", "removed",
                              "lost", "disabled", "failure", "verify", "unused", "reuse", "legacy",
-                             "live", "timeout", "stalled", "cache", "immediate", "clearall"}
+                             "live", "timeout", "stalled", "cache", "immediate", "busy", "clearall"}
            .contains(scenario) ||
       !root.BaseName().value().starts_with("ararat-media-store.") ||
       root.DirName() != base::MakeAbsoluteFilePath(base::FilePath(temp_dir)) ||
@@ -372,11 +387,15 @@ bool CheckMediaStore(NSString* step) {
   NSUUID* original = seed ? Identifier(*seed, "Profile 1", {}) : nil;
   NSUUID* kept = seed ? Identifier(*seed, "Default", {}) : nil;
   if ([step isEqual:@"timedout"]) {
+    if (scenario == "timeout" && attempts != 4) return false;
     const auto elapsed = base::TimeTicks::Now() - started;
     const auto limit = base::Seconds(scenario == "stalled" ? 5 : 30);
     return delayed && elapsed >= limit - base::Seconds(1) && elapsed < limit + base::Seconds(8);
   }
   if ([step isEqual:@"removed"]) {
+    if (scenario == "busy" &&
+        (attempts < 4 || base::TimeTicks::Now() - started < base::Milliseconds(300)))
+      return false;
     if (scenario == "timeout" && !retried) return false;
     auto* existing = Existing();
     return existing && active->closed() && !target() && ![existing containsObject:original] &&
