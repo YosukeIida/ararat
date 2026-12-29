@@ -1,6 +1,7 @@
 #include "ararat/core/ararat_password_prompt.h"
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "base/functional/bind.h"
@@ -85,6 +86,8 @@ class AraratPasswordPromptTest : public ChromeRenderViewHostTestHarness {
     ON_CALL(*delegate_, GetPendingPassword()).WillByDefault(ReturnRef(pending_));
     ON_CALL(*delegate_, GetCurrentForms()).WillByDefault(ReturnRef(current_));
     ON_CALL(*delegate_, GetWebContents()).WillByDefault(Return(web_contents()));
+    ON_CALL(*delegate_, GetManagePasswordsSingleCredentialDetailsModeCredential())
+        .WillByDefault(ReturnRef(details_));
   }
 
   TestingProfile::TestingFactories GetTestingFactories() const override {
@@ -112,6 +115,7 @@ class AraratPasswordPromptTest : public ChromeRenderViewHostTestHarness {
 
   password_manager::PasswordForm pending_;
   std::vector<std::unique_ptr<password_manager::PasswordForm>> current_;
+  std::optional<password_manager::PasswordForm> details_;
   std::unique_ptr<NiceMock<PasswordsModelDelegateMock>> delegate_;
   State state_ = State::PENDING_PASSWORD_STATE;
   bool can_save_ = true;
