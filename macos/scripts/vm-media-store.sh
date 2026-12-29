@@ -46,7 +46,7 @@ fixture() {
 
 fixture
 run_case unused
-for scenario in clear immediate busy clearall failure live reuse legacy lost disabled stalled timeout intent pending marked removed; do
+for scenario in clear immediate busy queued clearall failure live reuse legacy lost disabled stalled timeout intent pending marked removed; do
     fixture
     run_case seed
     cp "$root/profile/Local State" "$root/Local State"

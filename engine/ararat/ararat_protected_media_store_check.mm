@@ -71,7 +71,9 @@ void Delay(dispatch_block_t success) {
                                 userInfo:@{NSLocalizedDescriptionKey : @"Data store is in use"}]);
   }
   if (@available(macOS 14.0, *)) {
-    if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-media-case") == "busy")
+    const auto scenario =
+        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-media-case");
+    if (scenario == "busy" || (scenario == "queued" && retried))
       return [NSClassFromString(@"WKWebsiteDataStore") removeDataStoreForIdentifier:uuid
                                                                completionHandler:reply];
   }
@@ -268,12 +270,17 @@ Class MediaStoreCheckWebKit() {
   const auto scenario =
       base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-media-case");
   if (delayed) {
+    if (scenario == "queued") {
+      if (attempts != 4 || base::TimeTicks::Now() - started < base::Seconds(29)) return Nil;
+      attempts = 0;
+    }
     retried = true;
     auto success = delayed;
     delayed = nil;
     success();
   }
-  if (!retried && (scenario == "busy" || scenario == "timeout" || scenario == "stalled"))
+  if (scenario == "queued" ||
+      (!retried && (scenario == "busy" || scenario == "timeout" || scenario == "stalled")))
     return ARDelayedMediaStore.class;
   return NSClassFromString(@"WKWebsiteDataStore");
 }
@@ -329,7 +336,8 @@ void CheckMediaStoreArguments(int argc, const char** argv, const std::string& te
   if (argc != static_cast<int>(expected.size()) + 1 || args != expected ||
       !std::set<std::string>{"seed", "copy", "clear", "intent", "pending", "marked", "removed",
                              "lost", "disabled", "failure", "verify", "unused", "reuse", "legacy",
-                             "live", "timeout", "stalled", "cache", "immediate", "busy", "clearall"}
+                             "live", "timeout", "stalled", "cache", "immediate", "busy", "clearall",
+                             "queued"}
            .contains(scenario) ||
       !root.BaseName().value().starts_with("ararat-media-store.") ||
       root.DirName() != base::MakeAbsoluteFilePath(base::FilePath(temp_dir)) ||
@@ -393,10 +401,10 @@ bool CheckMediaStore(NSString* step) {
     return delayed && elapsed >= limit - base::Seconds(1) && elapsed < limit + base::Seconds(8);
   }
   if ([step isEqual:@"removed"]) {
-    if (scenario == "busy" &&
+    if ((scenario == "timeout" || scenario == "queued") && !retried) return false;
+    if ((scenario == "busy" || scenario == "queued") &&
         (attempts < 4 || base::TimeTicks::Now() - started < base::Milliseconds(300)))
       return false;
-    if (scenario == "timeout" && !retried) return false;
     auto* existing = Existing();
     return existing && active->closed() && !target() && ![existing containsObject:original] &&
            [existing containsObject:kept] && [survivor() isEqual:kept];

@@ -351,6 +351,26 @@ void Remove(NSArray<NSUUID*>* identifiers, base::TimeTicks deadline, Result done
 
 enum class Removal { kStartup, kCommit, kFinish, kClear };
 
+constexpr int kMaxPendingErases = 2;
+constexpr auto kEraseTimeout = base::Seconds(30);
+
+void EnqueueErase(Removal action, Result done, void (^start)(base::TimeTicks, Result)) {
+  static int pending = 0;
+  const bool limited = action == Removal::kClear;
+  if (limited) {
+    if (pending >= kMaxPendingErases) return done(false);
+    ++pending;
+  }
+  Enqueue(^{
+    const auto limit = action == Removal::kStartup ? base::Seconds(5) : kEraseTimeout;
+    start(base::TimeTicks::Now() + limit, ^(bool ok) {
+      if (limited) --pending;
+      done(ok);
+      Next();
+    });
+  });
+}
+
 std::string DeletingIdentity(const std::string& name, bool require_marked = false) {
   const auto* record = State()->GetDict(prefs::kAraratProfileDeletions).FindDict(name);
   if (!record || record->FindBool("cancelled").value_or(false) ||
@@ -365,13 +385,7 @@ void Erase(Removal action,
            base::Time begin,
            base::Time end,
            Result done) {
-  const auto deadline =
-      base::TimeTicks::Now() + base::Seconds(action == Removal::kStartup ? 5 : 30);
-  Enqueue(^{
-    auto complete = ^(bool ok) {
-      done(ok);
-      Next();
-    };
+  EnqueueErase(action, done, ^(base::TimeTicks deadline, Result complete) {
     if (Stores().empty()) return complete(true);
     const auto root = AraratDirectoryIdentity(Root());
     if (root.empty() || Bundle().empty()) return complete(false);
@@ -481,11 +495,14 @@ void ClearPlaybackData(Result done) {
   if ((command->HasSwitch("ararat-check") || command->HasSwitch("ararat-screen")) &&
       !MediaStoreCheckEnabled())
     return done(false);
-  Enqueue(^{
-    auto complete = ^(bool ok) {
-      done(ok);
-      Next();
-    };
+  const auto display_deadline =
+      base::TimeTicks::Now() + kMaxPendingErases * kEraseTimeout + base::Seconds(5);
+  auto response = WaitForWebKit(display_deadline, done);
+  auto report = ^(bool ok) {
+    if (auto result = response(true)) result(ok);
+  };
+  EnqueueErase(Removal::kClear, report, ^(base::TimeTicks deadline, Result complete) {
+    if (!response(false)) return complete(false);
     if (@available(macOS 14.0, *)) {
       Class stores = WebKit();
       if (!stores || Bundle().empty()) return complete(false);
@@ -507,7 +524,8 @@ void ClearPlaybackData(Result done) {
         }
         g_ararat_clear_media_licenses = &Clear;
         while (!Pages().empty()) (*Pages().begin()->second.begin())->Stop();
-        auto reply = WaitForWebKit(base::TimeTicks::Now() + base::Seconds(30), complete);
+        auto reply = WaitForWebKit(std::min(deadline, display_deadline), complete);
+        if (!reply(false)) return;
         auto active = ^{ return reply(false) != nil; };
         auto finish = ^(bool empty) {
           auto result = reply(true);

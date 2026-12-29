@@ -609,10 +609,44 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, ResumesReplacedTrack) {
     window.element = firstTrack;
     element.play();
   )"));
-  EXPECT_TRUE(Wait(5, [&] { return Playing(paused + 0.5); }));
+  ASSERT_TRUE(Wait(5, [&] { return Playing(paused + 0.5); }));
   EXPECT_NEAR(InPage("video.duration"), 6 * kSegmentSeconds, 0.1);
   EXPECT_LE(Difference(), 1);
-  EXPECT_EQ(Run("return secondTrack.seen.join()"), "pause");
+  ASSERT_EQ(Run("return secondTrack.seen.join()"), "pause");
+
+  ASSERT_TRUE(content::ExecJs(tab(), R"(
+    window.element = secondTrack;
+    element.currentTime = 6;
+    element.play();
+  )"));
+  ASSERT_TRUE(Wait(5, [&] { return Playing(6.4); }));
+  EXPECT_NEAR(Time(), 6.4, 1);
+  EXPECT_LE(Difference(), 1);
+
+  EXPECT_EQ(Run(R"(
+    window.element = firstTrack;
+    element.currentTime = 0;
+    return element.currentTime;
+  )"), 0);
+  ASSERT_TRUE(content::ExecJs(tab(), "element.play()"));
+  ASSERT_TRUE(Wait(5, [&] { return Playing(0.4); }));
+  EXPECT_LT(Time(), 2);
+  EXPECT_LT(PageTime(), 2);
+
+  ASSERT_TRUE(Run("return secondTrack.paused && secondTrack.currentTime >= 6")
+                  .ExtractBool());
+  EXPECT_EQ(Run(R"(
+    window.element = secondTrack;
+    void element.play().catch(() => {});
+    element.src = firstTrack.blob;
+    element.load();
+    return element.currentTime;
+  )"), 0);
+  ASSERT_TRUE(content::ExecJs(tab(), "element.play()"));
+  ASSERT_TRUE(Wait(5, [&] { return Playing(0.4); }));
+  EXPECT_NEAR(InPage("video.duration"), 6 * kSegmentSeconds, 0.1);
+  EXPECT_LT(Time(), 2);
+  EXPECT_LT(PageTime(), 2);
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, ReleasesReplacedTracks) {

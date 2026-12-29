@@ -483,9 +483,13 @@ WebKitの一覧が空か，一覧の全識別子に有効な所有の記録が�
 
 所有の記録が空で`lost`も無ければ，ユーザーデータのディレクトリがシンボリックリンクで同一性を取得できなくても，WebKit側の消去は成功とする．記録がある時に同一性を取得できなければ，消去は失敗する．
 
-WKWebViewを解放した直後は，WebKitのネットワークプロセスがまだdata storeを使用している場合がある．VMでは停止から約6ms後の削除に失敗し，約60〜130ms後に成功した．公開ソースの`WKWebsiteDataStore.mm`では，使用中とディスク上の削除失敗がどちらも`WKErrorUnknown`になる．個別の消去でも「Clear All」でも，削除に失敗したら一覧を取得し，対象のUUIDが残っている場合に限り100ms後に同じUUIDの削除を再試行する．「Clear All」では最後に一覧を取得し直し，対象が1件も残っていないことを確認する．
+WKWebViewを解放した直後は，WebKitのネットワークプロセスがまだdata storeを使用している場合がある．VMでは停止から約6ms後の削除に失敗し，約60〜130ms後に成功した．個別の消去でも「Clear All」でも，削除に失敗したら一覧を取得し，対象のUUIDが残っている場合に限り100ms後に同じUUIDの削除を再試行する．「Clear All」では最後に一覧を取得し直し，対象が1件も残っていないことを確認する．
 
-WebKitの応答を待つ上限は，起動時の復旧で5秒，閲覧データの消去とプロファイルの削除で各30秒である．削除と再試行，識別子の一覧の取得には同じ期限を使う．期限を過ぎたら起動を続け，消去と削除では失敗を一度だけ返す．未確認の削除待ちと`lost`は残す．遅れて届いた成功応答では記録を変更せず，次の消去か起動で削除を再試行する．既に消えていれば，一覧で不在を確認してから記録を消す．
+WebKitの公開ソースでは，`WebsiteDataStoreCocoa.mm`が使用中とディスク上の削除失敗に別の説明文を返す．`WKWebsiteDataStore.mm`はどちらも同じドメインの`WKErrorUnknown`に変換し，説明文を`NSLocalizedDescriptionKey`に入れる．公開ヘッダーの`WKWebsiteDataStore.h`には説明文の規定がない．文言の変更で使用中の再試行を打ち切るおそれがあるため，説明文で判別しない．ディスク上の失敗が続く場合も1件につき最長30秒間，再生開始が待たされる．再生ページの準備が15秒を超えると，再読み込みを促す表示が出る．
+
+閲覧データとサイトのデータの消去と「Clear All」は，実行中を含めて2件まで受け付ける．3件目には直ちに失敗を返し，後から実行しない．プロファイルの削除と起動の時の再開は，同期などで一度に3件以上になるので，この制限から除き，順番に実行する．
+
+各消去の期限は，その処理がキューの先頭で実行を開始した時点から数える．起動時の復旧は5秒，閲覧データの消去，プロファイルの削除と「Clear All」は各30秒である．先行する消去が30秒を使い切っても，次の消去には改めて30秒を割り当てる．削除と再試行，識別子の一覧の取得には同じ期限を使う．期限を過ぎたら起動を続け，消去と削除では失敗を一度だけ返す．未確認の削除待ちと`lost`は残す．遅れて届いた成功応答では記録を変更せず，次の消去か起動で削除を再試行する．既に消えていれば，一覧で不在を確認してから記録を消す．
 
 ホストのMacのライブラリに検査用のdata storeを残さないため，`--ararat-check`と`--ararat-screen`での再生には非永続のdata storeを使う．例外は使い捨てのVMで動かす`--ararat-check=media-store`だけである．この検査はホストでの起動を拒否する．通常の再生ではUUIDのバージョンを4，検査では8に固定し，互いの識別子を開いたり消したりしない．
 
@@ -509,6 +513,7 @@ WebKitの応答を待つ上限は，起動時の復旧で5秒，閲覧データ�
 | --- | --- |
 | `unused`，`clear`，`immediate`，`live` | 未使用のプロファイルの消去と削除が成功する．期間とサイトで対象を限定できる．再生開始直後のCookieの消去と，再生中のプロファイルの削除が，WebKitの「使用中」で失敗しない |
 | `busy`，`timeout` | 検査用のdata storeが最初の3回は「使用中」を返す．`busy`では4回目から実際に削除する．`timeout`では4回目の成功応答を30秒の期限後の次の操作まで保留し，削除待ちの記録が消えないことを確認する |
+| `queued` | 2プロファイルの閲覧データの消去を続けて要求する．1件目が時間切れになっても対象の記録とdata storeが残り，2件目は最初の3回の「使用中」の後に削除に成功する．同時に要求した3件目の「Clear All」は，1件目の完了前に失敗する |
 | `intent`，`pending`，`marked`，`removed` | 削除の確定直後，削除待ちの保存後，`marked`の保存後，WebKitの削除後に所有の記録を消す前の各時点で終了しても，次の起動で削除が完了する |
 | `copy`，`reuse`，`legacy` | 複製とパスの再利用では元のdata storeが残る．前の版の削除記録と名前と同一性が一致したプロファイルのdata storeだけが消える |
 | `lost`，`disabled` | Local Stateを壊した後は，機能が無効の起動でも消去に失敗し，再度有効にしても失敗を検出できる |
@@ -597,7 +602,9 @@ Settings › Websitesの「Play Spotify with the macOS player」は既定で無�
 
 確認画面の既定は「Cancel」である．「Clear All」を選ぶと，このアプリのほかのユーザーデータのディレクトリの分も消え，次の再生でSpotifyがこのMacを新しい端末として登録する可能性があると伝える．Araratは削除待ちの記録を保存して読み戻し，再生を止める．WebKitの一覧にある再生用のdata storeを削除し，同じ一覧を再取得して対象が残っていない事を確認する．その後，現在のLocal Stateからこのアプリの所有の記録と`lost`を消し，ディスクから読み戻す．別のbundle IDの有効な記録は残す．
 
-設定の検索結果には消去の範囲を「All profiles in this app」と表示する．WebKitの応答は一覧の取得と削除を合わせて30秒まで待つ．失敗した時は「Try Again…」で再試行できる．全件の消去が完了したら，Profilesの「Retry」で保留中の削除を再開する．消去後に再生すると再びデータが保存されるため，設定を開き直した時は「Playback data cleared.」の表示をLibraryにデータが残る旨の説明に戻す．
+「Clearing playback data…」の表示期限は「Clear All」を確定してから65秒である．先行する消去と今回の消去に各30秒，記録の保存と読み戻しに5秒の余裕を見込む．保存の遅延などで表示期限が先に来た場合も，失敗を一度だけ返す．未着手の消去は実行せず，WebKitへの再試行も終了する．既に開始した記録の書き込みは，次の処理と重ならないよう完了を待つ．メインキューが停止していれば，表示の更新は再開後になる．
+
+設定の検索結果には消去の範囲を「All profiles in this app」と表示する．失敗した時は「Try Again…」で再試行できる．全件の消去が完了したら，Profilesの「Retry」で保留中の削除を再開する．消去後に再生すると再びデータが保存されるため，設定を開き直した時は「Playback data cleared.」の表示をLibraryにデータが残る旨の説明に戻す．
 
 #### 段階5の検査
 
@@ -1527,7 +1534,7 @@ CFFIXED_USER_HOME="$out/home" "$src/out/Ararat/protected_media_browser_tests" \
 | --- | --- |
 | `ProtectedMediaStabilityTest.MANUAL_ContinuousPlayback` | 1時間の検査では，再生60秒ごとに，タブを隠す，12秒進める，12秒戻す，240秒シークする（前後交互），0.5秒停止して再開する，タブを表示する操作を順に繰り返す．通常再生中にWebKitの再生速度が0になる，1秒間に時刻が0.5秒未満しか進まない，タブが再生中の扱いから外れる，のいずれかを停止とする．停止は0回，報告の最大間隔は2秒以内，要素との時刻の差は最大1秒以内を合格とする（3.8節，段階2の結果）．シークと一時停止を含めた報告の最大間隔も別に記録する |
 | `ProtectedMediaStabilityTest.ReleasesReplacedTracks` | ページが停止操作をせずに2回曲を送る．GC後に以前の要素が0個で，factory，demuxer，音声rendererが各1個である事を確認する |
-| `ProtectedMediaStabilityTest.ResumesReplacedTrack` | 12秒まで進めた曲から別の曲に替え，前の要素の`play()`で再開する．一時停止の通知，タブとWebKitの再生位置，曲の長さを確認する |
+| `ProtectedMediaStabilityTest.ResumesReplacedTrack` | 12秒まで進めた曲と別の曲を交互に再生する．一時停止の通知と，停止位置，指定した6秒，先頭からの再開を確認する．再開直後に音源を替えて`load()`した場合は，タブとWebKitの両方で新しい曲が先頭から始まる |
 | `ProtectedMediaStabilityTest.MANUAL_RepeatedSkips` | 曲の冒頭，中間，終了1.5秒前，区間の取得中，鍵の要求後の順に曲を送る．WebKit側では前の要素が停止して音源が外れた事を確認する．タブ側では前のblob URLを失効させ，要素への強参照を削除する．各GC後の件数を下の基準で判定し，最後の曲だけが遅延応答の到着後も進む事を確認する |
 | `ProtectedMediaStabilityTest.MANUAL_ReleasedSkips` | 上と同じ操作で，タブ側の前の要素も毎回停止し，音源を外す．再生中は再生ページ，ホスト接続，playerが各1，CDM，session，未完了の要求，鍵の要求とタイマー，取得中の区間は各0に戻る事を確認する |
 | `ProtectedMediaStabilityTest.MANUAL_PlainAudioSkips` | 保護対象外の文書で，同じ初期化区間と同じ数の無音AAC区間を連結し，MP4のblobを通常の音声要素で再生する．停止とシークは`ReleasedSkips`と同じである．区間の取得と鍵の要求は発生しないため，この2回はメタデータ取得後に曲を送る |
@@ -1556,6 +1563,8 @@ CFFIXED_USER_HOME="$out/home" "$src/out/Ararat/protected_media_browser_tests" \
 いずれも`paused=false`，`ended=false`のままで，`pause`と`ended`は発生しない．`StoppedDueToErrors()`は，メタデータ取得後にエラーがあり，現在位置がシーク可能な範囲外の場合だけ真になる．このため，現在位置が範囲内にある曲はエラー後も`CouldPlayIfEnoughData()`が真になり，`HasPendingActivityInternal()`が要素を保持する．
 
 修正後は交替の通知を受けたプレイヤーの弱参照を使い，タブのメインスレッドで`HTMLMediaElement::OnHlsPlayerReplaced`を呼ぶ．`PauseInternal`で一時停止し，シークと読み込みを終了して`HAVE_NOTHING`，`NETWORK_IDLE`にする．既に一時停止中なら`pause`を重ねて送らない．同じ要素が別の音源を読み込んでいれば，前のプレイヤーの弱参照は無効である．再開時には元の音源を再度読み込むため，blob URLは有効な状態で保持する必要がある．
+
+再生を譲った要素では，停止位置を`default_playback_start_position_`に保存し，公式の再生位置を0に戻す．Blinkは開始位置が0のときに公式の再生位置を返すため，ここに停止位置を残すと，`currentTime = 0`を指定しても停止位置から再開してしまう．メタデータを取得する前に音源を替えた場合は，交替で保存した開始位置だけを破棄する．通常の音声・動画要素で読み込み前に指定した開始位置は維持する．
 
 段階3での1曲の再生順は，手元のサーバーを使う`ProtectedMediaOnePlayTest.RecordsItFromPressToQuit`で検査する．`WrongPressesLeaveItJudged`では，次のプレイリストの受理，前の曲の`ended replaced`，次の曲の鍵が使える状態への移行をこの順に確認する．鍵を待つ間の交替は従来どおり`stopped key-abandoned`になる．
 
