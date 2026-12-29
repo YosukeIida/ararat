@@ -47,7 +47,7 @@ func promptsAndNoticeButtonsAreReadableAsTheAppDrawsThem() throws {
     let run = try runHarness(in: directory, commands: "settings-shot \(directory.path)\n", timeoutSeconds: 60)
     let reply = try #require(run.output.split(separator: "\n").first { $0.hasPrefix("ok settings-shot ") }, "\(run.output)\(run.error)")
     let shots = reply.split(separator: " ").dropFirst(2)
-    #expect(Set(shots).count == 58)
+    #expect(Set(shots).count == 74)
     for shot in shots {
         let parts = shot.split(separator: ":").map(String.init)
         let data = try Data(contentsOf: directory.appendingPathComponent(parts[0]))
