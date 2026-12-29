@@ -5011,7 +5011,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
       auto& history = *found->second;
       ararat::DropUserAgentOverrides(history.entries, target->GetProfile());
       auto storage = ararat::tab_history::TabHistory::Get().Areas(profile_name_value).Acquire(
-          target->GetProfile(), base::SysNSStringToUTF8(itemId), history.storage_id);
+          target->GetProfile(), base::SysNSStringToUTF8(itemId), history);
       contents = chrome::AddRestoredTab(target, history.entries, target->GetTabStripModel()->count(),
           history.selected, std::string(), std::nullopt, !background, false, base::TimeTicks::Now(),
           base::Time::Now(), storage.get(), sessions::SerializedUserAgentOverride(), {}, true, std::nullopt);

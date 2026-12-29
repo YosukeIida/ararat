@@ -38,7 +38,7 @@ void FileSequence::Write(std::string profile, std::string item, std::string gene
                                           admitted_at, std::move(history)).Then(std::move(reply));
 }
 void FileSequence::Read(std::string profile, std::string item, std::string row_url,
-                        base::OnceCallback<void(std::optional<Restore>)> reply) {
+                        base::OnceCallback<void(ReadResult)> reply) {
   files_.AsyncCall(&Files::Read).WithArgs(std::move(profile), std::move(item), std::move(row_url)).Then(std::move(reply));
 }
 void FileSequence::WriteCurrent(std::string profile, std::string item, uint64_t admitted_at,

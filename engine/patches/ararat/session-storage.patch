@@ -1,11 +1,12 @@
 --- a/chrome/browser/sessions/BUILD.gn
 +++ b/chrome/browser/sessions/BUILD.gn
-@@ -305,3 +305,4 @@
+@@ -305,3 +305,5 @@
      sources = [
 +      "//ararat/core/ararat_session_storage_browsertest.cc",
++      "//ararat/core/ararat_tab_history.mm",
        "better_session_restore_browsertest.cc",
        "encrypted_session_storage_browsertest.cc",
-@@ -318,6 +319,7 @@
+@@ -318,6 +320,7 @@
        ":impl",
        ":sessions",
        ":test_support",
@@ -13,6 +14,16 @@
        "//base",
        "//chrome/browser/collaboration/messaging",
        "//chrome/browser/page_content_annotations:extraction_service",
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -298,5 +298,6 @@
+   ScheduleCommand(sessions::CreateSessionStorageAssociatedCommand(
+       session_tab_helper->session_id(), session_storage_namespace->id()));
+-  session_storage_namespace->SetShouldPersist(true);
++  if (!session_storage_namespace->managed_by_ararat())
++    session_storage_namespace->SetShouldPersist(true);
+
+   // The tab being inserted is most likely already registered by
 --- a/components/sessions/core/serialized_navigation_entry.h
 +++ b/components/sessions/core/serialized_navigation_entry.h
 @@ -129,5 +129,8 @@
