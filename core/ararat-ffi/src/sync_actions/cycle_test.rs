@@ -1753,10 +1753,17 @@ fn restored_recovery(case: &str) {
         assert!(writer.is_some());
         assert_eq!(reopen().newer_recovery_writer(mac.clone()).unwrap(), writer);
         assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
-        assert!(matches!(cancel().unwrap(), SyncReplicaRecoveryStep::Cancelled));
-        assert!(mac.recovery_read().unwrap().is_none());
-        assert_eq!(*mac.pins.lock().unwrap(), newer);
-        assert_eq!(tabs(&reopen()), edits);
+        let resume = || reopen().advance_replica_recovery(None, mac.clone());
+        for finish in [&cancel as &dyn Fn() -> _, &resume] {
+            *mac.recovery.lock().unwrap() = Some(saved.clone());
+            mac.refuse_clear.store(true, SeqCst);
+            assert!(matches!(finish(), Err(CoreError::Store { message }) if message == "Clear interrupted"));
+            assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
+            assert!(matches!(finish().unwrap(), SyncReplicaRecoveryStep::Cancelled));
+            assert!(mac.recovery_read().unwrap().is_none());
+            assert_eq!(*mac.pins.lock().unwrap(), newer);
+            assert_eq!(tabs(&reopen()), edits);
+        }
         return;
     }
     if case != "unverified" {
