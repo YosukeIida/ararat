@@ -13,6 +13,7 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_test_util.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/content_settings/core/browser/cookie_settings.h"
 #include "components/sessions/content/content_platform_specific_tab_data.h"
@@ -235,6 +236,9 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, CloseUnreadableWithWindow) {
     return std::ranges::any_of(usage.Get(), [&](const auto& info) { return info.namespace_id == id; });
   };
   ASSERT_TRUE(on_disk());
+  auto* strip = browser()->GetTabStripModel();
+  strip->AppendWebContents(std::move(tab), false);
+  tab = strip->DetachWebContentsAtForInsertion(strip->count() - 1);
   tab.reset();
   areas().Purge("other", 2);
   EXPECT_FALSE(on_disk());
