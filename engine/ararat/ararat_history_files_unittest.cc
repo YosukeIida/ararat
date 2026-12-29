@@ -228,6 +228,33 @@ TEST_F(HistoryFilesTest, UnreadableTabSurvivesScanAndReadUntilAccessReturns) {
   EXPECT_TRUE(reopened.Read("Default", "tab", saved.url));
 }
 
+TEST_F(HistoryFilesTest, UnreadableTabAllowsOtherTabsToSaveAndRestore) {
+  Files files(temp_.GetPath());
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 1, History()));
+  ASSERT_TRUE(base::SetPosixFilePermissions(Path("Default", "tab"), 0000));
+  Files writer(temp_.GetPath());
+  auto saved = History();
+  saved.storage_id = "1c135d6b_f6cb_427c_8daa_0c0b4d510fb9";
+  ASSERT_TRUE(writer.WriteCurrent("Default", "other", 2, saved));
+  Files reopened(temp_.GetPath());
+  EXPECT_TRUE(reopened.Read("Default", "other", saved.url));
+  StorageIds expected{{"other", {saved.storage_id, 2}}};
+  EXPECT_EQ(expected, reopened.SessionIds("Default", {{"other", saved.url}}));
+  EXPECT_TRUE(base::PathExists(Path("Default", "tab")));
+}
+
+TEST_F(HistoryFilesTest, ExpiredUnreadableHistoryIsRemovedOnStartup) {
+  Files files(temp_.GetPath());
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 1, History()));
+  auto tab = Path("Default", "tab");
+  auto old = base::Time::Now() - base::Days(91);
+  ASSERT_TRUE(base::TouchFile(tab, old, old));
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0000));
+  Files reopened(temp_.GetPath());
+  EXPECT_TRUE(reopened.Ensure("Default"));
+  EXPECT_FALSE(base::PathExists(tab));
+}
+
 TEST_F(HistoryFilesTest, ExpiredHistoryIsNotRestoredWhenRemovalFails) {
   Files files(temp_.GetPath());
   auto saved = History();

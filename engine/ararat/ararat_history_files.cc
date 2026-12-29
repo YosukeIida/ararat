@@ -81,20 +81,18 @@ bool Prune(const base::FilePath& dir, const std::string& generation) {
       {}, base::FileEnumerator::FolderSearchPolicy::ALL,
       base::FileEnumerator::ErrorPolicy::STOP_ENUMERATION);
   const auto cutoff = base::Time::Now() - kRetention;
-  bool readable = true;
   for (auto path = files.Next(); !path.empty(); path = files.Next()) {
-    std::array<char, kPrefix> prefix;
-    int count = base::ReadFile(path, prefix.data(), prefix.size());
-    const bool valid_name = ValidName(path.BaseName().value());
-    if (valid_name && count < 0 && !files.GetInfo().IsDirectory()) {
-      readable = false;
-      continue;
+    if (ValidName(path.BaseName().value()) && !files.GetInfo().IsDirectory() &&
+        files.GetInfo().GetLastModifiedTime() >= cutoff) {
+      std::array<char, kPrefix> prefix;
+      int count = base::ReadFile(path, prefix.data(), prefix.size());
+      if (count < 0 || (count == static_cast<int>(kPrefix) &&
+                        PrefixMatches(std::string_view(prefix.data(), kPrefix), generation)))
+        continue;
     }
-    if (!valid_name || files.GetInfo().GetLastModifiedTime() < cutoff ||
-        count != static_cast<int>(kPrefix) || !PrefixMatches(std::string_view(prefix.data(), kPrefix), generation))
-      base::DeletePathRecursively(path);
+    base::DeletePathRecursively(path);
   }
-  return files.GetError() == base::File::FILE_OK && readable;
+  return files.GetError() == base::File::FILE_OK;
 }
 }  // namespace
 
