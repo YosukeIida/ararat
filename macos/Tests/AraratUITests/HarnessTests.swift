@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import Testing
 
-private struct HarnessRun {
+struct HarnessRun {
     let status: Int32
     let output: String
     let error: String
@@ -19,7 +19,7 @@ private func harnessDiagnostics(_ error: String) -> [Substring] {
 
 private final class HarnessTestBundle: NSObject {}
 
-private func runHarness(in directory: URL, arguments: [String] = [], commands: String = "", stopSignal: Int32? = nil, nullInput: Bool = false, timeoutSeconds: TimeInterval = 8) throws -> HarnessRun {
+func runHarness(in directory: URL, arguments: [String] = [], commands: String = "", stopSignal: Int32? = nil, nullInput: Bool = false, timeoutSeconds: TimeInterval = 8) throws -> HarnessRun {
     let process = Process()
     process.executableURL = Bundle(for: HarnessTestBundle.self).bundleURL.deletingLastPathComponent().appendingPathComponent("AraratHarness")
     process.arguments = ["--headless"] + arguments
