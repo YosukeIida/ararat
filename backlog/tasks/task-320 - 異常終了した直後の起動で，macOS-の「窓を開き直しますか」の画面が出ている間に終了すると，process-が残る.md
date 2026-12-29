@@ -20,3 +20,10 @@ TASK-168 の VM の確認（reports/protected-media-vm-2-final.txt の 2）で�
 <!-- AC:BEGIN -->
 - [ ] #1 この画面が出ている間に⌘Q か Dock の終了を選んだ時，Ararat が終わる（起きない事が分かれば，その根拠）
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+
+2026-12-29: 原因: 「開き直しますか」の画面は nesting を深くしないので，Chromium の DoQuit が modal を見分けられず，終了の合図が modal に消費される．⌘Q と Dock も同じ道．5 行の patch を pstack/batch-020/work に合流．残り: VM での確認（macos/scripts/vm-reopen-quit.sh）
+<!-- SECTION:NOTES:END -->

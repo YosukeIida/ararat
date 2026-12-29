@@ -20,3 +20,10 @@ TASK-319 の続き（reports/small-screens-2-final.txt）．閉じたタブの�
 <!-- AC:BEGIN -->
 - [ ] #1 利用者が見る入力欄と通知の文字が，明暗とも描いた画素で 4.5 以上
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+
+2026-12-29: 入力欄と通知の文字は，直す前は多くが 1.63（明）と 3.10（暗）．直した後は 4.8 以上，閉じるアイコンは 3.0．pstack/batch-020/work に合流．赤と黄色の画素の試験 3 件は，直す前の code でも HDR を入れた画面で落ちる → HDR を戻した後に流し直す
+<!-- SECTION:NOTES:END -->

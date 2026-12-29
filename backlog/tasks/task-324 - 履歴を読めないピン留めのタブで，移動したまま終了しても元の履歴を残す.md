@@ -1,0 +1,22 @@
+---
+id: TASK-324
+title: 履歴を読めないピン留めのタブで，移動したまま終了しても元の履歴を残す
+status: To Do
+assignee: []
+created_date: '2026-12-29T11:55:22Z'
+labels: []
+dependencies: []
+priority: low
+ordinal: 330000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-322 の最後のレビュー（reports/unreadable-history-review-2-final.txt）から．ピン留めのタブは移動しても行の URL が変わらない．履歴を読めない間に別の URL へ移動して終了すると，新しい履歴が元のファイルを上書きし，次に開く時に URL が合わず，どちらの履歴も残らない（0.0.19 と同じ）．案: 行の URL が移動に追従するタブだけで保護を外す．エンジンは区別を知らないので，開く時に core から渡す．読み取りの失敗が起きた時だけの，まれな場面
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 ピン留めのタブで，読めない間に移動して終了しても，次に読めた時に元の履歴が戻る
+<!-- AC:END -->
