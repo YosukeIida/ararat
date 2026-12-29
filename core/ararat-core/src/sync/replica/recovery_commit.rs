@@ -1176,6 +1176,11 @@ fn recovery_requires_both_empty_before_install() -> Result<()> {
 }
 
 #[test]
+fn restored_member_cannot_cancel_its_own_or_another_pending_recovery() -> Result<()> {
+    recovery_restart("restored_conflict")
+}
+
+#[test]
 fn restored_member_can_cancel_after_verified_retirement() -> Result<()> {
     recovery_restart("restored_retired")
 }
@@ -1352,6 +1357,28 @@ fn recovery_restart(case: &str) -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let pins = Arc::new(Pins::default());
     let open = || Store::open_pinned(&dir.path().join("w.sqlite"), None, pins.clone());
+    if case == "restored_conflict" {
+        open().unwrap().0.with_replica_connection(|db, _| ack_test::install(db, &Pins::default()))?;
+        let store = open().unwrap().0;
+        assert!(plan.can_cancel(&store, &keys));
+        let mut local = DeviceKeys::generate()?;
+        *local.signing = [45; 32];
+        plan.device = local.candidate()?.id;
+        assert!(!plan.can_cancel(&store, &local));
+        plan.device = candidate.id;
+        store.remember_missing_keys(epoch.roster(), &[g.roster.clone()])?;
+        store.with_replica_connection(|db, pins| {
+            Record::recovery(db, true)?.save(&Pending(db, pins, None), &local.signing, &job, true)?;
+            db.execute("DELETE FROM sync_retirement", [])?;
+            Ok(())
+        })?;
+        assert!(!plan.can_cancel(&store, &keys));
+        store.with_replica_connection(|db, _| {
+            assert!(Record::recovery(db, true)?.pending());
+            Ok(())
+        })?;
+        return Ok(());
+    }
     if case == "restored_member" {
         open().unwrap().0.with_replica_connection(|db, _| ack_test::install(db, &Pins::default()))?;
         let resume = |epoch| plan.advance_with(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator),
