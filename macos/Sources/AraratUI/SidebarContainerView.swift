@@ -13,6 +13,15 @@ private final class ToastView: NSView {
 public enum ToastPresentation {
     public static let linkCopied = "Link copied"
     public static let height: CGFloat = 40
+
+    static func actionButton(_ title: String) -> NSButton {
+        let button = NSButton(title: title, target: nil, action: nil)
+        button.isBordered = false
+        button.contentTintColor = .labelColor
+        button.font = .systemFont(ofSize: 12, weight: .semibold)
+        return button
+    }
+
     private static let linkIconSize: CGFloat = 14
     private static let linkIconGap: CGFloat = 8
     public static let linkIconSpace = linkIconSize + linkIconGap
@@ -52,7 +61,7 @@ public final class SidebarContainerView: NSView {
     private let toastLabel = NSTextField(labelWithString: ToastPresentation.linkCopied)
     private lazy var playbackWidth = toastLabel.widthAnchor.constraint(equalToConstant: 0)
     private(set) lazy var toastIcon = ToastPresentation.addLinkIcon(to: toast, beside: toastLabel)
-    private let toastUndo = NSButton(title: "Undo", target: nil, action: nil)
+    private let toastUndo = ToastPresentation.actionButton("Undo")
     private var toastAction: (() -> Void)?
     private var toastLabelLeading: NSLayoutConstraint!
     private var toastLabelCenter: NSLayoutConstraint!
@@ -342,7 +351,6 @@ public final class SidebarContainerView: NSView {
             toastLabel.centerYAnchor.constraint(equalTo: toast.centerYAnchor),
         ])
         toastUndo.translatesAutoresizingMaskIntoConstraints = false
-        toastUndo.bezelStyle = .inline
         toastUndo.target = self
         toastUndo.action = #selector(undoToast)
         toast.addSubview(toastUndo)

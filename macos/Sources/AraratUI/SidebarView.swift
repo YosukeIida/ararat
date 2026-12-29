@@ -25,7 +25,7 @@ public final class SidebarView: NSView {
     let historyBanner: NSView = HistoryCardView()
     private let historyTextColumn = NSStackView()
     private let historyTitle = NSTextField(wrappingLabelWithString: "History not fully deleted")
-    private let historyRetryButton = NSButton()
+    private let historyRetryButton = ToastPresentation.actionButton("Try Again")
     private let historyDismissButton = NSButton()
     private static let historyWarningTint = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -1496,10 +1496,6 @@ public final class SidebarView: NSView {
             dock.topAnchor.constraint(equalTo: bottomBar.topAnchor), dock.bottomAnchor.constraint(equalTo: bottomBar.bottomAnchor),
             bottomBar.heightAnchor.constraint(equalToConstant: SidebarMetrics.libraryButtonSize),
         ])
-        historyRetryButton.title = "Try Again"
-        historyRetryButton.isBordered = false
-        historyRetryButton.contentTintColor = .labelColor
-        historyRetryButton.font = .systemFont(ofSize: 12, weight: .semibold)
         historyRetryButton.target = self
         historyRetryButton.action = #selector(retryHistory)
         historyDismissButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
