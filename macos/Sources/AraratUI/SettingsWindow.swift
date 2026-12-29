@@ -557,6 +557,7 @@ struct SettingsInput: View {
                 TextField(label, text: $text, prompt: Text(verbatim: ""))
             }
         }
+            .accessibilityLabel(label)
             .focused(active)
             .onReceive(NotificationCenter.default.publisher(for: NSText.didChangeNotification)) { note in
                 guard active.wrappedValue else { return }

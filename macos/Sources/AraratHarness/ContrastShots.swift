@@ -25,6 +25,7 @@ extension HarnessDelegate {
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
             }
         }
+        NSApp.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
         var shots: [String] = []
         func capture(_ root: NSView, _ control: NSView?, _ id: String) throws {
             guard let control, !control.isHiddenOrHasHiddenAncestor else { throw CocoaError(.fileReadUnknown, userInfo: [NSLocalizedDescriptionKey: id]) }
@@ -48,7 +49,17 @@ extension HarnessDelegate {
             backdrop.addSubview(view)
             defer { view.removeFromSuperview() }
             settle(backdrop)
-            try capture(backdrop, views(view).compactMap { $0 as? NSTextField }.first { $0.isEditable }, id)
+            func named(_ element: any NSAccessibilityProtocol) -> Bool {
+                if element.accessibilityRole() == .textField,
+                   [element.accessibilityLabel(), element.accessibilityTitle(), element.accessibilityPlaceholderValue()]
+                       .contains(where: { $0?.isEmpty == false }) { return true }
+                return (element.accessibilityChildren() ?? []).compactMap { $0 as? any NSAccessibilityProtocol }.contains(where: named)
+            }
+            guard named(view) else {
+                throw CocoaError(.fileReadUnknown, userInfo: [NSLocalizedDescriptionKey: "no accessible name: \(id)"])
+            }
+            let field = views(view).compactMap { $0 as? NSTextField }.first { $0.isEditable }
+            try capture(backdrop, field, id)
         }
         for (name, theme) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             NSApp.appearance = NSAppearance(named: theme)
