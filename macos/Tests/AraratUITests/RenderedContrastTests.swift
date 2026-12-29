@@ -41,13 +41,13 @@ private func views<View: NSView>(_ type: View.Type, in root: NSView) -> [View] {
 }
 
 @Test
-func settingsSearchPromptsAreReadableAsTheAppDrawsThem() throws {
+func promptsAndNoticeButtonsAreReadableAsTheAppDrawsThem() throws {
     let directory = try testTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let run = try runHarness(in: directory, commands: "settings-shot \(directory.path)\n", timeoutSeconds: 30)
+    let run = try runHarness(in: directory, commands: "settings-shot \(directory.path)\n", timeoutSeconds: 60)
     let reply = try #require(run.output.split(separator: "\n").first { $0.hasPrefix("ok settings-shot ") }, "\(run.output)\(run.error)")
     let shots = reply.split(separator: " ").dropFirst(2)
-    #expect(shots.count == 8)
+    #expect(Set(shots).count == 58)
     for shot in shots {
         let parts = shot.split(separator: ":").map(String.init)
         let data = try Data(contentsOf: directory.appendingPathComponent(parts[0]))
@@ -55,6 +55,7 @@ func settingsSearchPromptsAreReadableAsTheAppDrawsThem() throws {
         let frame = parts.dropFirst().compactMap(Int.init)
         let rep = try #require(NSBitmapImageRep(data: data))
         let ratio = try drawnContrast(rep, x: frame[0], top: frame[1], width: frame[2], height: frame[3])
+        print("contrast \(parts[0]) \(ratio)")
         #expect(ratio >= 4.5, "\(parts[0]) \(ratio)")
     }
 }

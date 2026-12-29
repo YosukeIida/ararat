@@ -125,6 +125,23 @@ public final class SettingsCheckProbe: NSObject {
     public var airTrafficRules: [Rule] { model.airTraffic.routing?.rules ?? [] }
     public var airTrafficAccessibilityTree: [String] { accessibilityDump() }
 
+    @ViewBuilder private static func emptyField(_ label: String) -> some View {
+        switch label {
+        case "Profile name", "Space name":
+            SettingsNameField(label: label, text: .constant(""))
+        case "8-digit code", "24-word recovery phrase":
+            SecureField(label, text: .constant(""))
+        case "Space icon", "URL", "https://…":
+            TextField(label, text: .constant("")).textFieldStyle(.roundedBorder)
+        default:
+            TextField(label, text: .constant(""))
+        }
+    }
+
+    package static func emptyInput(_ label: String) -> NSView {
+        NSHostingView(rootView: emptyField(label).labelsHidden().frame(width: 220).padding().background(SettingsColor.card))
+    }
+
     public func focusAirTrafficURL() -> Bool {
         guard let content, let field = views(content).compactMap({ $0 as? NSTextField }).last(where: { $0.placeholderString == "URL" }) else { return false }
         return window.makeFirstResponder(field)
