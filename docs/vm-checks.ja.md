@@ -839,6 +839,28 @@ bash macos/scripts/check-safe-storage.sh ~/ararat-app/Ararat.app/Contents/MacOS/
 結果のJSONには，使用した翻訳器（導入済みのApple言語対または模擬翻訳器），
 スクリーンショットのパス，プライベートページの識別子が一時プロファイルやワークスペースDBに残ったかを記録する．
 
+## 異常終了後の窓の再開確認中に終了する
+
+使い捨てのmacOS 27.2.1ゲストで，ほかのAraratを終了し，ログイン中のlumeで実行する．
+スクリプトは一時プロファイルで起動した検査用プロセスにSIGSEGVを送り，直後に別の一時プロファイルで起動する．
+
+```sh
+app="$HOME/ararat-app/Ararat.app"
+for i in {1..13}; do bash vm-reopen-quit.sh "$app" seed || break; done
+bash vm-reopen-quit.sh "$app" keyboard
+bash vm-reopen-quit.sh "$app" dock
+bash vm-reopen-quit.sh "$app" logout
+```
+
+各行を個別に実行する．seedは検査結果とメインループからの復帰，終了コード0を自動で確認する．
+残りの3件は，Araratの窓を開き直すか尋ねる画面を表示したまま，順に⌘Q，Dockの「終了」，ゲストのログアウトを操作する．
+異常終了の報告画面だけが出た回は再試行する．Ararat自身の終了確認が出た場合だけ「終了」を選ぶ．
+
+対象PIDのログで`quit_termination_accepted`の後にプロセスが終了することを確認する．
+この行がなければ，`appkit_terminate`と`quit_confirmation`から要求の到達と確認待ちを区別する．
+終了を受理したまま約25秒後も残る場合は，表示された2番目のディレクトリの`sample.txt`と`lifecycle`を保存する．
+ログアウトで端末も終了する場合は，別のSSH接続で対象PIDの終了とゲストのログアウト完了を確認する．
+
 ## Quitのショートカットと終了確認
 
 ロックを解除したゲストのコンソールで，通常の検査用バンドルの実行ファイルを`app`に指定する．

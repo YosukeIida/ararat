@@ -124,3 +124,4 @@ ararat/protected-media-hls-demuxer-hook.patch
 ararat/protected-media-renderer-hooks.patch
 ararat/protected-media-browser-hooks.patch
 ararat/protected-media-store.patch
+ararat/quit-reopen-dialog.patch
