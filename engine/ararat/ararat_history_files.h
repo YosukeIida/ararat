@@ -53,7 +53,7 @@ class Files {
 
  private:
   std::optional<Restore> Load(const std::string& profile, const std::string& item,
-                              const std::string& row_url, bool prune);
+                              const std::string& row_url, bool prune, bool& readable);
   base::FilePath ProfilePath(const std::string& profile) const;
   base::FilePath HistoryPath(const std::string& profile, const std::string& item) const;
   base::FilePath user_data_;

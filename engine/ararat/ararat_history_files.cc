@@ -4,6 +4,8 @@
 
 #include "ararat/core/ararat_history_files.h"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <array>
 #include <string_view>
@@ -27,6 +29,11 @@ constexpr char kMarker[] = "Ararat Tab History Generation";
 constexpr size_t kPrefix = 44;
 constexpr size_t kMaxFile = 4 * 1024 * 1024;
 constexpr int kMaxEntry = 256 * 1024;
+constexpr auto kRetention = base::Days(90);
+
+base::FilePath PendingClear(const base::FilePath& root) {
+  return root.DirName().Append("Ararat Tab History Clear " + root.BaseName().value());
+}
 
 bool ValidGeneration(std::string_view value) {
   return value.size() == 32 && std::all_of(value.begin(), value.end(), [](char c) {
@@ -56,7 +63,7 @@ uint64_t Stamp(std::string_view bytes) {
 }
 
 bool DeleteDirectoryContents(const base::FilePath& dir) {
-  if (!base::CreateDirectory(dir)) return false;
+  if (!base::CreateDirectory(dir) || access(dir.value().c_str(), X_OK) != 0) return false;
   base::FileEnumerator files(dir, false,
       base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES | base::FileEnumerator::SHOW_SYM_LINKS,
       {}, base::FileEnumerator::FolderSearchPolicy::ALL,
@@ -68,21 +75,24 @@ bool DeleteDirectoryContents(const base::FilePath& dir) {
 }
 
 bool Prune(const base::FilePath& dir, const std::string& generation) {
-  if (!base::CreateDirectory(dir)) return false;
+  if (!base::CreateDirectory(dir) || access(dir.value().c_str(), X_OK) != 0) return false;
   base::FileEnumerator files(dir, false,
       base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES | base::FileEnumerator::SHOW_SYM_LINKS,
       {}, base::FileEnumerator::FolderSearchPolicy::ALL,
       base::FileEnumerator::ErrorPolicy::STOP_ENUMERATION);
-  const auto cutoff = base::Time::Now() - base::Days(90);
-  bool ok = true;
+  const auto cutoff = base::Time::Now() - kRetention;
   for (auto path = files.Next(); !path.empty(); path = files.Next()) {
-    std::array<char, kPrefix> prefix;
-    int count = base::ReadFile(path, prefix.data(), prefix.size());
-    if (!ValidName(path.BaseName().value()) || files.GetInfo().GetLastModifiedTime() < cutoff ||
-        count != static_cast<int>(kPrefix) || !PrefixMatches(std::string_view(prefix.data(), kPrefix), generation))
-      ok = base::DeletePathRecursively(path) && ok;
+    if (ValidName(path.BaseName().value()) && !files.GetInfo().IsDirectory() &&
+        files.GetInfo().GetLastModifiedTime() >= cutoff) {
+      std::array<char, kPrefix> prefix;
+      int count = base::ReadFile(path, prefix.data(), prefix.size());
+      if (count < 0 || (count == static_cast<int>(kPrefix) &&
+                        PrefixMatches(std::string_view(prefix.data(), kPrefix), generation)))
+        continue;
+    }
+    base::DeletePathRecursively(path);
   }
-  return files.GetError() == base::File::FILE_OK && ok;
+  return files.GetError() == base::File::FILE_OK;
 }
 }  // namespace
 
@@ -113,6 +123,10 @@ std::optional<std::string> Files::Ensure(const std::string& profile) {
   if (auto found = generations_.find(profile); found != generations_.end()) return found->second;
   auto root = ProfilePath(profile);
   if (root.empty()) return std::nullopt;
+  auto pending = PendingClear(root);
+  base::File clear(pending, base::File::FLAG_OPEN | base::File::FLAG_READ);
+  if (!clear.IsValid() && clear.error_details() != base::File::FILE_ERROR_NOT_FOUND)
+    return std::nullopt;
   std::string generation;
   auto marker = root.AppendASCII(kMarker);
   base::File file(marker, base::File::FLAG_OPEN | base::File::FLAG_READ);
@@ -124,11 +138,12 @@ std::optional<std::string> Files::Ensure(const std::string& profile) {
   } else if (file.error_details() != base::File::FILE_ERROR_NOT_FOUND) {
     return std::nullopt;
   }
-  if (!ValidGeneration(generation)) {
+  if (clear.IsValid() || !ValidGeneration(generation)) {
     generation = NewGeneration();
     if (!base::CreateDirectory(root) || !base::ImportantFileWriter::WriteFileAtomically(marker, generation))
       return std::nullopt;
-    if (!DeleteDirectoryContents(root.AppendASCII(kDirectory))) return std::nullopt;
+    if (clear.IsValid() && !base::DeleteFile(pending)) return std::nullopt;
+    DeleteDirectoryContents(root.AppendASCII(kDirectory));
   }
   if (!Prune(root.AppendASCII(kDirectory), generation)) return std::nullopt;
   generations_.emplace(profile, generation);
@@ -140,7 +155,12 @@ bool Files::Clear(const std::string& profile, const std::string& generation) {
   if (root.empty() || !ValidGeneration(generation)) return false;
   bool marker = base::CreateDirectory(root) &&
       base::ImportantFileWriter::WriteFileAtomically(root.AppendASCII(kMarker), generation);
-  if (marker) {
+  auto pending = PendingClear(root);
+  if (!marker) {
+    base::File clear(pending, base::File::FLAG_CREATE | base::File::FLAG_WRITE);
+  }
+  const bool ready = marker && base::DeleteFile(pending);
+  if (ready) {
     generations_[profile] = generation;
     blocked_.erase(profile);
   } else {
@@ -148,7 +168,7 @@ bool Files::Clear(const std::string& profile, const std::string& generation) {
     blocked_.insert(profile);
   }
   bool deleted = DeleteDirectoryContents(root.AppendASCII(kDirectory));
-  return marker && deleted;
+  return ready && deleted;
 }
 
 bool Files::Purge(const std::string& profile, const std::string& item, uint64_t changed_at) {
@@ -157,7 +177,10 @@ bool Files::Purge(const std::string& profile, const std::string& item, uint64_t 
   if (path.empty()) return false;
   (void)Ensure(profile);
   base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_READ);
-  if (!file.IsValid()) return file.error_details() == base::File::FILE_ERROR_NOT_FOUND;
+  if (!file.IsValid()) {
+    if (file.error_details() == base::File::FILE_ERROR_ACCESS_DENIED) return base::DeleteFile(path);
+    return file.error_details() == base::File::FILE_ERROR_NOT_FOUND;
+  }
   std::array<uint8_t, kPrefix> prefix;
   auto count = file.ReadAtCurrentPos(prefix);
   if (!count) return false;
@@ -203,16 +226,37 @@ bool Files::WriteCurrent(const std::string& profile, const std::string& item,
 
 std::optional<Restore> Files::Read(const std::string& profile, const std::string& item,
                                    const std::string& row_url) {
-  return Load(profile, item, row_url, true);
+  bool readable;
+  return Load(profile, item, row_url, true, readable);
 }
 
 std::optional<Restore> Files::Load(const std::string& profile, const std::string& item,
-                                   const std::string& row_url, bool prune) {
+                                   const std::string& row_url, bool prune, bool& readable) {
+  readable = true;
   auto path = HistoryPath(profile, item);
   auto generation = Ensure(profile);
   if (path.empty() || !generation) return std::nullopt;
+  base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_READ);
+  if (!file.IsValid()) {
+    readable = file.error_details() == base::File::FILE_ERROR_NOT_FOUND;
+    return std::nullopt;
+  }
+  base::File::Info info;
+  if (!file.GetInfo(&info)) {
+    readable = false;
+    return std::nullopt;
+  }
+  if (info.is_directory) return std::nullopt;
   std::string bytes;
-  if (!base::ReadFileToStringWithMaxSize(path, &bytes, kMaxFile) || !PrefixMatches(bytes, *generation)) {
+  if (info.size >= static_cast<int64_t>(kPrefix) && info.size <= static_cast<int64_t>(kMaxFile) &&
+      info.last_modified >= base::Time::Now() - kRetention) {
+    bytes.resize(info.size);
+    if (!file.ReadAtCurrentPosAndCheck(base::as_writable_byte_span(bytes))) {
+      readable = false;
+      return std::nullopt;
+    }
+  }
+  if (!PrefixMatches(bytes, *generation)) {
     if (prune) base::DeleteFile(path);
     return std::nullopt;
   }
@@ -233,8 +277,8 @@ std::optional<Restore> Files::Load(const std::string& profile, const std::string
   }
   if (!pickle.ReachedEnd()) { if (prune) base::DeleteFile(path); return std::nullopt; }
   result.admitted_at = Stamp(bytes);
-  const auto& info = result.entries[result.selected].extended_info_map();
-  if (auto it = info.find("ararat.storage"); it != info.end()) {
+  const auto& extended_info = result.entries[result.selected].extended_info_map();
+  if (auto it = extended_info.find("ararat.storage"); it != extended_info.end()) {
     auto uuid = it->second;
     if (std::ranges::count(uuid, '_') == 4) {
       std::ranges::replace(uuid, '_', '-');
@@ -248,7 +292,9 @@ std::optional<StorageIds> Files::SessionIds(const std::string& profile, const Se
   if (!Ensure(profile)) return std::nullopt;
   StorageIds ids;
   for (const auto& [item, url] : rows) {
-    auto history = Load(profile, item, url, false);
+    bool readable;
+    auto history = Load(profile, item, url, false, readable);
+    if (!readable) return std::nullopt;
     if (history && !history->storage_id.empty())
       ids.emplace(item, std::make_pair(history->storage_id, history->admitted_at));
   }
