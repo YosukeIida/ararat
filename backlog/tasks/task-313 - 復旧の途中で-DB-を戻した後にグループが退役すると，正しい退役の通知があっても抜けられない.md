@@ -1,10 +1,10 @@
 ---
 id: TASK-313
 title: 復旧の途中で DB を戻した後にグループが退役すると，正しい退役の通知があっても抜けられない
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-28T17:34:20Z'
-updated_date: '2026-12-29T04:31:54Z'
+updated_date: '2026-12-29T04:33:56Z'
 labels: []
 dependencies: []
 priority: low
@@ -33,4 +33,6 @@ TASK-304/311 の再レビュー（reports/recovery-last-review-2-final.txt の�
 2026-12-29: レビュー（reports/recovery-retired-restore-review-final.txt）は止める指摘なし．この直しが持ち込んだ後退 1 件（退役していないグループで Cancel を押すと，元の DB に戻しても再開できない）を，統合の前に直す（recovery-retired-restore-2，Codex medium）
 
 2026-12-29: 後退を直した（bfa467b63，Rust 1,645 合格）．最後のレビューは統合してよい．中継の試験の合格を待って 0.0.19 の束へ
+
+2026-12-29: 関係する中継の試験 7 件が合格（retired_approval_on_restored_member を含む）．0.0.19 の束に合流．残り: 束の全件と公開
 <!-- SECTION:NOTES:END -->
