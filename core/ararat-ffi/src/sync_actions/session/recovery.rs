@@ -381,7 +381,7 @@ impl WorkspaceStore {
             match p.plan.check_cancel(&self.store, &p.keys()) {
                 Err(_) => return Err(invalid("Confirm recovery status before cancelling")),
                 Ok(Cancellation::Review) => return Ok(SyncReplicaRecoveryStep::Review),
-                Ok(Cancellation::Restored) => (),
+                Ok(Cancellation::Restored) => p.removed = None,
                 Ok(Cancellation::Newer(writer)) => {
                     if let Some(raw) = &previous && sync_credential_device(raw.clone())? != writer {
                         return Err(invalid("Sync credentials changed."));

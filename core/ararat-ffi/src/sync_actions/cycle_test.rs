@@ -1675,6 +1675,69 @@ fn second(dir: &std::path::Path, name: &str) -> (Arc<WorkspaceStore>, Arc<Mac>) 
     (b, other)
 }
 
+fn recovery_approval(origin: &str, group: [u8; 16]) -> serde_json::Value {
+    use serde_json::json;
+    let keys = DeviceKeys::generate().unwrap();
+    let hash = [1u8; 32];
+    let candidate = json!({
+        "origin": origin, "generation": GENERATION, "group": group, "operator": public_key(&OPERATOR),
+        "genesis": hash, "signing": *keys.signing, "sealing": *keys.sealing,
+    });
+    let mut credentials = candidate.clone();
+    credentials["epoch"] = json!(1);
+    credentials["content"] = json!(hash);
+    credentials["recovery"] = json!(hash);
+    json!({
+        "candidate": candidate, "credentials": credentials, "backup": "backup", "choices": "{}", "approval": hash,
+        "plan": {
+            "auth": {"group": group, "epoch": 1, "revision": 1, "tip": hash, "entropy": hash},
+            "generation": GENERATION, "genesis": hash, "device": keys.candidate().unwrap().id,
+            "approval": hash, "parent": hash, "lost": [], "keep": [], "reviewed": [],
+        },
+    })
+}
+
+#[test]
+fn cancel_recovery_after_removal_and_database_rollback_requires_verified_retirement() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("before.sqlite");
+    let (store, mac) = second(dir.path(), "before");
+    let edits = tabs(&store);
+    store.store.flush().unwrap();
+    drop(store);
+    WorkspaceStore::open_replica_fixture(path.display().to_string(), mac.clone()).unwrap();
+    mac.pins.lock().unwrap().take();
+    let group = [7; 16];
+    let mut plan = recovery_approval(loopback(), group);
+    plan["credentials"] = json!(null);
+    plan["cancelling"] = json!(true);
+    plan["removed"] = json!(vec![2u8; 32]);
+    let saved = serde_json::to_vec(&plan).unwrap();
+    mac.stop_after_plan.store(true, SeqCst);
+    assert!(mac.recovery_save(None, saved.clone()).is_err());
+    let reopen = || open(&path, mac.clone());
+    let cancel = || reopen().cancel_replica_recovery(None, mac.clone());
+    assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
+    *mac.reply.lock().unwrap() = Some(Box::new(|_| (404, Value::Null)));
+    let result = cancel();
+    assert!(matches!(&result, Err(CoreError::Store { message })
+        if message.starts_with("Ararat can’t verify the old sync group. Your edits stay on this Mac.")), "{:?}", result.err());
+    assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
+    reply_retired(&mac, group);
+    mac.refuse_clear.store(true, SeqCst);
+    assert!(matches!(cancel(), Err(CoreError::Store { message }) if message == "Clear interrupted"));
+    assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
+    reply_retired(&mac, [8; 16]);
+    assert!(matches!(cancel(), Err(CoreError::Store { message })
+        if message == "The retirement notice is for a different sync group."));
+    assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
+    reply_retired(&mac, group);
+    assert!(matches!(cancel().unwrap(), SyncReplicaRecoveryStep::Cancelled));
+    assert!(mac.recovery_read().unwrap().is_none());
+    assert_eq!(tabs(&reopen()), edits);
+}
+
 #[test]
 fn retired_approval_resumes_after_the_journal_is_cleared() {
     use ararat_core::sync::membership::{OperatorAction, OperatorStatement};
@@ -1687,24 +1750,8 @@ fn retired_approval_resumes_after_the_journal_is_cleared() {
     let reopen = || open(&dir.path().join("recover.sqlite"), mac.clone());
     let origin = "https://example.com";
     let group = [7u8; 16];
-    let keys = DeviceKeys::generate().unwrap();
+    let plan = recovery_approval(origin, group);
     let hash = [1u8; 32];
-    let candidate = json!({
-        "origin": origin, "generation": GENERATION, "group": group, "operator": public_key(&OPERATOR),
-        "genesis": hash, "signing": *keys.signing, "sealing": *keys.sealing,
-    });
-    let mut credentials = candidate.clone();
-    credentials["epoch"] = json!(1);
-    credentials["content"] = json!(hash);
-    credentials["recovery"] = json!(hash);
-    let plan = json!({
-        "candidate": candidate, "credentials": credentials, "backup": "backup", "choices": "{}", "approval": hash,
-        "plan": {
-            "auth": {"group": group, "epoch": 1, "revision": 1, "tip": hash, "entropy": hash},
-            "generation": GENERATION, "genesis": hash, "device": keys.candidate().unwrap().id,
-            "approval": hash, "parent": hash, "lost": [], "keep": [], "reviewed": [],
-        },
-    });
     let resume = || reopen().advance_replica_recovery(None, mac.clone());
     for case in ["forged", "group", "old", "origin", "foreign_group", "foreign_keys", "cancelling", "retired"] {
         let notice = OperatorStatement {
