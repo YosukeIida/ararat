@@ -543,6 +543,7 @@ source_set("entry") {
     "//ui/menus",
     "//chrome/browser/external_protocol",
     "//chrome/browser/lifetime:lifetime",
+    "//components/keep_alive_registry",
     "//chrome/browser/profiles:profile_manager",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/profiles/keep_alive:keep_alive",

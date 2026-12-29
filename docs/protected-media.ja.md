@@ -500,7 +500,7 @@ WebKitの応答を待つ上限は，起動時の復旧で5秒，閲覧データ�
 
 #### 使い捨てのVMでの検査
 
-既存のProfile deletionの検査（`docs/vm-checks.md`）と別に，`vm-media-fixture.rb`を`vm-media-store.sh`と同じディレクトリに置き，VM内で`bash macos/scripts/vm-media-store.sh /path/to/Ararat.app`を実行する．再生には合成した無音の音声を使う．
+既存のProfile deletionの検査（`docs/vm-checks.md`）と別に，`vm-media-fixture.rb`を`vm-media-store.sh`と同じディレクトリに置き，VM内で`bash macos/scripts/vm-media-store.sh /path/to/Ararat.app`を実行する．再生には合成した無音の音声を使う．この検査だけで`--noerrdialogs`を指定し，Local State破損時のダイアログで検査が停止するのを防ぐ．`failure`は2回の期限切れを待つため，検査全体の制限時間を60秒から120秒に延ばす．
 
 | ケース | 確認する動作 |
 | --- | --- |
@@ -516,6 +516,16 @@ WebKitの応答を待つ上限は，起動時の復旧で5秒，閲覧データ�
 アプリの終了後，data storeを消す前に，対象のディレクトリが存在することを確認し，`~/Library/WebKit`以下で暗号文の一部と各区間に埋め込んだ乱数を検索する．一致した場合は種類だけを報告して失敗とする．検出できるのは検査時点で同じバイト列が残る場合に限る．
 
 手元のSDKの公開ヘッダー（`WKWebsiteDataStore.h`，`WKWebViewConfiguration.h`）には，永続のdata storeでMediaCacheだけを無効にする設定は見当たらない．区間が残る場合は，独自のschemeの応答に`Cache-Control: no-store`を指定して再検査する．この指定がMediaCacheに効くかは未確認である．
+
+#### VMで準備の完了後に終了しない場合
+
+2026-12-29のVM検査で，`seed`が成功を出力した後にプロセスが終了しない事例が7回あった．単独で10回実行したときには再現せず，異常終了の直後の起動で1回再現した．
+
+`seed`は新規の2つのプロファイルで再生ページを開いて閉じ，保存の完了を待ち，WebKitの一覧と終了時刻を確認してから成功を返す．WebKitは一覧取得前に初期化済みで，削除も呼び出さない．初回の一覧取得時の異常終了や削除時の「使用中」とは別の問題である．
+
+`MediaStoreCheck.run`は結果を出力した後，`AraratFinishSliceCheck`から`AraratQuit`を呼び，ChromiumのUIスレッドに`chrome::AttemptExit`を登録する．通常の⌘QはAppKitまたはChromiumのユーザー操作から終了確認を経て，検査と共通の`AppController`の終了処理に入る．採取したスタック（`hang-seed2.txt`）ではメインスレッドがAppKitのイベント待ちにあり，終了要求の実行と，終了を保留するKeepAliveの解放のどちらまで進んだかは分からない．⌘Qで同じ停止が起きるかは未確認である．
+
+再発時は，台本が失敗時に出力する`ararat-teardown`の行を確認する．`AttemptExit posted=1`の後に`AttemptExit entered`がなければ，登録した終了処理が実行されていない．終了要求から5秒後にもプロセスが動いていれば，メインキューで終了要求の状態（`trying`），終了処理の開始（`shutdown`），KeepAliveの種類と件数を記録する．`trying=1 shutdown=0`なら残っているKeepAliveを，`shutdown=1`なら`main message loop returned`と`ChromeMain returned`の有無を確認する．
 
 #### 閲覧データの消去
 
