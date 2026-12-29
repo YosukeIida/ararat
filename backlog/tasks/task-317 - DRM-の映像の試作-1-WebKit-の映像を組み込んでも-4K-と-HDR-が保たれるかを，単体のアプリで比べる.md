@@ -4,7 +4,7 @@ title: 'DRM の映像の試作 1: WebKit の映像を組み込んでも 4K と H
 status: In Progress
 assignee: []
 created_date: '2026-12-28T21:28:09Z'
-updated_date: '2026-12-28T21:29:14Z'
+updated_date: '2026-12-29T00:19:49Z'
 labels: []
 dependencies: []
 references:
@@ -41,4 +41,6 @@ ordinal: 323000
 暗号化された映像でも同じ結果になるかは，この試作では分からない．記録に未確認として書く
 
 2026-12-29: 着手（drm-compose，Claude xhigh）．branch pstack/drm-compose/work．develop には入れない
+
+2026-12-29: 途中の結果: この Mac の画面（3440×1440 で HDR は切，1920×1080）では，4K と HDR が画面に届くかを測れない．画面のロックで残りの測定が止まっている．復号は SDR，HDR10，Dolby Vision とも 4K で成功．A は HDR の判断をメインの画面で行う見込み（ソースを読んだ結果）で，B は見ている画面で決まる．owner に，HDR の設定，4K の画面，ロックの解除を確かめる
 <!-- SECTION:NOTES:END -->
