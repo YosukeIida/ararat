@@ -276,8 +276,8 @@ std::optional<Restore> Files::Load(const std::string& profile, const std::string
   }
   if (!pickle.ReachedEnd()) { if (prune) base::DeleteFile(path); return std::nullopt; }
   result.admitted_at = Stamp(bytes);
-  const auto& info = result.entries[result.selected].extended_info_map();
-  if (auto it = info.find("ararat.storage"); it != info.end()) {
+  const auto& extended_info = result.entries[result.selected].extended_info_map();
+  if (auto it = extended_info.find("ararat.storage"); it != extended_info.end()) {
     auto uuid = it->second;
     if (std::ranges::count(uuid, '_') == 4) {
       std::ranges::replace(uuid, '_', '-');
