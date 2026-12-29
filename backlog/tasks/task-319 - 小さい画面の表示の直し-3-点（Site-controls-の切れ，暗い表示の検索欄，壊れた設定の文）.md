@@ -4,7 +4,7 @@ title: 小さい画面の表示の直し 3 点（Site controls の切れ，暗�
 status: In Progress
 assignee: []
 created_date: '2026-12-29T00:07:08Z'
-updated_date: '2026-12-29T06:33:08Z'
+updated_date: '2026-12-29T07:32:32Z'
 labels: []
 dependencies: []
 priority: low
@@ -30,4 +30,6 @@ TASK-168 の VM の確認（data/protected-vm/shots/）で見つかった．前�
 2026-12-29: 直しが届いた（e89ebcc14）．差分は確認済み．試験の期待 2 か所を親が直し，Swift の全件を流し直し中．画面とエンジンの文字列の確認は 0.0.19 の束で
 
 2026-12-29: 0.0.19 の束の Swift 全件 1,699 件合格．残り: 画面の写し
+
+2026-12-29: 実際のアプリの確認で 2 点が不合格（upgrade-0019）: 暗い表示の設定の「Search」は直っていない（コントラスト 1.10．試験は定数の比だけを見ていた），Site controls の高さが 206pt で popover_geometry に落ちる．合格: 許可の名前，壊れた設定の dialog．閉じたタブの履歴を消せない時の通知が白地に白（前から）も合わせて → small-screens-2（Claude medium）
 <!-- SECTION:NOTES:END -->
