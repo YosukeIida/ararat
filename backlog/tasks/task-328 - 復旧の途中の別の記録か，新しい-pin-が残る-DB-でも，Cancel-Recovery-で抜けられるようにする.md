@@ -1,9 +1,10 @@
 ---
 id: TASK-328
 title: 復旧の途中の別の記録か，新しい pin が残る DB でも，Cancel Recovery で抜けられるようにする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-29T18:27:12Z'
+updated_date: '2026-12-29T20:40:26Z'
 labels: []
 dependencies: []
 priority: low
