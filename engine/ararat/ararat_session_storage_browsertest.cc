@@ -232,6 +232,59 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, CloseAfterHistoryClear) {
   ASSERT_TRUE(purged.Get());
   EXPECT_FALSE(HasData(id));
 }
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, HistoryClearRemovesStorageOfSleepingTab) {
+  Save("tab", site);
+  base::test::TestFuture<std::optional<Restore>> read;
+  auto& tabs = TabHistory::Get();
+  tabs.Read(directory(), "tab", site.spec(), read.GetCallback());
+  auto history = read.Take();
+  ASSERT_TRUE(history);
+  ASSERT_TRUE(HasData(history->storage_id));
+  tabs.ApplyInvalidationPolicy(directory(), InvalidationSource::Request);
+  EXPECT_FALSE(HasData(history->storage_id));
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, TabSavedAgainAfterHistoryClearKeepsStorage) {
+  auto [tab, writer] = Open("tab", site);
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='draft'"));
+  auto& tabs = TabHistory::Get();
+  tabs.ApplyInvalidationPolicy(directory(), InvalidationSource::Request);
+  writer = tabs.Bind(tab.get(), "tab", 2);
+  ASSERT_TRUE(Flush(*writer));
+  writer.reset();
+  tab.reset();
+  Check("tab", site, "draft");
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, SiteDataRemovalSeparatesEmbeddedStorage) {
+  auto [tab, writer] = Open("tab", site);
+  ASSERT_TRUE(content::ExecJs(tab.get(), content::JsReplace(
+      "new Promise(done => { const frame = document.createElement('iframe'); frame.onload = () => done(true);"
+      "frame.src = $1; document.body.append(frame); })", other)));
+  auto* frame = content::ChildFrameAt(tab.get(), 0);
+  ASSERT_TRUE(frame);
+  ASSERT_TRUE(content::ExecJs(frame, "sessionStorage.note='embedded'"));
+  Save("other", other);
+  auto has_embedded = [&] {
+    using Usage = std::vector<content::SessionStorageUsageInfo>;
+    base::test::TestFuture<const Usage&> usage;
+    profile()->GetDefaultStoragePartition()->GetDOMStorageContext()->GetSessionStorageUsage(usage.GetCallback());
+    return std::ranges::any_of(usage.Get(), [](const auto& info) { return info.storage_key.IsThirdPartyContext(); });
+  };
+  ASSERT_TRUE(has_embedded());
+  base::test::TestFuture<std::unique_ptr<BrowsingDataModel>> built;
+  BrowsingDataModel::BuildFromDisk(profile(), nullptr, built.GetCallback());
+  auto model = built.Take();
+  base::test::TestFuture<void> unpartitioned;
+  model->RemoveUnpartitionedBrowsingData(other.GetHost(), unpartitioned.GetCallback());
+  ASSERT_TRUE(unpartitioned.Wait());
+  Check("other", other, "");
+  EXPECT_TRUE(has_embedded());
+  Save("other", other);
+  base::test::TestFuture<void> partitioned;
+  model->RemovePartitionedBrowsingData(other.GetHost(), net::SchemefulSite(site), partitioned.GetCallback());
+  ASSERT_TRUE(partitioned.Wait());
+  EXPECT_FALSE(has_embedded());
+  Check("other", other, "draft");
+}
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, DuplicateAfterSiteListOpened) {
   auto [tab, writer] = Open("tab", site);
   ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='draft'"));
