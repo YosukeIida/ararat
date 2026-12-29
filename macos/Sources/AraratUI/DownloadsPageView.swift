@@ -7,7 +7,7 @@ final class DownloadsPageView: NSView, NSTableViewDataSource, NSTableViewDelegat
     static let contentInset: CGFloat = 8
     static let searchHeight: CGFloat = 24
 
-    let search = NSSearchField()
+    let search = LibrarySearchField()
     let clear = NSButton(title: "Clear All", target: nil, action: nil)
     private let title = NSTextField(labelWithString: "Downloads")
     private let scroll = DownloadsScroll()

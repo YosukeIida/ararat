@@ -845,7 +845,21 @@ class SidebarDockButton: SpacePressButton {
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
 }
 
-private final class ArchiveSearchField: NSSearchField {
+class LibrarySearchField: NSSearchField {
+    override func draw(_ dirtyRect: NSRect) {
+        if effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua {
+            let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: (bounds.height - 20) / 2), xRadius: 6, yRadius: 6)
+            NSColor(SettingsColor.search).setFill()
+            shape.fill()
+            NSColor.separatorColor.setStroke()
+            shape.stroke()
+            cell?.drawInterior(withFrame: bounds, in: self)
+        } else {
+            super.draw(dirtyRect)
+        }
+    }
+}
+private final class ArchiveSearchField: LibrarySearchField {
     var tabTarget: (() -> NSView?)?
     override var nextValidKeyView: NSView? { tabTarget?() ?? super.nextValidKeyView }
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
