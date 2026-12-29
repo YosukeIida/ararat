@@ -1114,6 +1114,22 @@ impl WorkspaceStore {
         self.store.flush().map_err(Into::into)
     }
 
+    pub fn session_storage_rows(&self, directory: String) -> HashMap<String, String> {
+        if self.private { return HashMap::new(); }
+        let ws = self.workspace.lock().unwrap();
+        let pending: BTreeSet<_> = ws.history_purges.values()
+            .filter(|(p, id, cutoff)| p.directory() == directory
+                && ws.items.get(id).is_some_and(|item| item.lifecycle_changed_at < *cutoff))
+            .map(|(_, id, _)| id).collect();
+        ws.items.iter().filter_map(|(id, item)| {
+            let ItemKind::Tab { url, .. } = &item.kind else { return None };
+            if !matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) ||
+                ws.is_archived(id) || pending.contains(id) || ws.item_profile_is_blocked(id) ||
+                ws.item_profile(id)?.directory() != directory { return None; }
+            Some((id.clone(), url.clone()))
+        }).collect()
+    }
+
     pub fn pending_history_purges(&self) -> Result<Vec<HistoryPurge>, CoreError> {
         let workspace = self.workspace.lock().unwrap();
         if workspace.history_purges.is_empty() || !self.sync_page_changes.lock().unwrap().closed.is_empty() {
@@ -3242,6 +3258,25 @@ mod tests {
         assert!(store.replace_web_store_extensions("Default".into(), vec![]).is_err());
         assert!(store.drop_web_store_extensions("Default".into()).is_err());
         assert!(store.web_store_extensions("Default".into()).is_empty());
+    }
+
+    #[test]
+    fn session_restore_keeps_tabs_reopened_after_a_pending_purge() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = WorkspaceStore::open(temp.path().join("workspace.sqlite").to_string_lossy().into_owned()).unwrap();
+        store.create_space("one".into(), "Work".into(), "work".into()).unwrap();
+        let url = "https://example.test/";
+        let item = store.create_tab("one".into(), url.into()).unwrap().selected_id.unwrap();
+        let rows = || store.session_storage_rows("Default".into());
+        assert_eq!(rows()[&item], url);
+        assert!(store.session_storage_rows("Profile 1".into()).is_empty());
+        store.archive_item("one".into(), item.clone()).unwrap();
+        assert!(!rows().contains_key(&item));
+        store.restore_item("one".into(), item.clone(), None).unwrap();
+        assert_eq!(rows()[&item], url);
+        let purge = store.pending_history_purges().unwrap().pop().unwrap();
+        store.acknowledge_history_purges(vec![purge.id]).unwrap();
+        assert_eq!(rows()[&item], url);
     }
 
     #[test]

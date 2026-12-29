@@ -207,6 +207,16 @@ fn page_loading_during_the_receive_does_not_bring_back_its_deleted_tab() {
 #[test]
 #[ignore]
 fn an_archive_received_first_clears_the_selection() {
+    received_archive(false);
+}
+
+#[test]
+#[ignore]
+fn reopening_a_received_archive_submits_the_old_sessions_purge() {
+    received_archive(true);
+}
+
+fn received_archive(restore: bool) {
     let (a, mac, _, group, peer, other) = pair();
     let b = &peer.0;
     gone_tab(&a, "rest");
@@ -220,7 +230,16 @@ fn an_archive_received_first_clears_the_selection() {
     drain(&a, &mac, &group);
     drain(b, &other, &peer.1);
     assert_eq!(b.store.replica_local().unwrap().selected("w"), None);
-    assert!(b.pending_history_purges().unwrap().iter().all(|p| p.item != id));
+    b.take_sync_page_changes();
+    let archived = b.pending_history_purges().unwrap().into_iter().find(|p| p.item == id).unwrap();
+    if restore {
+        b.restore_item(w(), id.clone(), None).unwrap();
+        let admission = b.history_admission(id);
+        assert!(admission.stamp > archived.changed_at);
+        assert!(admission.purges.contains(&archived));
+        return;
+    }
+    b.acknowledge_history_purges(vec![archived.id]).unwrap();
     clear(&a, &id);
     advance(61_000);
     drain(&a, &mac, &group);

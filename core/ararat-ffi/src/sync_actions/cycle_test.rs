@@ -7314,7 +7314,8 @@ fn replaced_copy_history(rotate: bool) {
     let saved = restored.store.replica_local().unwrap();
     assert!(!saved.items.contains_key(&gone));
     assert!(saved.items.contains_key(&remade) && saved.is_archived(&stored));
-    assert_eq!(saved.history_purges.values().map(|(_, id, _)| id).collect::<Vec<_>>(), [&gone]);
+    assert_eq!(saved.history_purges.values().map(|(_, id, _)| id).collect::<std::collections::BTreeSet<_>>(),
+               [&gone, &stored].into());
 }
 
 fn stage_recovery(workspace: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &SyncGroupAction, backup: String, lost: Vec<Vec<u8>>) -> Result<(), CoreError> {

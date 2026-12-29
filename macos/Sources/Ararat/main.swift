@@ -12218,6 +12218,15 @@ var callbacks = AraratCallbacks(
       return session.queue.sync { (session.store?.settings().startup ?? .restoreWindows) == .restoreWindows }
     }
   },
+  session_storage_rows: { profile in
+    guard let profile else { return nil }
+    let directory = String(cString: profile)
+    let rows = MainActor.assumeIsolated { () -> [String: String] in
+      guard let session = Launcher.profileDeletion?.session else { return [:] }
+      return session.queue.sync { session.store?.sessionStorageRows(directory: directory) ?? [:] }
+    }
+    return Unmanaged.passRetained(rows as NSDictionary).toOpaque()
+  },
   started: { _ in
     launchTrace?.mark("engine-started")
     MainActor.assumeIsolated {

@@ -4918,18 +4918,6 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     return YES;
   }
   const std::string command_key = base::SysNSStringToUTF8(commandId);
-  if (!external && stamp && !history_results_.contains(command_key)) {
-    [pending_opens_ insertObject:@{ @"url": [url copy], @"command": [commandId copy], @"item": [itemId copy], @"external": @(external), @"untrusted": @(untrusted), @"profile": profileDirectory, @"stamp": @(stamp), @"background": @(background) } atIndex:0];
-    loading_history_ = YES;
-    history_epochs_[command_key] = ararat::tab_history::TabHistory::Get().Epoch(profile_name_value);
-    __weak ARWindowHost* host = self;
-    NSString* command = [commandId copy];
-    ararat::tab_history::TabHistory::Get().Read(profile_name_value, base::SysNSStringToUTF8(itemId),
-        base::SysNSStringToUTF8(url), base::BindOnce(^(std::optional<ararat::tab_history::Restore> result) {
-          [host historyLoaded:std::move(result) command:command];
-        }));
-    return YES;
-  }
   BOOL new_browser = !existing_window;
   base::FilePath profile_name(profile_name_value);
   ProfileManager* manager = g_browser_process->profile_manager();
@@ -4946,6 +4934,18 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
       manager->CreateProfileAsync(manager->user_data_dir().Append(profile_name),
           base::BindOnce(^(Profile* loaded) { [host profileLoaded:loaded != nullptr]; }));
     }
+    return YES;
+  }
+  if (!external && !core_->private_window() && stamp && !history_results_.contains(command_key)) {
+    [pending_opens_ insertObject:@{ @"url": [url copy], @"command": [commandId copy], @"item": [itemId copy], @"external": @(external), @"untrusted": @(untrusted), @"profile": profileDirectory, @"stamp": @(stamp), @"background": @(background) } atIndex:0];
+    loading_history_ = YES;
+    history_epochs_[command_key] = ararat::tab_history::TabHistory::Get().Epoch(profile_name_value);
+    __weak ARWindowHost* host = self;
+    NSString* command = [commandId copy];
+    ararat::tab_history::TabHistory::Get().Read(profile_name_value, base::SysNSStringToUTF8(itemId),
+        base::SysNSStringToUTF8(url), base::BindOnce(^(std::optional<ararat::tab_history::Restore> result) {
+          [host historyLoaded:std::move(result) command:command];
+        }));
     return YES;
   }
   // Why not use opening_item_: syncTabs consumes it before the observer captures the strip.
@@ -5010,9 +5010,11 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     if (found != history_results_.end() && found->second) {
       auto& history = *found->second;
       ararat::DropUserAgentOverrides(history.entries, target->GetProfile());
+      auto storage = ararat::tab_history::TabHistory::Get().Areas(profile_name_value).Acquire(
+          target->GetProfile(), base::SysNSStringToUTF8(itemId), history.storage_id);
       contents = chrome::AddRestoredTab(target, history.entries, target->GetTabStripModel()->count(),
           history.selected, std::string(), std::nullopt, !background, false, base::TimeTicks::Now(),
-          base::Time::Now(), nullptr, sessions::SerializedUserAgentOverride(), {}, true, std::nullopt);
+          base::Time::Now(), storage.get(), sessions::SerializedUserAgentOverride(), {}, true, std::nullopt);
     } else {
       contents = chrome::AddAndReturnTabAt(target, parsed_url, -1, !background);
     }

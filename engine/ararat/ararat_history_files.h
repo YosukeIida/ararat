@@ -6,6 +6,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/files/file_path.h"
@@ -13,10 +14,15 @@
 
 namespace ararat::tab_history {
 
+using SessionRows = std::map<std::string, std::string>;
+using StorageIds = std::map<std::string, std::pair<std::string, uint64_t>>;
+
 struct Restore {
   std::vector<sessions::SerializedNavigationEntry> entries;
   int selected;
   std::string url;
+  std::string storage_id;
+  uint64_t admitted_at = 0;
 };
 
 struct FileState {
@@ -43,8 +49,11 @@ class Files {
   std::optional<Restore> Read(const std::string& profile, const std::string& item,
                               const std::string& row_url);
   FileState Inspect(const std::string& profile, const std::string& item);
+  std::optional<StorageIds> SessionIds(const std::string& profile, const SessionRows& rows);
 
  private:
+  std::optional<Restore> Load(const std::string& profile, const std::string& item,
+                              const std::string& row_url, bool prune);
   base::FilePath ProfilePath(const std::string& profile) const;
   base::FilePath HistoryPath(const std::string& profile, const std::string& item) const;
   base::FilePath user_data_;
