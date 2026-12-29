@@ -1,9 +1,10 @@
 ---
 id: TASK-321
 title: 復旧の取り消しの途中で止まり，さらに DB だけを復旧前に戻すと，Cancel Recovery が完了しない
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-29T04:31:51Z'
+updated_date: '2026-12-29T18:07:06Z'
 labels: []
 dependencies: []
 priority: low

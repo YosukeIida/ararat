@@ -1,9 +1,10 @@
 ---
 id: TASK-325
 title: 履歴を消した後に複製したタブでも，sessionStorage を写す
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-29T14:02:12Z'
+updated_date: '2026-12-29T18:07:06Z'
 labels: []
 dependencies: []
 priority: low
