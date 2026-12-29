@@ -33,6 +33,8 @@ class TabHistory {
   void Remove(Writer* writer);
   std::string Generation(const std::string& profile);
   Writer* FindWriter(const std::string& profile, const std::string& item) const;
+  void Duplicate(const std::string& profile, const std::string& source, const std::string& destination,
+                 const std::string& url, uint64_t stamp);
   FileSequence& sequence() { return sequence_; }
   SessionAreas& Areas(const std::string& profile) { return areas_[profile]; }
   void Unload(const std::string& profile);
@@ -69,6 +71,7 @@ class Writer : public content::WebContentsObserver {
   const std::string& item() const { return item_; }
   uint64_t admitted_at() const { return admitted_at_; }
   bool fenced() const { return state_ != State::Active; }
+  content::WebContents* DuplicateSource() const { return state_ == State::Invalidated ? nullptr : web_contents(); }
 
  private:
   void SaveSoon();

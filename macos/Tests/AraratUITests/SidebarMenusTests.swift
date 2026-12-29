@@ -40,7 +40,7 @@ private final class MenuFixture {
                 case let .rename(id, title, folder): result = try folder ? self.store.renameFolder(windowId: "menus", id: id, name: title) : self.store.renameTab(windowId: "menus", id: id, title: title)
                 case let .setPinnedURL(id, url): result = try self.store.setTabUrl(windowId: "menus", id: id, url: url)
                 case let .collapse(id, collapsed): result = try self.store.setFolderCollapsed(windowId: "menus", id: id, collapsed: collapsed)
-                case let .duplicate(id): result = try self.store.duplicateItem(windowId: "menus", id: id)
+                case let .duplicate(id): result = try self.store.duplicateItem(windowId: "menus", id: id).snapshot
                 case let .deleteFolder(id): result = try self.store.deleteFolder(windowId: "menus", id: id)
                 case let .collapseSection(spaceID, collapsed): result = try self.store.setSectionCollapsed(windowId: "menus", spaceId: spaceID, collapsed: collapsed)
                 }

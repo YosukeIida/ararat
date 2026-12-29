@@ -96,6 +96,11 @@ class SessionAreas {
     return !temporary;
   }
 
+  void KeepDuplicate(const std::string& item, uint64_t stamp, Handle handle) {
+    handle->MarkManagedByArarat();
+    current_[item] = {stamp, std::move(handle)};
+  }
+
   void Purge(const std::string& item, uint64_t changed_at) {
     if (auto pending = unreadable_.find(item); pending != unreadable_.end())
       pending->second = std::max(pending->second, changed_at);

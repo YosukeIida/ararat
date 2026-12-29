@@ -202,6 +202,14 @@ public final class WorkspaceSession: @unchecked Sendable {
         return adapters.values.compactMap(\.value)
     }
 
+    @MainActor package func duplicateSessionStorage(_ tabs: [DuplicatedTab], window: String) {
+        guard let host = adapters[window]?.value?.host else { return }
+        for tab in tabs {
+            host.duplicateSessionStorage(tab.source, destination: tab.destination, profile: tab.directory,
+                                         url: tab.url, stamp: tab.stamp)
+        }
+    }
+
     @MainActor public func mediaItems() -> [String] {
         attachedAdapters().flatMap { adapter -> [String] in
             let tabs = adapter.host?.tabs() as? [any ARTabAPI] ?? []

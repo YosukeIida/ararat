@@ -33,7 +33,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath&) { return false; }
 
 namespace ararat::tab_history {
 SessionRows RestorableRows(const std::string&) {
-  return {{"tab", "http://example.test/"}, {"other", "http://other.test/"},
+  return {{"tab", "http://example.test/"}, {"other", "http://other.test/"}, {"duplicate", "http://example.test/"},
           {"moving", InProcessBrowserTest::GetTestPreCount() ? "http://other.test/" : "http://example.test/"}};
 }
 
@@ -126,11 +126,14 @@ class AraratSessionStorageTest : public InProcessBrowserTest {
     }
     EXPECT_TRUE(ids && ids->by_item.contains(item));
     if (!ids || !ids->by_item.contains(item)) return false;
+    return HasData(ids->by_item.at(item).first);
+  }
+  bool HasData(const std::string& id) {
     using Usage = std::vector<content::SessionStorageUsageInfo>;
     base::test::TestFuture<const Usage&> usage;
     profile()->GetDefaultStoragePartition()->GetDOMStorageContext()->GetSessionStorageUsage(usage.GetCallback());
     return std::ranges::any_of(usage.Get(), [&](const auto& info) {
-      return info.namespace_id == ids->by_item.at(item).first;
+      return info.namespace_id == id;
     });
   }
   void Clear(bool filtered) {
@@ -173,6 +176,68 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, Restore) {
   history.storage_id = tab->GetController().GetDefaultSessionStorageNamespace()->id();
   EXPECT_FALSE(areas().Acquire(profile(), "tab", history));
   EXPECT_FALSE(areas().Acquire(profile(), "duplicate", history));
+  Check("duplicate", site, "");
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, DuplicateIsIndependent) {
+  auto [tab, writer] = Open("tab", site);
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='draft'"));
+  TabHistory::Get().Duplicate(directory(), "tab", "duplicate", site.spec(), 2);
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='later'"));
+  auto [copy, other_writer] = Open("duplicate", site);
+  EXPECT_EQ("draft", content::EvalJs(copy.get(), "sessionStorage.note"));
+  ASSERT_TRUE(content::ExecJs(copy.get(), "sessionStorage.note='copy'"));
+  EXPECT_EQ("later", content::EvalJs(tab.get(), "sessionStorage.note"));
+  EXPECT_TRUE(Flush(*other_writer));
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_DuplicateSurvivesSourceRemoval) {
+  auto [tab, writer] = Open("tab", site);
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='draft'"));
+  ASSERT_TRUE(Flush(*writer));
+  TabHistory::Get().Duplicate(directory(), "tab", "duplicate", site.spec(), 2);
+  writer.reset();
+  tab.reset();
+  base::test::TestFuture<bool> purged;
+  TabHistory::Get().Purge(directory(), "tab", 3, purged.GetCallback());
+  ASSERT_TRUE(purged.Get());
+  EXPECT_TRUE(Stored("duplicate", site));
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, DuplicateSurvivesSourceRemoval) {
+  Check("duplicate", site, "draft");
+  Check("tab", site, "");
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PurgeUnopenedDuplicate) {
+  auto [tab, writer] = Open("tab", site);
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='draft'"));
+  TabHistory::Get().Duplicate(directory(), "tab", "duplicate", site.spec(), 2);
+  base::test::TestFuture<std::optional<Restore>> read;
+  TabHistory::Get().Read(directory(), "duplicate", site.spec(), read.GetCallback());
+  auto copy = read.Take();
+  ASSERT_TRUE(copy);
+  ASSERT_TRUE(HasData(copy->storage_id));
+  base::test::TestFuture<bool> purged;
+  TabHistory::Get().Purge(directory(), "duplicate", 3, purged.GetCallback());
+  ASSERT_TRUE(purged.Get());
+  EXPECT_FALSE(HasData(copy->storage_id));
+  Check("duplicate", site, "");
+  EXPECT_EQ("draft", content::EvalJs(tab.get(), "sessionStorage.note"));
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, ClearUnopenedDuplicate) {
+  Save("other", other);
+  auto [tab, writer] = Open("tab", site);
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='draft'"));
+  TabHistory::Get().Duplicate(directory(), "tab", "duplicate", site.spec(), 2);
+  ASSERT_TRUE(Flush(*writer));
+  ASSERT_TRUE(Stored("duplicate", site));
+  Clear(true);
+  EXPECT_FALSE(Stored("duplicate", site));
+  Check("duplicate", site, "");
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, DuplicateOnlyLiveSourceInSameProfile) {
+  Save("tab", site);
+  TabHistory::Get().Duplicate(directory(), "tab", "unloaded", site.spec(), 2);
+  Check("unloaded", site, "");
+  auto [tab, writer] = Open("tab", site);
+  TabHistory::Get().Duplicate("Other", "tab", "duplicate", site.spec(), 2);
   Check("duplicate", site, "");
 }
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, CloseAndReopen) {
@@ -229,19 +294,13 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, CloseUnreadableWithWindow) {
   auto [tab, writer] = Open("other", other);
   ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='temporary'"));
   const auto id = tab->GetController().GetDefaultSessionStorageNamespace()->id();
-  auto on_disk = [&] {
-    using Usage = std::vector<content::SessionStorageUsageInfo>;
-    base::test::TestFuture<const Usage&> usage;
-    profile()->GetDefaultStoragePartition()->GetDOMStorageContext()->GetSessionStorageUsage(usage.GetCallback());
-    return std::ranges::any_of(usage.Get(), [&](const auto& info) { return info.namespace_id == id; });
-  };
-  ASSERT_TRUE(on_disk());
+  ASSERT_TRUE(HasData(id));
   auto* strip = browser()->GetTabStripModel();
   strip->AppendWebContents(std::move(tab), false);
   tab = strip->DetachWebContentsAtForInsertion(strip->count() - 1);
   tab.reset();
   areas().Purge("other", 2);
-  EXPECT_FALSE(on_disk());
+  EXPECT_FALSE(HasData(id));
 }
 
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, ClearAfterUnreadableOpen) {
@@ -284,6 +343,8 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_UnreadableHistory) {
   auto [tab, writer] = Open("other", other);
   EXPECT_EQ("", content::EvalJs(tab.get(), "sessionStorage.note || ''"));
   ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='temporary'"));
+  TabHistory::Get().Duplicate(directory(), "other", "duplicate", other.spec(), 2);
+  Check("duplicate", other, "temporary");
   SetHistoryPermissions("other", 0600);
   EXPECT_FALSE(Flush(*writer));
 

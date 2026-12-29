@@ -418,6 +418,8 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (BOOL)isClosingAll;
 - (BOOL)hasPendingCloseBeforeUnload;
 - (void)checkCreateRestoreBrowser;
+- (void)duplicateSessionStorage:(NSString*)source destination:(NSString*)destination profile:(NSString*)profile
+                           url:(NSString*)url stamp:(uint64_t)stamp NS_SWIFT_NAME(duplicateSessionStorage(_:destination:profile:url:stamp:));
 - (BOOL)openURL:(NSString*)url commandId:(NSString*)commandId itemId:(NSString*)itemId;
 - (BOOL)openExternalURL:(NSString*)url commandId:(NSString*)commandId itemId:(NSString*)itemId untrusted:(BOOL)untrusted;
 - (BOOL)openURL:(NSString*)url commandId:(NSString*)commandId itemId:(NSString*)itemId profile:(NSString*)profile external:(BOOL)external untrusted:(BOOL)untrusted historyStamp:(uint64_t)stamp;

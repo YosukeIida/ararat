@@ -1360,13 +1360,21 @@ impl WorkspaceStore {
         Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
-    pub fn duplicate_item(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
+    pub fn duplicate_item(&self, window_id: String, id: String) -> Result<DuplicateResult, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let ops = workspace.duplicate_item(&id)?;
+        let (ops, ids) = workspace.duplicate_item(&id)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
+        let tabs = ids.into_iter().filter_map(|(source, destination)| {
+            let profile = workspace.item_profile(&source)?;
+            if workspace.item_profile(&destination) != Some(profile) || workspace.item_profile_is_blocked(&source) { return None; }
+            let item = &workspace.items[&destination];
+            let ItemKind::Tab { url, .. } = &item.kind else { return None };
+            Some(DuplicatedTab { source, destination, directory: profile.directory().into(),
+                                 url: url.clone(), stamp: item.lifecycle_changed_at })
+        }).collect();
+        Ok(DuplicateResult { snapshot: self.displayed_snapshot(workspace.clone(), &window_id), tabs })
     }
 
     pub fn create_folder(&self, window_id: String, id: String, name: String, container: String, index: u32, wrapping: Vec<String>) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1915,6 +1923,21 @@ pub struct Row {
     pub kind: RowKind,
     pub unloaded: bool,
     pub last_selected_at: Option<u64>,
+}
+
+#[derive(Debug, uniffi::Record)]
+pub struct DuplicateResult {
+    pub snapshot: WorkspaceSnapshot,
+    pub tabs: Vec<DuplicatedTab>,
+}
+
+#[derive(Debug, uniffi::Record)]
+pub struct DuplicatedTab {
+    pub source: String,
+    pub destination: String,
+    pub directory: String,
+    pub url: String,
+    pub stamp: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -3733,13 +3756,23 @@ mod tests {
     }
 
     #[test]
+    fn private_tabs_cannot_be_duplicated() {
+        let store = WorkspaceStore::open_private(Profile::Default);
+        let before = store.create_tab("w".into(), "https://example.test/".into()).unwrap();
+        let id = before.selected_id.clone().unwrap();
+        assert!(matches!(store.duplicate_item("w".into(), id), Err(CoreError::Edit { .. })));
+        assert_eq!(store.snapshot("w".into()), before);
+    }
+
+    #[test]
     fn duplicate_flushes_and_returns_the_copy_in_snapshot() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("workspace.sqlite");
         assert!(!path.exists());
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
-        let snapshot = store.duplicate_item("one".into(), "folder-docs".into()).unwrap();
+        let duplicate = store.duplicate_item("one".into(), "folder-docs".into()).unwrap();
+        let snapshot = duplicate.snapshot;
         let rows: Vec<_> = snapshot.spaces[0].pinned.iter().filter(|row| row.depth == 0).collect();
         let position = rows.iter().position(|row| row.id == "folder-docs").unwrap();
         let copy = rows[position + 1].id.clone();
@@ -3747,6 +3780,15 @@ mod tests {
         assert_eq!(rows[position + 1].kind, RowKind::Folder);
         let (_, loaded) = Store::open(&path).unwrap();
         assert!(loaded.items.contains_key(&copy));
+        assert_eq!(duplicate.tabs.len(), 1);
+        let tab = &duplicate.tabs[0];
+        assert_eq!(tab.source, "tab-spec");
+        assert_eq!(loaded.items[&tab.destination].membership.parent.as_ref(), Some(&copy));
+        assert_eq!(tab.stamp, loaded.items[&tab.destination].lifecycle_changed_at);
+        assert_eq!(tab.directory, loaded.item_profile(&tab.source).unwrap().directory());
+        let split = store.duplicate_item("one".into(), "tab-a".into()).unwrap();
+        let sources: BTreeSet<_> = split.tabs.iter().map(|tab| tab.source.as_str()).collect();
+        assert_eq!(sources, BTreeSet::from(["tab-a", "tab-b"]));
         drop(store);
     }
 

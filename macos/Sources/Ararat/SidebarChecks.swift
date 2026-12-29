@@ -652,7 +652,7 @@ extension Runtime {
             do {
                 let result = try adapter.session.queue.sync { () -> (WorkspaceSnapshot, String)? in
                     guard let store = adapter.session.store else { return nil }
-                    let copy = try store.duplicateItem(windowId: windowID, id: source)
+                    let copy = try store.duplicateItem(windowId: windowID, id: source).snapshot
                     guard let item = copy.spaces.first(where: { $0.id == space.id })?.today.first(where: {
                         !previous.contains($0.id) && $0.unloaded && $0.url == url
                     }) else { return nil }
