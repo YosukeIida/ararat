@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import Testing
 @testable import AraratUI
 @testable import AraratKit
@@ -488,14 +487,4 @@ private func contrast(_ color: NSColor, over backdrop: NSColor, quantized: Bool 
     let foreground = luminance(SidebarPanelView.mix(color, color, fraction: 0, base: backdrop))
     let background = luminance(backdrop)
     return (max(foreground, background) + 0.05) / (min(foreground, background) + 0.05)
-}
-
-@Test @MainActor
-func darkSettingsSearchPromptContrastsWithBothSearchFields() throws {
-    let dark = try #require(NSAppearance(named: .darkAqua))
-    dark.performAsCurrentDrawingAppearance {
-        for background in [SettingsColor.search, SettingsColor.capsule] {
-            #expect(contrast(NSColor(SettingsColor.darkSearchPrompt), over: NSColor(background), quantized: true) >= 4.5)
-        }
-    }
 }

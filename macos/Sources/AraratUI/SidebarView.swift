@@ -5,22 +5,28 @@ import AppKit
 import AraratKit
 import SwiftUI
 
+private final class HistoryCardView: NSView {
+    private static let fill = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 59 / 255, green: 57 / 255, blue: 68 / 255, alpha: 1)
+            : .white
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() { layer?.backgroundColor = Self.fill.cgColor }
+}
+
 @MainActor
 public final class SidebarView: NSView {
     public var onEditURL: (() -> Void)?
     public var onLinkCopied: (() -> Void)?
     public var onRetryHistory: (() -> Void)?
     public var onDismissHistory: (() -> Void)?
-    let historyBanner = NSView()
+    let historyBanner: NSView = HistoryCardView()
     private let historyTextColumn = NSStackView()
     private let historyTitle = NSTextField(wrappingLabelWithString: "History not fully deleted")
     private let historyRetryButton = NSButton()
     private let historyDismissButton = NSButton()
-    private static let historyCardFill = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(srgbRed: 59 / 255, green: 57 / 255, blue: 68 / 255, alpha: 1)
-            : .white
-    }
     private static let historyWarningTint = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor(srgbRed: 1, green: 179 / 255, blue: 64 / 255, alpha: 1)
@@ -1522,7 +1528,6 @@ public final class SidebarView: NSView {
         for view in [historyTitle, historyMessage, retryRow] { historyTextColumn.addArrangedSubview(view) }
         historyTextColumn.setCustomSpacing(8, after: historyMessage)
         historyBanner.wantsLayer = true
-        historyBanner.layer?.backgroundColor = Self.historyCardFill.cgColor
         historyBanner.layer?.cornerRadius = SidebarMetrics.cornerRadius
         for view in [warning, historyTextColumn, historyDismissButton] {
             historyBanner.addSubview(view)
@@ -1972,9 +1977,6 @@ public final class SidebarView: NSView {
     public var checkArchiveEmptyStateVisible: Bool { libraryOpen && library.archiveEmptyStateVisible }
     override public func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            historyBanner.layer?.backgroundColor = Self.historyCardFill.cgColor
-        }
         updateDockSelection()
     }
 

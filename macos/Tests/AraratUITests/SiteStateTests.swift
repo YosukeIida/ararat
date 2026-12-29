@@ -340,3 +340,25 @@ func siteControlsShowsFullPermissionNamesAt262Points() throws {
         #expect(frame.maxY <= content.footerFrame.minY)
     }
 }
+
+@Test(arguments: [
+    (["geolocation"], [24.0]),
+    (["auto-picture-in-picture"], [48.0]),
+    (["protected-media-identifier"], [32.0]),
+    (["auto-picture-in-picture", "geolocation", "protected-media-identifier", "auto-picture-in-picture"], [48.0, 24.0, 32.0, 48.0]),
+]) @MainActor
+func siteControlsHeightStaysOnTheGridWhenPermissionNamesWrap(types: [String], rows: [CGFloat]) throws {
+    let state = try #require(SiteState(["document": "1", "origin": "https://127.0.0.1:49688", "security": "secure",
+                                        "permissions": types.map { permissionRow(type: $0) }]))
+    let content = SiteControlsContent(model: state, includesFullPage: true)
+    let list: CGFloat = rows.reduce(0) { $0 + $1 + 8 }
+    let expected: CGFloat = 152 + list
+    #expect(content.fittingSize == NSSize(width: 262, height: expected))
+    #expect(content.preferredSize == content.fittingSize)
+    #expect(expected.truncatingRemainder(dividingBy: 8) == 0)
+    content.setFrameSize(content.preferredSize)
+    content.layoutSubtreeIfNeeded()
+    let sections = content.sectionFrames
+    #expect(sections[1].minY - sections[0].maxY == 16)
+    #expect(content.footerFrame.minY - 8 - sections[1].maxY == 16)
+}

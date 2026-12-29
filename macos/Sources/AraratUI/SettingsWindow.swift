@@ -510,7 +510,7 @@ enum SettingsColor {
     static let card = grey(247, 46)
     static let selected = grey(215, 61)
     static let search = grey(236, 71)
-    static let darkSearchPrompt = Color(white: 192 / 255)
+    static let searchPrompt = grey(80, 208)
     static let capsule = grey(240, 67)
     static let foreground = grey(35, 235)
     /// The hairline between a grouped card's rows (`--sep` on the boards).
@@ -540,12 +540,22 @@ struct SettingsSpaceIconTile: View {
 }
 
 private struct SettingsSearchField: View {
-    @Environment(\.colorScheme) private var colorScheme
     @Binding var text: String
+    @FocusState private var focused: Bool
+    @State private var composing = false
 
     var body: some View {
-        let prompt = colorScheme == .dark ? Text("Search").foregroundColor(SettingsColor.darkSearchPrompt) : nil
-        TextField("Search", text: $text, prompt: prompt).textFieldStyle(.plain)
+        TextField("Search", text: $text, prompt: Text(verbatim: "")).textFieldStyle(.plain).focused($focused)
+            .onReceive(NotificationCenter.default.publisher(for: NSText.didChangeNotification)) { note in
+                let editor = note.object as? NSTextView
+                composing = editor?.hasMarkedText() == true && editor?.string.isEmpty == false
+            }
+            .overlay(alignment: .leading) {
+                if text.isEmpty && !(focused && composing) {
+                    Text("Search").foregroundStyle(SettingsColor.searchPrompt)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
     }
 }
 

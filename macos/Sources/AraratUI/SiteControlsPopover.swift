@@ -400,8 +400,10 @@ final class SiteControlsContent: NSView {
             height += view.fittingSize.height
         }
         height += Self.padding + Self.gap + Self.footerHeight
-        return NSSize(width: Self.width, height: ceil(height / 8) * 8)
+        return NSSize(width: Self.width, height: Self.gridHeight(height))
     }
+
+    private static func gridHeight(_ height: CGFloat) -> CGFloat { ceil(height / 8) * 8 }
 
     private func clearStack() {
         for view in stack.arrangedSubviews {
@@ -430,6 +432,7 @@ final class SiteControlsContent: NSView {
         let heading = NSTextField(labelWithString: title)
         heading.font = .systemFont(ofSize: 11, weight: .medium)
         heading.textColor = .secondaryLabelColor
+        heading.heightAnchor.constraint(equalToConstant: Self.gridHeight(heading.intrinsicContentSize.height)).isActive = true
         section.addArrangedSubview(heading)
         section.widthAnchor.constraint(equalToConstant: Self.width - Self.padding * 2).isActive = true
         stack.addArrangedSubview(section)
@@ -594,8 +597,7 @@ final class SiteControlsContent: NSView {
         line.addSubview(control)
         NSLayoutConstraint.activate([
             line.widthAnchor.constraint(equalToConstant: Self.width - 2 * Self.padding),
-            line.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.rowHeight),
-            line.heightAnchor.constraint(greaterThanOrEqualTo: label.heightAnchor),
+            line.heightAnchor.constraint(equalToConstant: max(Self.rowHeight, Self.gridHeight(label.intrinsicContentSize.height))),
             icon.leadingAnchor.constraint(equalTo: line.leadingAnchor),
             icon.centerYAnchor.constraint(equalTo: line.centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 16),

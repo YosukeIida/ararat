@@ -646,10 +646,7 @@ func leavingTheRecorderCancelsTheRecordingAndKeysReachTheSearchField() async thr
     let detail = split.splitViewItems[1].viewController.view
     func searchField() -> NSTextField? {
         detail.layoutSubtreeIfNeeded()
-        return bindingDescendants(detail).compactMap { $0 as? NSTextField }.first {
-            $0.accessibilityLabel() == "Search shortcuts" || $0.placeholderString == "Search"
-                || $0.placeholderAttributedString?.string == "Search"
-        }
+        return bindingDescendants(detail).compactMap { $0 as? NSTextField }.first { $0.isEditable }
     }
     func focusedSearchEditor() -> NSTextView? {
         guard let editor = searchField()?.currentEditor() as? NSTextView, window.firstResponder === editor else { return nil }
