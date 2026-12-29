@@ -67,6 +67,25 @@ TEST_F(HistoryFilesTest, PersistsHistoryAndRejectsDifferentRowURL) {
   EXPECT_FALSE(base::PathExists(Path("Default", "item")));
 }
 
+TEST_F(HistoryFilesTest, SessionStorageIsLocalToProfileAndItem) {
+  Files files(temp_.GetPath());
+  auto saved = History();
+  saved.storage_id = "1c135d6b_f6cb_427c_8daa_0c0b4d510fb9";
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 9, saved));
+  ASSERT_TRUE(files.WriteCurrent("Default", "old", 1, History()));
+  auto bad = saved;
+  bad.storage_id = "not-an-id";
+  ASSERT_TRUE(files.WriteCurrent("Default", "bad", 1, bad));
+  SessionRows rows{{"tab", saved.url}, {"old", saved.url}, {"bad", saved.url}, {"copy", saved.url}};
+  Files reopened(temp_.GetPath());
+  EXPECT_EQ(StorageIds(), reopened.SessionIds("Profile 1", rows));
+  EXPECT_EQ(StorageIds(), reopened.SessionIds("Default", {{"tab", "https://other.test/"}}));
+  StorageIds expected{{"tab", {saved.storage_id, 9}}};
+  EXPECT_EQ(expected, reopened.SessionIds("Default", rows));
+  EXPECT_TRUE(reopened.Read("Default", "old", saved.url));
+  EXPECT_TRUE(reopened.Read("Default", "bad", saved.url));
+}
+
 TEST_F(HistoryFilesTest, CorruptHistoryIsRejectedAndRemoved) {
   Files files(temp_.GetPath());
   ASSERT_TRUE(files.Ensure("Default"));
@@ -145,9 +164,25 @@ TEST_F(HistoryFilesTest, PurgeDoesNotDependOnRemovingUnrelatedStrayFiles) {
   ASSERT_TRUE(base::WriteFile(stray.AppendASCII("child"), "x"));
   ASSERT_TRUE(base::SetPosixFilePermissions(stray, 0500));
   Files reopened(temp_.GetPath());
+  EXPECT_EQ(std::nullopt, reopened.SessionIds("Default", {{"item", History().url}}));
   EXPECT_TRUE(reopened.Purge("Default", "item", 2));
   EXPECT_FALSE(base::PathExists(Path("Default", "item")));
   EXPECT_TRUE(base::SetPosixFilePermissions(stray, 0700));
+}
+
+TEST_F(HistoryFilesTest, UnreadableMarkerPreservesTheRestorableSession) {
+  Files files(temp_.GetPath());
+  auto saved = History();
+  saved.storage_id = "1c135d6b_f6cb_427c_8daa_0c0b4d510fb9";
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 9, saved));
+  auto marker = temp_.GetPath().AppendASCII("Default").AppendASCII("Ararat Tab History Generation");
+  ASSERT_TRUE(base::SetPosixFilePermissions(marker, 0000));
+  Files reopened(temp_.GetPath());
+  SessionRows rows{{"tab", saved.url}};
+  EXPECT_EQ(std::nullopt, reopened.SessionIds("Default", rows));
+  ASSERT_TRUE(base::SetPosixFilePermissions(marker, 0600));
+  StorageIds expected{{"tab", {saved.storage_id, 9}}};
+  EXPECT_EQ(expected, reopened.SessionIds("Default", rows));
 }
 
 TEST_F(HistoryFilesTest, InvalidMarkerInvalidatesOldHistory) {
@@ -168,6 +203,7 @@ TEST_F(HistoryFilesTest, MarkerWriteFailureRejectsProfile) {
   auto profile = temp_.GetPath().AppendASCII("Default");
   ASSERT_TRUE(base::CreateDirectory(profile.AppendASCII("Ararat Tab History Generation")));
   Files files(temp_.GetPath());
+  EXPECT_EQ(std::nullopt, files.SessionIds("Default", {}));
   EXPECT_FALSE(files.Ensure("Default"));
   EXPECT_FALSE(files.Clear("Default", NewGeneration()));
   ASSERT_TRUE(base::DeleteFile(profile.AppendASCII("Ararat Tab History Generation")));

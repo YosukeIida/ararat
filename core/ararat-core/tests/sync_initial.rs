@@ -662,6 +662,7 @@ fn preflight_excludes_an_entire_split_when_individually_small_panes_cannot_fit_t
             let ItemKind::Tab { saved_title, .. } = &mut item.kind else {
                 unreachable!()
             };
+            item.title = Some(if id == &first { "First" } else { "Second" }.into());
             *saved_title = Some("x".repeat(LOG_LIMIT / 2 + 100));
             Op::Put(Record::Item(item))
         })
@@ -671,7 +672,10 @@ fn preflight_excludes_an_entire_split_when_individually_small_panes_cannot_fit_t
     let preview = initial::creator_preview([0; 16], &workspace, &Choices::default()).unwrap();
     let review = preview.review().unwrap();
     let rows = review["oversized"].as_array().unwrap();
-    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.len(), 3);
+    for (id, name) in [(&first, "First"), (&second, "Second"), (&split.split, "Split view")] {
+        assert!(rows.iter().any(|row| row["key"] == serde_json::json!(Key::v1("item", id)) && row["name"] == name));
+    }
     assert!(rows.iter().all(|row| row["allowed"] == false));
     let oversized = preview.too_large;
     assert_eq!(oversized, BTreeSet::from([

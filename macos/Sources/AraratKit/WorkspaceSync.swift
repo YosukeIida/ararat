@@ -1332,6 +1332,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             emit(.status(status))
             var previous = try keysMissing() ? store.missingKeyWriter() : nil
             var returned: Data?
+            var restored: SyncRestoredWriter?
             if let record = try slot.recoveryRecord() {
                 let current = try slot.read(.group)
                 if record.previous == current {
@@ -1340,9 +1341,16 @@ public final class WorkspaceSync: @unchecked Sendable {
                 if let current, try store.movedPairing() {
                     let saved = try JSONDecoder().decode(SavedGroup.self, from: current)
                     let id = try syncCredentialDevice(bytes: saved.credentials)
-                    guard saved.replica == true, record.previous == nil || record.previous == current,
-                          try store.missingKeyWriter() == id
-                            || store.replicaInstalled(bytes: saved.credentials) else {
+                    guard saved.replica == true, record.previous == nil || record.previous == current else {
+                        throw invalid("Sync credentials changed.")
+                    }
+                    if let writer = try store.newerRecoveryWriter(platform: platform) {
+                        guard writer == id else { throw invalid("Sync credentials changed.") }
+                        guard cancel else {
+                            throw invalid("This Mac’s sync keys are newer than its backup. Click Cancel Recovery to check whether this Mac joined. If it didn’t, you can then choose Review Replacement…")
+                        }
+                        restored = try store.replicaWriterIdentity(bytes: saved.credentials)
+                    } else if try store.missingKeyWriter() != id && !store.replicaInstalled(bytes: saved.credentials) {
                         throw invalid("Sync credentials changed.")
                     }
                     previous = id
@@ -1364,6 +1372,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 closePreview()
                 status = WorkspaceSyncStatus()
                 status.recovery = .cancelled
+                if let restored { fenceWriter(restored, successor: nil) }
             case .retired:
                 status.recovery = .retired
             case .review:

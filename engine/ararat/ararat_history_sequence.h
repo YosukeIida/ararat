@@ -11,6 +11,7 @@ class FileSequence {
  public:
   explicit FileSequence(base::FilePath user_data);
   void Barrier(base::OnceClosure reply);
+  void SessionIds(std::string profile, SessionRows rows, base::OnceCallback<void(std::optional<StorageIds>)> reply);
   void Ensure(std::string profile, base::OnceCallback<void(std::optional<std::string>)> reply);
   void Clear(std::string profile, std::string generation, base::OnceCallback<void(bool)> reply);
   void Purge(std::string profile, std::string item, uint64_t changed_at, base::OnceCallback<void(bool)> reply);

@@ -552,7 +552,13 @@ fn deletions_after_a_floor_before_the_chain_are_still_checked() -> Result<()> {
 }
 
 pub(super) fn install(db: &Connection, pins: &Pins) -> Result<()> {
-    let (_, dir, pin) = initial();
+    install_in_group(db, pins, [42; 16])
+}
+
+pub(super) fn install_in_group(db: &Connection, pins: &Pins, group: Group) -> Result<()> {
+    let (mut manifest, dir, mut pin) = initial();
+    if let Value::Array(scope) = &mut manifest.scope { scope[2] = bytes(group); }
+    pin.stored.signed = encode(&manifest.sign(&A)?);
     Replica::install(
         db,
         pins,
@@ -2380,11 +2386,12 @@ fn rejoin_deleted_tab(collected: bool, interrupt: bool) -> Result<()> {
     let local_only = view.selected("w").unwrap();
     assert_ne!(local_only, excluded);
     assert!(super::super::store::local_keys(&db)?.contains(&Key::v1("item", local_only)));
-    assert_eq!(view.history_purges.len(), 1);
-    let (profile, id, cutoff) = view.history_purges.values().next().unwrap();
-    assert_eq!(profile, &crate::model::Profile::Default);
-    assert_eq!(id, &gone);
-    assert!(*cutoff > base.items[&gone].lifecycle_changed_at);
+    assert_eq!(view.history_purges.len(), 2);
+    for expected in [&gone, &archived] {
+        assert!(view.history_purges.values().any(|(profile, id, cutoff)|
+            *profile == crate::model::Profile::Default && id == expected
+                && *cutoff > base.items[expected].lifecycle_changed_at));
+    }
     Ok(())
 }
 

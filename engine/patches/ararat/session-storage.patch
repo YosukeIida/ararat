@@ -1,0 +1,231 @@
+--- a/chrome/browser/sessions/BUILD.gn
++++ b/chrome/browser/sessions/BUILD.gn
+@@ -305,3 +305,4 @@
+     sources = [
++      "//ararat/core/ararat_session_storage_browsertest.cc",
+       "better_session_restore_browsertest.cc",
+       "encrypted_session_storage_browsertest.cc",
+@@ -318,6 +319,7 @@
+       ":impl",
+       ":sessions",
+       ":test_support",
++      "//ararat/core:session_storage",
+       "//base",
+       "//chrome/browser/collaboration/messaging",
+       "//chrome/browser/page_content_annotations:extraction_service",
+--- a/components/sessions/core/serialized_navigation_entry.h
++++ b/components/sessions/core/serialized_navigation_entry.h
+@@ -129,5 +129,8 @@
+   const std::map<std::string, std::string>& extended_info_map() const {
+     return extended_info_map_;
+   }
++  void SetAraratStorageId(const std::string& id) {
++    extended_info_map_["ararat.storage"] = id;
++  }
+
+   int64_t task_id() const { return task_id_; }
+--- a/content/browser/dom_storage/dom_storage_context_wrapper.cc
++++ b/content/browser/dom_storage/dom_storage_context_wrapper.cc
+@@ -210,3 +210,3 @@
+ void DOMStorageContextWrapper::StartScavengingUnusedSessionStorage() {
+-  scavenging_started_for_testing_ = true;
++  scavenging_started_ = true;
+   if (!session_storage_control_) {
+@@ -352,5 +352,6 @@
+   for (const auto& entry : alive_namespaces_)
+     session_storage_control_->CreateNamespace(entry.first);
+-  session_storage_control_->ScavengeUnusedNamespaces();
++  if (scavenging_started_)
++    session_storage_control_->ScavengeUnusedNamespaces();
+
+   partition_->ResetSessionStorageConnections();
+--- a/content/public/browser/dom_storage_context.h
++++ b/content/public/browser/dom_storage_context.h
+@@ -27,3 +27,6 @@
+   using GetLocalStorageUsageCallback =
+       base::OnceCallback<void(const std::vector<StorageUsageInfo>&)>;
++  using GetSessionStorageUsageCallback =
++      base::OnceCallback<void(const std::vector<SessionStorageUsageInfo>&)>;
++  virtual void GetSessionStorageUsage(GetSessionStorageUsageCallback callback) = 0;
+
+--- a/content/browser/dom_storage/dom_storage_context_wrapper.h
++++ b/content/browser/dom_storage/dom_storage_context_wrapper.h
+@@ -82,5 +82,3 @@
+-  using GetSessionStorageUsageCallback =
+-      base::OnceCallback<void(const std::vector<SessionStorageUsageInfo>&)>;
+-  void GetSessionStorageUsage(GetSessionStorageUsageCallback callback);
++  void GetSessionStorageUsage(GetSessionStorageUsageCallback callback) override;
+
+   // DOMStorageContext implementation.
+@@ -95,3 +93,3 @@
+   bool scavenging_started_for_testing() const {
+-    return scavenging_started_for_testing_;
++    return scavenging_started_;
+   }
+@@ -198,3 +196,3 @@
+   std::optional<storage::StoragePolicyObserver> storage_policy_observer_;
+-  bool scavenging_started_for_testing_ = false;
++  bool scavenging_started_ = false;
+ };
+--- a/chrome/browser/profiles/profile_impl.cc
++++ b/chrome/browser/profiles/profile_impl.cc
+@@ -180,3 +180,4 @@
+ #include "content/public/browser/render_process_host.h"
++#include "content/public/browser/session_storage_usage_info.h"
+ #include "content/public/browser/storage_partition.h"
+ #include "services/network/public/mojom/cookie_manager.mojom.h"
+@@ -872,4 +872,4 @@
+       !GetPrefs()->GetBoolean(kAraratSessionDataReady)) {
+     auto loaded = base::BarrierClosure(
+-        2, base::BindOnce(
++        3, base::BindOnce(
+                [](base::WeakPtr<ProfileImpl> profile) {
+@@ -881,4 +881,6 @@
+         ->GetAllCookies(base::IgnoreArgs<const net::CookieList&>(loaded));
++    GetDefaultStoragePartition()->GetDOMStorageContext()->GetSessionStorageUsage(
++        base::IgnoreArgs<const std::vector<content::SessionStorageUsageInfo>&>(loaded));
+     extensions::ChromeExtensionCookies::Get(this)->LoadForSessionMigration(
+         loaded);
+   }
+--- a/components/services/storage/dom_storage/session_storage_impl_unittest.cc
++++ b/components/services/storage/dom_storage/session_storage_impl_unittest.cc
+@@ -2522,3 +2522,30 @@
+
++TEST_P(SessionStorageImplTest, ClearAfterUnloadingArea) {
++  auto id = blink::AllocateSessionStorageNamespaceId();
++  auto key = blink::StorageKey::CreateFromStringForTesting("https://example.test");
++  session_storage()->CreateNamespace(id);
++  mojo::Remote<blink::mojom::StorageArea> area;
++  session_storage()->BindStorageArea(key, id, area.BindNewPipeAndPassReceiver());
++  ASSERT_TRUE(test::PutSync(area.get(), StringViewToUint8Vector("note"),
++                            StringViewToUint8Vector("draft"), std::nullopt,
++                            test::MakeStorageAreaSource()));
++  session_storage()->Flush();
++  FlushMojo();
++  WaitForDatabaseTasks();
++  auto* ns = session_storage_impl()->GetNamespaceForTesting(id);
++  ASSERT_TRUE(ns);
++  auto* value = ns->GetStorageAreaForTesting(key);
++  ASSERT_TRUE(value);
++  area.reset();
++  ASSERT_TRUE(base::test::RunUntil([&] { return !value->IsBound(); }));
++  session_storage_impl()->PurgeMemory();
++  ASSERT_FALSE(ns->HasAreaForStorageKey(key));
++  base::RunLoop loop;
++  session_storage()->DeleteStorage(key, id, loop.QuitClosure());
++  loop.Run();
++  session_storage()->BindStorageArea(key, id, area.BindNewPipeAndPassReceiver());
++  EXPECT_TRUE(test::GetAllSync(area.get()).empty());
++}
++
+ TEST_P(SessionStorageImplTest, DeleteStorage) {
+   std::string namespace_id1 = blink::AllocateSessionStorageNamespaceId();
+--- a/components/services/storage/dom_storage/session_storage_namespace_impl.h
++++ b/components/services/storage/dom_storage/session_storage_namespace_impl.h
+@@ -126,3 +126,3 @@
+   // Returns if a storage area exists for the given StorageKey in this map.
+-  bool HasAreaForStorageKeyForTesting(
++  bool HasAreaForStorageKey(
+       const blink::StorageKey& StorageKey) const;
+--- a/components/services/storage/dom_storage/session_storage_namespace_impl.cc
++++ b/components/services/storage/dom_storage/session_storage_namespace_impl.cc
+@@ -52,3 +52,3 @@
+
+-bool SessionStorageNamespaceImpl::HasAreaForStorageKeyForTesting(
++bool SessionStorageNamespaceImpl::HasAreaForStorageKey(
+     const blink::StorageKey& storage_key) const {
+--- a/components/services/storage/dom_storage/session_storage_namespace_impl_unittest.cc
++++ b/components/services/storage/dom_storage/session_storage_namespace_impl_unittest.cc
+@@ -496,3 +496,3 @@
+   EXPECT_TRUE(
+-      namespace_impl->HasAreaForStorageKeyForTesting(test_storage_key1_));
++      namespace_impl->HasAreaForStorageKey(test_storage_key1_));
+
+@@ -501,3 +501,3 @@
+   EXPECT_TRUE(
+-      namespace_impl->HasAreaForStorageKeyForTesting(test_storage_key1_));
++      namespace_impl->HasAreaForStorageKey(test_storage_key1_));
+
+@@ -506,3 +506,3 @@
+   EXPECT_FALSE(
+-      namespace_impl->HasAreaForStorageKeyForTesting(test_storage_key1_));
++      namespace_impl->HasAreaForStorageKey(test_storage_key1_));
+
+@@ -540,3 +540,3 @@
+   EXPECT_FALSE(
+-      namespace_impl->HasAreaForStorageKeyForTesting(test_storage_key1_));
++      namespace_impl->HasAreaForStorageKey(test_storage_key1_));
+
+--- a/components/services/storage/dom_storage/session_storage_impl_unittest.cc
++++ b/components/services/storage/dom_storage/session_storage_impl_unittest.cc
+@@ -1750,3 +1750,3 @@
+                   ->GetNamespaceForTesting(namespace_id)
+-                  ->HasAreaForStorageKeyForTesting(storage_key));
++                  ->HasAreaForStorageKey(storage_key));
+
+@@ -1881,3 +1881,3 @@
+                   ->GetNamespaceForTesting(namespace_id)
+-                  ->HasAreaForStorageKeyForTesting(storage_key_for_area(0)));
++                  ->HasAreaForStorageKey(storage_key_for_area(0)));
+
+--- a/components/services/storage/dom_storage/session_storage_impl.cc
++++ b/components/services/storage/dom_storage/session_storage_impl.cc
+@@ -329,4 +329,5 @@
+   if (found != namespaces_.end() &&
+-      found->second->state() !=
+-          SessionStorageNamespaceImpl::State::kNotPopulated) {
++      (found->second->HasAreaForStorageKey(storage_key) ||
++       found->second->state() ==
++           SessionStorageNamespaceImpl::State::kNotPopulatedAndPendingClone)) {
+     found->second->RemoveStorageKeyData(storage_key, std::move(callback));
+--- a/content/browser/dom_storage/dom_storage_browsertest.cc
++++ b/content/browser/dom_storage/dom_storage_browsertest.cc
+@@ -254,3 +254,24 @@
+
++IN_PROC_BROWSER_TEST_P(DOMStorageBrowserTest, ReconnectWhileCollectingTabs) {
++  auto key = blink::StorageKey::CreateFromStringForTesting("https://example.test");
++  auto keep = CreateSessionStorageNamespace();
++  auto stale = CreateSessionStorageNamespace();
++  auto area = BindSessionStorageArea(key, keep);
++  auto unused = BindSessionStorageArea(key, stale);
++  PutSessionStorageValue(area, "draft");
++  PutSessionStorageValue(unused, "closed");
++  CommitSessionStorage();
++  area.reset();
++  unused.reset();
++  context_wrapper()->OnSessionStorageDisconnected();
++  EXPECT_TRUE(GetSessionStorageNamespaceIds().contains(keep));
++  auto handle = context_wrapper()->RecreateSessionStorage(keep);
++  context_wrapper()->StartScavengingUnusedSessionStorage();
++  EXPECT_FALSE(GetSessionStorageNamespaceIds().contains(stale));
++  context_wrapper()->OnSessionStorageDisconnected();
++  area = BindSessionStorageArea(key, handle->id());
++  EXPECT_EQ("draft", GetSessionStorageValue(area));
++}
++
+ IN_PROC_BROWSER_TEST_P(DOMStorageBrowserTest,
+                        ClearDataForStorageKeyClearsSessionStorage) {
+--- a/content/public/browser/session_storage_namespace_handle.h
++++ b/content/public/browser/session_storage_namespace_handle.h
+@@ -33,6 +33,11 @@
+   virtual bool should_persist() = 0;
+
++  void MarkManagedByArarat() { managed_by_ararat_ = true; }
++  bool managed_by_ararat() const { return managed_by_ararat_; }
++
+  protected:
+   friend class base::RefCountedThreadSafe<SessionStorageNamespaceHandle>;
+   virtual ~SessionStorageNamespaceHandle() {}
++
++  bool managed_by_ararat_ = false;
+ };
+--- a/components/sessions/content/content_platform_specific_tab_data.cc
++++ b/components/sessions/content/content_platform_specific_tab_data.cc
+@@ -16,3 +16,6 @@
+       session_storage_namespace_(
+-          web_contents->GetController().GetDefaultSessionStorageNamespace()) {}
++          web_contents->GetController().GetDefaultSessionStorageNamespace()) {
++  if (session_storage_namespace_ && session_storage_namespace_->managed_by_ararat())
++    session_storage_namespace_.reset();
++}
+

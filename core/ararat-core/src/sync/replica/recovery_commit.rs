@@ -27,6 +27,7 @@ pub enum RecoveryStep {
 }
 
 pub struct Recovered {
+    revisions: Vec<Vec<u8>>,
     pub epoch: Epoch,
     pub secrets: EpochSecrets,
     pub not_removed: Vec<Device>,
@@ -37,6 +38,24 @@ pub struct Recovered {
 }
 
 struct Pending<'a>(&'a Connection, &'a dyn PinStorage, Option<creator::Retirement>);
+
+struct Restored<'a>(&'a Pending<'a>, &'a [u8], &'a Recovered);
+
+impl saved::Writer for Restored<'_> {
+    fn transaction(&self) -> Result<Transaction<'_>> {
+        let Restored(pending, expected, done) = self;
+        let tx = Transaction::new_unchecked(pending.0, TransactionBehavior::Immediate)?;
+        let (image, anchor) = creator::installed_image(&tx)?;
+        let local = image.pin.stored.local;
+        if anchor != *expected || local == done.device || pending.1.read()?.is_some() {
+            return Err(uncertain());
+        }
+        let proof = image.missing_keys_proof(done.epoch.roster(), &done.revisions)?;
+        tx.execute("INSERT INTO sync_retirement VALUES(1,?1,?2)", params![local, proof])?;
+        creator::admission_prior(&tx, pending.1, pending.2, true)?;
+        Ok(tx)
+    }
+}
 
 impl saved::Writer for Pending<'_> {
     fn transaction(&self) -> Result<Transaction<'_>> {
@@ -325,7 +344,21 @@ fn check_failure(error: StoreError) -> StoreError {
     }
 }
 
+struct CancelWithPin<'a>(&'a Connection, &'a dyn PinStorage, Digest);
+
+impl saved::Writer for CancelWithPin<'_> {
+    fn transaction(&self) -> Result<Transaction<'_>> {
+        let tx = Transaction::new_unchecked(self.0, TransactionBehavior::Immediate)?;
+        let (_, current) = creator::newer_recovery_pin(&tx, self.1)?.ok_or_else(uncertain)?;
+        if current != self.2 {
+            return Err(uncertain());
+        }
+        Ok(tx)
+    }
+}
+
 enum Cancellation {
+    Newer(Device),
     Active,
     Refreshable,
     Review,
@@ -334,7 +367,7 @@ enum Cancellation {
 enum Confirmation {
     Unchanged,
     NotJoined,
-    Removed,
+    Removed(u64),
     Joined(Recovered),
 }
 
@@ -367,8 +400,13 @@ impl RecoveryPlan {
         job: &Job,
         resuming: bool,
         previous: Option<&Client<'_>>,
+        newer: Option<&Image>,
     ) -> Result<Confirmation> {
         let (group, old_epoch, revision, hash) = self.auth.scope();
+        let absent = |roster: &Roster| {
+            if let Some(image) = newer { image.check_previous_group(roster)?; }
+            Ok(if roster.tip().hash == hash { Confirmation::Unchanged } else { Confirmation::NotJoined })
+        };
         let now = client.time().map_err(|error| match error.1 {
             Http(404, _) => unavailable_group(),
             _ => error,
@@ -385,7 +423,7 @@ impl RecoveryPlan {
                             || roster.admission_revision(&self.device).is_some() {
                             return Err(uncertain());
                         }
-                        return Ok(Confirmation::NotJoined);
+                        return absent(&roster);
                     }
                     (Err(StoreError(_, Http(404, _))), None) => return Err(uncertain()),
                     (result, _) => result?,
@@ -398,7 +436,7 @@ impl RecoveryPlan {
                     || current.roster().admission_revision(&self.device).is_some() {
                     return Err(uncertain());
                 }
-                return Ok(if current.roster_tip() == hash { Confirmation::Unchanged } else { Confirmation::NotJoined });
+                return absent(current.roster());
             }
             result => result?,
         };
@@ -411,10 +449,10 @@ impl RecoveryPlan {
             return Err(invalid("Unexpected recovery roster"));
         }
         if tip.hash == hash {
-            return Ok(Confirmation::Unchanged);
+            return absent(&roster);
         }
         match roster.admission_revision(&self.device) {
-            None if job.phase != Phase::Committed => return Ok(Confirmation::NotJoined),
+            None if job.phase != Phase::Committed => return absent(&roster),
             Some(at) if at == revision + 1 && roster.admitted_by_recovery(&self.device) => (),
             _ => return Err(uncertain()),
         }
@@ -435,7 +473,7 @@ impl RecoveryPlan {
         };
         let next = tip.epoch;
         if !keys.candidate()?.admitted(&roster)? {
-            return Ok(Confirmation::Removed);
+            return Ok(Confirmation::Removed(next));
         }
         let delivery = bootstrap
             .handoff
@@ -452,6 +490,7 @@ impl RecoveryPlan {
             .filter(|id| !self.keep.contains(id) && (self.lost.contains(id) || self.reviewed.contains(id)))
             .collect();
         Ok(Confirmation::Joined(Recovered {
+            revisions: bootstrap.revisions,
             epoch: Epoch::from_roster(Arc::new(roster), next, &secrets.content)?,
             secrets,
             device: self.device,
@@ -540,7 +579,7 @@ impl RecoveryPlan {
     }
 
     pub fn can_cancel(&self, store: &Store, keys: &DeviceKeys) -> bool {
-        matches!(self.check_cancel(store, keys), Ok(Cancellation::Active | Cancellation::Refreshable))
+        matches!(self.check_cancel(store, keys), Ok(Cancellation::Active | Cancellation::Refreshable | Cancellation::Newer(_)))
     }
 
     pub fn review_before_cancel(&self, store: &Store, keys: &DeviceKeys) -> bool {
@@ -568,10 +607,40 @@ impl RecoveryPlan {
         Err(invalid("Recovery confirmation changed"))
     }
 
+    fn newer_record(&self, db: &Connection, keys: &DeviceKeys, image: &Image) -> Result<(Record, bool)> {
+        let candidate = keys.candidate()?;
+        if candidate.id != self.device || self.device == image.pin.stored.local { return Err(uncertain()); }
+        let record = Record::recovery(db, true)?;
+        let mut unsent = false;
+        if record.pending() {
+            let job = record.job(&candidate.sign)?;
+            if job.phase == Phase::Committed || !self.matches_confirmation(&job, candidate.seal)? {
+                return Err(uncertain());
+            }
+            unsent = self.lost.is_empty() && job.phase == Phase::Upload;
+        }
+        Ok((record, unsent))
+    }
+
+    pub fn newer_writer(&self, store: &Store, keys: &DeviceKeys) -> Option<Device> {
+        match self.check_cancel(store, keys) {
+            Ok(Cancellation::Newer(id)) => Some(id),
+            _ => None,
+        }
+    }
+
     fn check_cancel(&self, store: &Store, keys: &DeviceKeys) -> Result<Cancellation> {
         store.with_replica_connection(|db, pins| {
             schema(db)?;
-            let record = Record::recovery(db, creator::admission_prior(db, pins, store.retirement(), true)?.is_some())?;
+            let prior = match creator::admission_prior(db, pins, store.retirement(), true) {
+                Err(e) if e.0 == "Missing signed retirement" => {
+                    let (image, _) = creator::newer_recovery_pin(db, pins)?.ok_or(e)?;
+                    self.newer_record(db, keys, &image)?;
+                    return Ok(Cancellation::Newer(image.pin.stored.local));
+                }
+                other => other?,
+            };
+            let record = Record::recovery(db, prior.is_some())?;
             let candidate = keys.candidate()?;
             if candidate.id != self.device { return Err(invalid("Wrong recovery candidate")); }
             if record.pending() {
@@ -623,7 +692,7 @@ impl RecoveryPlan {
         operator: &Device,
         backup: &Path,
     ) -> Result<RecoveryStep> {
-        self.advance_with(store, client, keys, operator, backup, false, None, &mut false, |_| Ok(()))
+        self.advance_with(store, client, keys, operator, backup, false, None, None, &mut false, |_| Ok(()))
     }
 
     pub fn advance_with(
@@ -634,22 +703,57 @@ impl RecoveryPlan {
         operator: &Device,
         backup: &Path,
         cancel: bool,
+        saved_epoch: Option<u64>,
         previous: Option<&Client<'_>>,
         retired: &mut bool,
         mut removed: impl FnMut(Digest) -> Result<()>,
     ) -> Result<RecoveryStep> {
         self.check(client, keys)?;
+        let mut newer_cancel = false;
         store.with_replica_connection(|db, pins| {
             schema(db)?;
             let pending = Pending(db, pins, store.retirement());
-            let rejoin = installed(db)? && creator::admission_prior(db, pins, store.retirement(), true).is_ok_and(|r| r.is_some());
+            let prior = creator::admission_prior(db, pins, store.retirement(), true);
+            if cancel && saved_epoch.is_none() && prior.as_ref().is_err_and(|e| e.0 == "Missing signed retirement") {
+                let (image, pin) = creator::newer_recovery_pin(db, pins)?.ok_or_else(|| invalid(Self::KEY_MISMATCH))?;
+                newer_cancel = true;
+                let (record, unsent) = self.newer_record(db, keys, &image)?;
+                let job = self.unread(keys.candidate()?.seal);
+                let previous = previous.map(Client::for_recovery_cancel);
+                let result = self.confirmed(&client.for_recovery_cancel(), keys, operator, &job, true, previous.as_ref(), Some(&image))?;
+                match result {
+                    Confirmation::NotJoined => (),
+                    Confirmation::Unchanged if unsent => (),
+                    Confirmation::Unchanged => return Err(invalid("The device list hasn’t changed. On another Mac in this sync group, add a device or remove a lost device. Then click Cancel Recovery here. If you can’t use another Mac, contact your sync server operator.")),
+                    _ => return Err(invalid(Self::KEY_MISMATCH)),
+                }
+                let writer = CancelWithPin(db, pins, pin);
+                if record.pending() {
+                    record.clear(&writer, RotationStep::Review)?;
+                } else {
+                    let tx = saved::Writer::transaction(&writer)?;
+                    if Record::recovery(&tx, true)?.pending() { return Err(uncertain()); }
+                    tx.rollback()?;
+                }
+                return Ok(RecoveryStep::Review);
+            }
+            let restore = if saved_epoch.is_some() && prior.as_ref().is_err_and(|e| e.0 == "Recovery already installed")
+                && pins.read()?.is_none() && !db.query_row("SELECT EXISTS(SELECT 1 FROM sync_retirement)", [], |r| r.get::<_, bool>(0))? {
+                Some(creator::installed_image(db)?.1)
+            } else { None };
+            let rejoin = restore.is_some() || prior.is_ok_and(|r| r.is_some());
             let mut record = Record::recovery(db, rejoin)?;
             let client = &client.for_recovery_cancel();
-            if !record.pending() {
+            if restore.is_some() {
+                if record.pending() { return Err(uncertain()); }
+            } else if !record.pending() {
                 saved::Writer::transaction(&pending)?.rollback()?;
                 if !rejoin && !cancel {
-                    *retired = client.verify_retirement(operator).is_ok();
-                    return Ok(RecoveryStep::Review);
+                    let notice = client.verify_retirement(operator);
+                    *retired = notice.is_ok();
+                    if saved_epoch.is_none() || !matches!(notice, Err(StoreError(_, Http(404, _)))) {
+                        return Ok(RecoveryStep::Review);
+                    }
                 }
             }
             let candidate = keys.candidate()?;
@@ -658,11 +762,18 @@ impl RecoveryPlan {
                     Http(404, _) if rejoin => unavailable_group(),
                     _ => check_failure(error),
                 };
+                if let Some(epoch) = saved_epoch {
+                    return match self.confirmed(client, keys, operator, job, false, None, None).map_err(failure)? {
+                        Confirmation::Joined(done) if done.epoch.epoch() >= epoch => Ok(Confirmation::Joined(done)),
+                        removed @ Confirmation::Removed(at) if at >= epoch && record.pending() => Ok(removed),
+                        _ => Err(uncertain()),
+                    };
+                }
                 if !cancel || !early {
-                    return self.confirmed(client, keys, operator, job, true, None).map_err(failure);
+                    return self.confirmed(client, keys, operator, job, true, None, None).map_err(failure);
                 }
                 let previous = previous.map(Client::for_recovery_cancel);
-                self.confirmed(client, keys, operator, job, true, previous.as_ref()).map_err(failure)
+                self.confirmed(client, keys, operator, job, true, previous.as_ref(), None).map_err(failure)
             };
             let mut job = match record.job(&candidate.sign) {
                 Err(error) if !record.pending() || error.0 == "Unreadable sync record" || !self.lost.is_empty() => {
@@ -681,12 +792,16 @@ impl RecoveryPlan {
                                     job.expires = 0;
                                     job.body = array([bytes(admission.hash), Value::Null, Value::Null]);
                                 }
-                                record.save(&pending, &keys.signing, &job, true)?;
+                                if let Some(anchor) = restore {
+                                    record.save(&Restored(&pending, &anchor, &done), &keys.signing, &job, true)?;
+                                } else {
+                                    record.save(&pending, &keys.signing, &job, true)?;
+                                }
                                 done.approval = done.not_removed.is_empty().then_some(self.approval);
                                 return Ok(RecoveryStep::Joined(done));
                             }
                             _ if !record.pending() => return Ok(RecoveryStep::Review),
-                            Confirmation::Removed => {
+                            Confirmation::Removed(_) => {
                                 removed(record.fingerprint().ok_or_else(|| invalid("Missing recovery journal"))?)?;
                                 record.clear(&pending, RotationStep::Review)?;
                                 return Ok(RecoveryStep::Review);
@@ -735,11 +850,11 @@ impl RecoveryPlan {
                 Ok(RecoveryStep::Review)
             };
             let mut not_joined = false;
-            if matches!(job.phase, Phase::Freeze | Phase::Check | Phase::RejectedAdd | Phase::Committed)
+            if saved_epoch.is_some() || matches!(job.phase, Phase::Freeze | Phase::Check | Phase::RejectedAdd | Phase::Committed)
                 || cancel && self.lost.is_empty()
             {
                 match confirm(&job, abandon_upload)? {
-                    Confirmation::Removed => return retire(&record),
+                    Confirmation::Removed(_) => return retire(&record),
                     Confirmation::Unchanged | Confirmation::NotJoined if abandon_upload => {
                         record.clear(&pending, RotationStep::Review)?;
                         return Ok(RecoveryStep::Review);
@@ -775,13 +890,13 @@ impl RecoveryPlan {
                         Err(error @ StoreError(_, Http(code @ (401 | 409), _))) => {
                             if matches!(job.shape(), Ok(JobBody::Full(_))) {
                                 let live = code == 401 && client.fresh_time()? < job.expires;
-                                match self.confirmed(client, keys, operator, &job, true, None).map_err(check_failure)? {
+                                match self.confirmed(client, keys, operator, &job, true, None, None).map_err(check_failure)? {
                                     Confirmation::Joined(_) => {
                                         job.phase = Phase::Committed;
                                         record.save(&pending, &keys.signing, &job, false)?;
                                         return Ok(RecoveryStep::Pending);
                                     }
-                                    Confirmation::Removed => {
+                                    Confirmation::Removed(_) => {
                                         job.phase = Phase::Committed;
                                         record.save(&pending, &keys.signing, &job, false)?;
                                         return retire(record);
@@ -860,9 +975,9 @@ impl RecoveryPlan {
                 Ok(receipt) if receipt == expected => Ok(RecoveryStep::Pending),
                 Ok(_) => Err(invalid("Invalid recovery receipt")),
                 Err(error @ StoreError(_, Http(400 | 401 | 409 | 429 | 507, _))) => {
-                    match self.confirmed(client, keys, operator, &job, false, None).map_err(check_failure)? {
+                    match self.confirmed(client, keys, operator, &job, false, None, None).map_err(check_failure)? {
                         Confirmation::Joined(_) => return Ok(RecoveryStep::Pending),
-                        Confirmation::Removed => return retire(&record),
+                        Confirmation::Removed(_) => return retire(&record),
                         Confirmation::Unchanged if matches!(error.1, Http(409, _)) => {
                             if id.is_some() {
                                 match review(id, &mut record, job)? {
@@ -902,6 +1017,9 @@ impl RecoveryPlan {
             }
             _ => Err(error),
         }).map_err(|error| match error.1 {
+            _ if newer_cancel && error.0 == uncertain().0 => invalid(Self::KEY_MISMATCH),
+            _ if newer_cancel && (error.0 == unavailable_group().0 || matches!(error.1, Http(404, _))) =>
+                invalid("Ararat can’t verify the old sync group. Try Cancel Recovery again when the server is available. If this continues, ask your sync server operator whether the group was retired."),
             Http(404, _) => unavailable_group(),
             _ if error.0 == "Missing signed retirement" => invalid(Self::KEY_MISMATCH),
             _ => error,
@@ -1040,6 +1158,11 @@ fn recovery_requires_both_empty_before_install() -> Result<()> {
 }
 
 #[test]
+fn restored_member_requires_confirmed_join_before_rebuilding_recovery() -> Result<()> {
+    recovery_restart("restored_member")
+}
+
+#[test]
 fn reconfirmed_join_resumes_the_earlier_admission() -> Result<()> {
     recovery_restart("plan")
 }
@@ -1057,6 +1180,21 @@ fn replaced_upload_cannot_cancel_join() -> Result<()> {
 #[test]
 fn newer_pin_preserves_recovery_and_explains_how_to_get_help() -> Result<()> {
     recovery_restart("newer")
+}
+
+#[test]
+fn newer_pin_allows_cancelling_unsent_add_without_roster_change() -> Result<()> {
+    recovery_restart("newer_upload")
+}
+
+#[test]
+fn newer_pin_rejects_conflicting_roster() -> Result<()> {
+    recovery_restart("newer_conflict")
+}
+
+#[test]
+fn newer_pin_cancels_only_after_a_later_roster_excludes_admission() -> Result<()> {
+    recovery_restart("newer_cancel")
 }
 
 #[test]
@@ -1186,11 +1324,37 @@ fn recovery_restart(case: &str) -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let pins = Arc::new(Pins::default());
     let open = || Store::open_pinned(&dir.path().join("w.sqlite"), None, pins.clone());
-    let returned = matches!(case, "returned" | "cleared" | "matrix" | "newer");
+    if case == "restored_member" {
+        open().unwrap().0.with_replica_connection(|db, _| ack_test::install(db, &Pins::default()))?;
+        let resume = |epoch| plan.advance_with(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator),
+            dir.path(), false, Some(epoch), None, &mut false, |_| panic!());
+        let check = |joined| open().unwrap().0.with_replica_connection(|db, pins| {
+            assert!(pins.read()?.is_none());
+            assert_eq!(db.query_row("SELECT EXISTS(SELECT 1 FROM sync_retirement)", [], |r| r.get::<_, bool>(0))?, joined);
+            let record = Record::recovery(db, true)?;
+            assert_eq!(record.pending(), joined);
+            if joined { assert!(record.job(&candidate.sign)?.phase == Phase::Committed); }
+            Ok(())
+        });
+        assert!(resume(2).is_err());
+        check(false)?;
+        for _ in 0..2 {
+            assert!(matches!(resume(1)?, RecoveryStep::Joined(_)));
+            check(true)?;
+        }
+        return Ok(());
+    }
+    let returned = matches!(case, "returned" | "cleared" | "matrix") || case.starts_with("newer");
+    let prior_group = if case == "newer_conflict" { epoch.group() } else { [42; 16] };
     let old = Pins::default();
     if returned {
-        open().unwrap().0.with_replica_connection(|db, _| ack_test::install(db, &old))?;
-        open().unwrap().0.remember_missing_keys(epoch.roster(), &[g.roster.clone()])?;
+        open().unwrap().0.with_replica_connection(|db, _| ack_test::install_in_group(db, &old, prior_group))?;
+        if case == "newer_conflict" {
+            let other = Genesis::generate(origin.into(), generation)?;
+            open().unwrap().0.remember_missing_keys(other.epoch()?.roster(), &[other.roster.clone()])?;
+        } else {
+            open().unwrap().0.remember_missing_keys(epoch.roster(), &[g.roster.clone()])?;
+        }
     }
     open().unwrap().0.with_replica_connection(|db, pins| {
         schema(db)?;
@@ -1217,7 +1381,7 @@ fn recovery_restart(case: &str) -> Result<()> {
         }
         return Ok(());
     }
-    if matches!(case, "matrix" | "fresh" | "other_key" | "old_plan") {
+    if case.starts_with("newer_") || matches!(case, "matrix" | "fresh" | "other_key" | "old_plan") {
         let rejoin = returned;
         use crate::sync::membership::{OperatorAction, OperatorStatement};
         struct Changed(&'static str, Value, std::cell::Cell<bool>);
@@ -1279,6 +1443,77 @@ fn recovery_restart(case: &str) -> Result<()> {
         let stale = Relay(array([
             uint(1), bytes(epoch.roster_tip()), array([bytes(&g.roster)]), Value::Null, provision,
         ]), Value::Null);
+        if case.starts_with("newer_") {
+            if case == "newer_upload" { job.phase = Phase::Upload; }
+            open().unwrap().0.with_replica_connection(|db, pins| {
+                Record::recovery(db, true)?.save(&Pending(db, pins, None), &keys.signing, &job, true)
+            })?;
+            let later = Connection::open_in_memory()?;
+            ack_test::install_in_group(&later, &pins, prior_group)?;
+            Replica::open(&later, &*pins)?.save()?;
+            let newer = pins.read()?;
+            let offline = Changed("offline", Value::Null, false.into());
+            let cancel = |relay: &dyn Transport| {
+                let client = Client::new(relay, origin, epoch.group(), generation, keys.signing.clone())?;
+                plan.advance_with(&open().unwrap().0, &client, &keys, &public,
+                    dir.path(), true, None, None, &mut false, |_| panic!())
+            };
+            let pending = || open().unwrap().0.with_replica_connection(|db, _| Ok(Record::recovery(db, true)?.pending()));
+            if case == "newer_upload" {
+                assert!(cancel(&relay).is_err());
+                assert!(pending()?);
+                assert!(matches!(cancel(&stale)?, RecoveryStep::Review));
+                assert!(!pending()?);
+                assert_eq!(pins.read()?, newer);
+                assert!(cancel(&stale).err().unwrap().0.contains("another Mac"));
+                return Ok(());
+            }
+            if case == "newer_conflict" {
+                assert!(plan.can_cancel(&open().unwrap().0, &keys));
+                assert!(cancel(&advanced).is_err());
+                assert!(pending()?);
+                return Ok(());
+            }
+            let raw = newer.as_ref().unwrap();
+            let (anchor, mut foreign, extra): (Digest, crate::sync::pins::StoredPin, Option<Value>) = unpack(raw)?;
+            foreign.local = [99; 32];
+            let wrong = pack(&(anchor, foreign, extra))?;
+            pins.compare_and_set(Some(raw), &wrong)?;
+            assert!(!plan.can_cancel(&open().unwrap().0, &keys));
+            assert!(cancel(&advanced).is_err());
+            assert!(pending()?);
+            pins.compare_and_set(Some(&wrong), raw)?;
+            assert!(plan.can_cancel(&open().unwrap().0, &keys));
+            struct AdvancePin<'a>(&'a Pins, &'a Relay);
+            impl Transport for AdvancePin<'_> {
+                fn execute(&self, request: Request) -> Result<Response> {
+                    if request.url.contains("/bootstrap?") {
+                        let raw = self.0.read()?.unwrap();
+                        let (anchor, mut pin, extra): (Digest, crate::sync::pins::StoredPin, Option<Value>) = unpack(&raw)?;
+                        pin.generation += 1;
+                        self.0.compare_and_set(Some(&raw), &pack(&(anchor, pin, extra))?)?;
+                    }
+                    self.1.execute(request)
+                }
+            }
+            assert!(cancel(&AdvancePin(&pins, &advanced)).is_err());
+            assert!(pending()?);
+            let newer = pins.read()?;
+            assert_ne!(newer.as_deref(), Some(raw.as_slice()));
+            assert!(plan.can_cancel(&open().unwrap().0, &keys));
+            assert!(cancel(&stale).err().unwrap().0.contains("another Mac"));
+            for check in [&offline as &dyn Transport, &stale, &relay] {
+                assert!(cancel(check).is_err());
+                assert!(pending()?);
+                assert_eq!(pins.read()?, newer);
+            }
+            assert!(matches!(cancel(&advanced)?, RecoveryStep::Review));
+            assert!(!pending()?);
+            assert!(cancel(&offline).is_err());
+            assert!(matches!(cancel(&advanced)?, RecoveryStep::Review));
+            assert_eq!(pins.read()?, newer);
+            return Ok(());
+        }
         let witness = |relay| Client::new(relay, origin, epoch.group(), generation, g.keys.signing.clone());
         let advanced = witness(&advanced)?;
         let stale = witness(&stale)?;
@@ -1340,7 +1575,7 @@ fn recovery_restart(case: &str) -> Result<()> {
                         _ => returned.then_some(&advanced),
                     };
                     let mut retired = false;
-                    let step = plan.advance_with(&store, check, &keys, &public, dir.path(), early, previous, &mut retired, |_| panic!());
+                    let step = plan.advance_with(&store, check, &keys, &public, dir.path(), early, None, previous, &mut retired, |_| panic!());
                     if case == "joined" {
                         assert!(matches!(step, Ok(RecoveryStep::Joined(_))));
                     } else if matches!(case, "retired" | "missing" | "different" | "published" | "live")
@@ -1351,9 +1586,9 @@ fn recovery_restart(case: &str) -> Result<()> {
                             assert!(retired);
                             let reopened = open().unwrap().0;
                             let mut verified = false;
-                            let resumed = plan.advance_with(&reopened, check, &keys, &public, dir.path(), false, previous, &mut verified, |_| panic!())?;
+                            let resumed = plan.advance_with(&reopened, check, &keys, &public, dir.path(), false, None, previous, &mut verified, |_| panic!())?;
                             assert!(verified && matches!(resumed, RecoveryStep::Review), "{phase} {case}");
-                            let cancel = plan.advance_with(&reopened, check, &keys, &public, dir.path(), true, previous, &mut false, |_| panic!())?;
+                            let cancel = plan.advance_with(&reopened, check, &keys, &public, dir.path(), true, None, previous, &mut false, |_| panic!())?;
                             assert!(matches!(cancel, RecoveryStep::Review));
                         }
                         store.with_replica_connection(|db, _| {
@@ -1365,7 +1600,7 @@ fn recovery_restart(case: &str) -> Result<()> {
                         if case == "phrase404" && !returned {
                             assert_eq!(step.err().unwrap().0, uncertain().0);
                         } else if matches!(case, "absent" | "gone" | "group404" | "forged" | "blocked" | "other" | "origin" | "provision" | "older") {
-                            let retry = plan.advance_with(&open().unwrap().0, check, &keys, &public, dir.path(), early, previous, &mut false, |_| panic!());
+                            let retry = plan.advance_with(&open().unwrap().0, check, &keys, &public, dir.path(), early, None, previous, &mut false, |_| panic!());
                             for result in [step, retry] {
                                 let message = result.err().unwrap().0;
                                 if !message.contains("sync server operator") || !message.contains("Resume recovery") {
@@ -1419,16 +1654,16 @@ fn recovery_restart(case: &str) -> Result<()> {
                 assert!(open().unwrap().0.moved_pairing()?);
                 assert!(plan.can_cancel(&open().unwrap().0, &keys));
                 assert!(plan.advance_with(&open().unwrap().0, &failing, &keys, &crypto::public_key(&operator),
-                    dir.path(), true, None, &mut false, |_| panic!()).is_err());
+                    dir.path(), true, None, None, &mut false, |_| panic!()).is_err());
                 let step = plan.advance_with(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator),
-                    dir.path(), true, None, &mut false, |_| panic!())?;
+                    dir.path(), true, None, None, &mut false, |_| panic!())?;
                 assert!(matches!(step, RecoveryStep::Joined(_)));
                 assert!(!plan.can_cancel(&open().unwrap().0, &keys));
                 assert_eq!(pins.read()?, old.read()?);
                 return Ok(());
             }
             let step = plan.advance_with(&open().unwrap().0, &failing, &keys, &crypto::public_key(&operator),
-                dir.path(), true, None, &mut false, |_| panic!());
+                dir.path(), true, None, None, &mut false, |_| panic!());
             assert!(step.is_err());
             let pending = open().unwrap().0.with_replica_connection(|db, _| {
                 Ok(Record::recovery(db, false)?.pending())
@@ -1461,7 +1696,7 @@ fn recovery_restart(case: &str) -> Result<()> {
                 bytes(&third.boxes[&candidate.id]), g.request.provision_tuple(&g.request.sign(&operator)),
             ]), Value::Null);
             let ahead = Client::new(&ahead, origin, epoch.group(), generation, keys.signing.clone())?;
-            let result = plan.confirmed(&ahead, &keys, &crypto::public_key(&operator), &job, true, None);
+            let result = plan.confirmed(&ahead, &keys, &crypto::public_key(&operator), &job, true, None, None);
             assert!(matches!(result, Err(error) if error.0 == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."));
             return Ok(());
         }
@@ -1477,7 +1712,7 @@ fn recovery_restart(case: &str) -> Result<()> {
                 bytes(&paired.boxes[&candidate.id]), g.request.provision_tuple(&g.request.sign(&operator)),
             ]), Value::Null);
             let ahead = Client::new(&ahead, origin, epoch.group(), generation, keys.signing.clone())?;
-            let result = plan.confirmed(&ahead, &keys, &crypto::public_key(&operator), &job, true, None);
+            let result = plan.confirmed(&ahead, &keys, &crypto::public_key(&operator), &job, true, None, None);
             assert!(matches!(result, Err(error) if error.0 == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."));
             return Ok(());
         }
@@ -1553,12 +1788,12 @@ fn recovery_restart(case: &str) -> Result<()> {
                 Value::Null, g.request.provision_tuple(&g.request.sign(&operator)),
             ]), Value::Null);
             let former = Client::new(&removed, origin, epoch.group(), generation, keys.signing.clone())?;
-            assert!(matches!(plan.confirmed(&former, &keys, &public, &job, true, None)?, Confirmation::Removed));
-            assert!(plan.confirmed(&client, &keys, &[0; 32], &job, true, None).is_err());
+            assert!(matches!(plan.confirmed(&former, &keys, &public, &job, true, None, None)?, Confirmation::Removed(_)));
+            assert!(plan.confirmed(&client, &keys, &[0; 32], &job, true, None, None).is_err());
         }
         for cancel in [matches!(case, "cancel" | "upload"), false] {
             let step = plan.advance_with(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator),
-                dir.path(), cancel, None, &mut false, |_| panic!())?;
+                dir.path(), cancel, None, None, &mut false, |_| panic!())?;
             let RecoveryStep::Joined(done) = step else { panic!() };
             assert!(done.approval.is_none());
             assert_eq!(done.not_removed, plan.lost);

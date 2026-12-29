@@ -18,6 +18,7 @@
 #include "base/rand_util.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/time/time.h"
+#include "base/uuid.h"
 
 namespace ararat::tab_history {
 namespace {
@@ -114,7 +115,16 @@ std::optional<std::string> Files::Ensure(const std::string& profile) {
   if (root.empty()) return std::nullopt;
   std::string generation;
   auto marker = root.AppendASCII(kMarker);
-  if (!base::ReadFileToStringWithMaxSize(marker, &generation, 64) || !ValidGeneration(generation)) {
+  base::File file(marker, base::File::FLAG_OPEN | base::File::FLAG_READ);
+  if (file.IsValid()) {
+    std::array<uint8_t, 33> bytes;
+    auto count = file.ReadAtCurrentPos(bytes);
+    if (!count) return std::nullopt;
+    generation.assign(reinterpret_cast<const char*>(bytes.data()), *count);
+  } else if (file.error_details() != base::File::FILE_ERROR_NOT_FOUND) {
+    return std::nullopt;
+  }
+  if (!ValidGeneration(generation)) {
     generation = NewGeneration();
     if (!base::CreateDirectory(root) || !base::ImportantFileWriter::WriteFileAtomically(marker, generation))
       return std::nullopt;
@@ -169,7 +179,15 @@ bool Files::Write(const std::string& profile, const std::string& item,
   pickle.WriteString(history.url);
   pickle.WriteInt(history.selected);
   pickle.WriteInt(static_cast<int>(history.entries.size()));
-  for (const auto& entry : history.entries) entry.WriteToPickle(kMaxEntry, &pickle);
+  for (const auto& entry : history.entries) {
+    if (&entry == &history.entries[history.selected] && !history.storage_id.empty()) {
+      auto selected = entry;
+      selected.SetAraratStorageId(history.storage_id);
+      selected.WriteToPickle(kMaxEntry, &pickle);
+    } else {
+      entry.WriteToPickle(kMaxEntry, &pickle);
+    }
+  }
   std::string bytes = "ARH1" + generation;
   for (int i = 0; i < 8; ++i) bytes.push_back(static_cast<char>(admitted_at >> (8 * i)));
   bytes.append(pickle.AsStringView());
@@ -185,12 +203,17 @@ bool Files::WriteCurrent(const std::string& profile, const std::string& item,
 
 std::optional<Restore> Files::Read(const std::string& profile, const std::string& item,
                                    const std::string& row_url) {
+  return Load(profile, item, row_url, true);
+}
+
+std::optional<Restore> Files::Load(const std::string& profile, const std::string& item,
+                                   const std::string& row_url, bool prune) {
   auto path = HistoryPath(profile, item);
   auto generation = Ensure(profile);
   if (path.empty() || !generation) return std::nullopt;
   std::string bytes;
   if (!base::ReadFileToStringWithMaxSize(path, &bytes, kMaxFile) || !PrefixMatches(bytes, *generation)) {
-    base::DeleteFile(path);
+    if (prune) base::DeleteFile(path);
     return std::nullopt;
   }
   auto pickle = base::PickleIterator::WithData(base::as_byte_span(std::string_view(bytes).substr(kPrefix)));
@@ -200,16 +223,36 @@ std::optional<Restore> Files::Read(const std::string& profile, const std::string
   if (!pickle.ReadString(&stored_item) || stored_item != item || !pickle.ReadString(&result.url) ||
       !RowAcceptsHistory(result.url, row_url) || !pickle.ReadInt(&result.selected) ||
       !pickle.ReadInt(&count) || count <= 0 || count > 13 || result.selected < 0 || result.selected >= count) {
-    base::DeleteFile(path);
+    if (prune) base::DeleteFile(path);
     return std::nullopt;
   }
   for (int i = 0; i < count; ++i) {
     sessions::SerializedNavigationEntry entry;
-    if (!entry.ReadFromPickle(&pickle)) { base::DeleteFile(path); return std::nullopt; }
+    if (!entry.ReadFromPickle(&pickle)) { if (prune) base::DeleteFile(path); return std::nullopt; }
     result.entries.push_back(std::move(entry));
   }
-  if (!pickle.ReachedEnd()) { base::DeleteFile(path); return std::nullopt; }
+  if (!pickle.ReachedEnd()) { if (prune) base::DeleteFile(path); return std::nullopt; }
+  result.admitted_at = Stamp(bytes);
+  const auto& info = result.entries[result.selected].extended_info_map();
+  if (auto it = info.find("ararat.storage"); it != info.end()) {
+    auto uuid = it->second;
+    if (std::ranges::count(uuid, '_') == 4) {
+      std::ranges::replace(uuid, '_', '-');
+      if (base::Uuid::ParseLowercase(uuid).is_valid()) result.storage_id = it->second;
+    }
+  }
   return result;
+}
+
+std::optional<StorageIds> Files::SessionIds(const std::string& profile, const SessionRows& rows) {
+  if (!Ensure(profile)) return std::nullopt;
+  StorageIds ids;
+  for (const auto& [item, url] : rows) {
+    auto history = Load(profile, item, url, false);
+    if (history && !history->storage_id.empty())
+      ids.emplace(item, std::make_pair(history->storage_id, history->admitted_at));
+  }
+  return ids;
 }
 
 FileState Files::Inspect(const std::string& profile, const std::string& item) {

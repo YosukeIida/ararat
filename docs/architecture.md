@@ -169,7 +169,7 @@ Crash-lock abandonment, the deletion fence and a cancelled restore, after which 
 |---|---|---|
 | Spaces, pinned/Today membership, favorites, folders, split items, archive, per-window view state, Air Traffic Control rules, key bindings | Rust core | Arc's model shape (components note 3) |
 | Which `WebContents` exists, in which `Browser`, order, active tab | Chrome `TabStripModel` | Chrome commits; the app is never asked first, because extension APIs read their result back in the same call (Ardia ledger 1.4) |
-| Navigation stacks | Engine session persistence (4.6) | Keyed by profile and core item id; sessionStorage is not restored |
+| Navigation stacks | Engine session persistence (4.6) | Regular profiles restore sessionStorage by local profile and core item ID for open and unloaded tabs under the session cookie policy. Archive and sidebar duplicates start empty. When the engine removes a tab history file after 90 days without updates, it also removes the tab’s sessionStorage. |
 | History, bookmarks, favicons, closed tabs, zoom, downloads, passwords, autofill | Chrome services | Never duplicated in the core |
 
 - A close selects, as in Arc, the most recently selected visible tab of the shown space, not a neighbour, and never pages the sidebar to another space (measured 2026-11-01 with ⌘W and with AppleScript). Arc keeps rows unloaded. Closing the only loaded Today tab selects and loads the neighbouring row (measured by the owner, 2026-11-25). In Arc, closing a pinned tab moved to the loaded tab below or above when one was available; closing the only loaded pinned tab cleared the page and left the other pins unloaded (measured by the owner, 2026-11-30).

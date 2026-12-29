@@ -483,18 +483,26 @@ pub(super) fn cleanup_removed_items(
     collected: BTreeSet<String>,
     after: &mut Workspace,
 ) -> Result<()> {
-    let mut removed: Vec<_> = before.items.values()
-        .filter(|item| (matches!(item.kind, ItemKind::Tab { .. }) || before.folder_collapsed.contains_key(&item.id))
-            && !after.items.contains_key(&item.id))
-        .map(|item| item.id.clone()).collect();
-    if removed.is_empty() { return Ok(()); }
-    let deleted = deleted_items(state);
-    removed.retain(|id| !pending.contains(&Key::v1("item", id))
-        && (deleted.contains(id) || collected.contains(id) && matches!(before.items[id].kind, ItemKind::Tab { .. })));
-    let ops: Vec<_> = before.archive_delete_ops(&removed).into_iter().filter(|op| match op {
+    let mut deleted = None;
+    let mut discarded = Vec::new();
+    for (id, item) in &before.items {
+        let tab = matches!(item.kind, ItemKind::Tab { .. });
+        if let Some(next) = after.items.get(id) {
+            if !tab || before.is_archived(id) { continue; }
+            let moved = item.profile_id != next.profile_id
+                && !before.same_profile_directory(item.profile_id, after, next.profile_id);
+            if moved || after.is_archived(id) { discarded.push(id.clone()); }
+        } else if (tab || before.folder_collapsed.contains_key(id)) && !pending.contains(&Key::v1("item", id))
+            && (tab && collected.contains(id) || deleted.get_or_insert_with(|| deleted_items(state)).contains(id))
+        {
+            discarded.push(id.clone());
+        }
+    }
+    if discarded.is_empty() { return Ok(()); }
+    let ops: Vec<_> = before.archive_delete_ops(&discarded).into_iter().filter(|op| match op {
         Op::Put(Record::HistoryPurge { .. }) => true,
-        Op::Delete(Kind::HistoryProfile, id) => after.history_profiles.contains_key(id),
-        Op::Delete(Kind::FolderState, id) => after.folder_collapsed.contains_key(id),
+        Op::Delete(Kind::HistoryProfile, id) => !after.items.contains_key(id) && after.history_profiles.contains_key(id),
+        Op::Delete(Kind::FolderState, id) => !after.items.contains_key(id) && after.folder_collapsed.contains_key(id),
         _ => false,
     }).collect();
     if !ops.is_empty() {
@@ -508,6 +516,67 @@ pub(super) fn cleanup_removed_items(
 mod purge_tests {
     use crate::sync::{merge::{Dot, State}, wire::Clock};
     use super::*;
+
+    fn receive(change: impl FnOnce(&mut Workspace, &str)) -> (Workspace, String) {
+        let mut db = Connection::open_in_memory().unwrap();
+        let tx = db.transaction().unwrap();
+        tx.execute_batch(
+            "CREATE TABLE records(kind TEXT, id TEXT, body TEXT, PRIMARY KEY(kind,id));
+             CREATE TABLE journal(kind TEXT, id TEXT, body TEXT)",
+        ).unwrap();
+        let mut before = Workspace::default();
+        before.profile_bindings.insert("Default".into(), ProfileId([1; 16]));
+        before.create_space("w", "Home", "home").unwrap();
+        before.create_tab("w", "https://history.test").unwrap();
+        let id = before.selected("w").unwrap().to_owned();
+        let mut after = before.clone();
+        change(&mut after, &id);
+        cleanup_removed_items(&tx, &before, &State::default(), &BTreeSet::new(), BTreeSet::new(), &mut after).unwrap();
+        let count: i64 = tx.query_row("SELECT count(*) FROM records WHERE kind='history_purge'", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 1);
+        assert!(after.history_purges.values().any(|(profile, item, cutoff)|
+            *profile == Profile::Default && item == &id && *cutoff > before.items[&id].lifecycle_changed_at));
+        (after, id)
+    }
+
+    #[test]
+    fn restoring_a_received_archive_keeps_the_old_sessions_purge() {
+        let (mut received, id) = receive(|ws, id| {
+            let mut peer = ws.clone();
+            peer.archive_item(id).unwrap();
+            ws.apply(&Op::Put(Record::Item(peer.items[id].clone())));
+        });
+        received.restore_item("w", &id).unwrap();
+        assert!(!received.is_archived(&id));
+        assert!(received.history_purges.values().any(|(_, item, cutoff)|
+            item == &id && *cutoff < received.items[&id].lifecycle_changed_at));
+    }
+
+    #[test]
+    fn losing_the_last_space_purges_the_tab_archived_by_repair() {
+        receive(|ws, id| {
+            ws.spaces.clear();
+            ws.items.retain(|key, _| key == id);
+            ws.repair_tree();
+            assert!(ws.is_archived(id));
+        });
+    }
+
+    #[test]
+    fn a_received_profile_move_purges_the_previous_profile_only() {
+        let (received, _) = receive(|ws, id| {
+            let owner = ProfileId([2; 16]);
+            ws.profile_bindings.insert("Profile 1".into(), owner);
+            for op in ws.register_profiles(["Default".into(), "Profile 1".into()]) { ws.apply(&op); }
+            for op in ws.create_space_in_profile_ops("Work", "work", "Profile 1").unwrap() { ws.apply(&op); }
+            let tab = ws.items.get_mut(id).unwrap();
+            tab.profile_id = Some(owner);
+            tab.membership.parent = Some("work:today".into());
+            assert_eq!(ws.item_profile(id).unwrap().directory(), "Profile 1");
+            assert!(!ws.is_archived(id));
+        });
+        assert_eq!(received.history_purges.len(), 1);
+    }
 
     #[test]
     fn pending_and_opaque_items_keep_their_history() {
