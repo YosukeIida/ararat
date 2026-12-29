@@ -10489,6 +10489,20 @@ fn preview_new_phrase(
     action.preview(backup.into(), "{}".into(), vec![], mac.clone()).map(|_| ())
 }
 
+fn reply_retired(mac: &Mac, group: [u8; 16]) {
+    use ararat_core::sync::membership::{OperatorAction, OperatorStatement};
+    let notice = OperatorStatement {
+        kind: OperatorAction::Retire, origin: loopback().into(), generation: GENERATION,
+        group, roster: None,
+    };
+    let body = array([notice.value(), bytes(notice.sign(&OPERATOR))]);
+    *mac.reply.lock().unwrap() = Some(Box::new(move |q| {
+        if q.url.ends_with("/v1/time") { return (200, array([uint(1_796_002_000), bytes(GENERATION)])); }
+        if q.url.contains("/retired/") { return (200, body.clone()); }
+        (403, Value::Null)
+    }));
+}
+
 fn finish_after_corrupt(rotate: bool, retire: bool) {
     let (a, owner, dir, group) = creator();
     let mut ka = group.credential_bytes().unwrap();
@@ -10534,17 +10548,7 @@ fn finish_after_corrupt(rotate: bool, retire: bool) {
     assert!(matches!(&first, Ok(SyncReplicaRecoveryStep::NeedsApproval { not_removed, .. }) if not_removed.is_empty()), "{:?}", first.err());
     assert!(mac.recovery_read().unwrap().is_some());
     if retire {
-        use ararat_core::sync::membership::{OperatorAction, OperatorStatement};
-        let notice = OperatorStatement {
-            kind: OperatorAction::Retire, origin: loopback().into(), generation: GENERATION,
-            group: current.epoch.group(), roster: None,
-        };
-        let body = array([notice.value(), bytes(notice.sign(&OPERATOR))]);
-        *mac.reply.lock().unwrap() = Some(Box::new(move |q| {
-            if q.url.ends_with("/v1/time") { return (200, array([uint(1_796_002_000), bytes(GENERATION)])); }
-            if q.url.contains("/retired/") { return (200, body.clone()); }
-            (403, Value::Null)
-        }));
+        reply_retired(&mac, current.epoch.group());
         let saved = mac.recovery_read().unwrap();
         let db = rusqlite::Connection::open(&path).unwrap();
         let count = || db.query_row("SELECT count(*) FROM sync_rotation", [], |r| r.get::<_, i64>(0)).unwrap();
@@ -10622,7 +10626,10 @@ fn retired_approval_after_add() { finish_after_corrupt(false, true); }
 #[ignore]
 fn retired_approval_after_rotation() { finish_after_corrupt(true, true); }
 
-fn finish_reopen_after_rewrite_case(rotate: bool, restore: bool, member: bool) {
+enum ApprovalDb { Corrupt, Restored, PreviousMember, RetiredMember }
+
+fn finish_reopen_after_rewrite_case(rotate: bool, db: ApprovalDb) {
+    let restore = !matches!(db, ApprovalDb::Corrupt);
     let (a, owner, dir, group) = creator();
     let mut ka = group.credential_bytes().unwrap();
     let lost = if rotate {
@@ -10637,7 +10644,7 @@ fn finish_reopen_after_rewrite_case(rotate: bool, restore: bool, member: bool) {
     };
     let (b, mac) = second(&dir, "recover");
     let path = dir.join("recover.sqlite");
-    let (b, mac) = if member {
+    let (b, mac) = if matches!(db, ApprovalDb::PreviousMember | ApprovalDb::RetiredMember) {
         let peer = admit(&a, &owner, &group, &b, &mac, dir.join("original").display().to_string());
         install(&peer, &mac).unwrap();
         settle_copy(&b, &mac, &mut peer.1.credential_bytes().unwrap());
@@ -10672,12 +10679,38 @@ fn finish_reopen_after_rewrite_case(rotate: bool, restore: bool, member: bool) {
     let other = tabs(&a).into_iter().find(|id| !before_other.contains(id)).unwrap();
     settle_copy(&a, &owner, &mut ka);
     let path = if restore {
+        if matches!(db, ApprovalDb::RetiredMember) {
+            let saved = mac.recovery_read().unwrap();
+            let restored = open(&backup_db, mac.clone());
+            assert!(restored.can_cancel_replica_recovery(mac.clone()).unwrap());
+            assert!(restored.cancel_replica_recovery(None, mac.clone()).is_err());
+            assert!(mac.recovery_read().unwrap() == saved);
+            assert!(tabs(&restored).contains(&created));
+        }
         assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::NeedsApproval { .. }));
         backup_db
     } else {
         flip_rotation_record(&path, 0);
         path
     };
+    if matches!(db, ApprovalDb::RetiredMember) {
+        reply_retired(&mac, current.epoch.group());
+        let reopen = || open(&path, mac.clone());
+        let saved = mac.recovery_read().unwrap();
+        mac.refuse_credentials.store(true, SeqCst);
+        assert!(reopen().advance_replica_recovery(None, mac.clone()).is_err());
+        assert_eq!(mac.recovery_read().unwrap(), saved);
+        assert!(!reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
+        assert!(matches!(reopen().advance_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Retired));
+        assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
+        mac.refuse_clear.store(true, SeqCst);
+        assert!(reopen().cancel_replica_recovery(None, mac.clone()).is_err());
+        assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
+        assert!(matches!(reopen().cancel_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
+        assert!(mac.recovery_read().unwrap().is_none() && mac.pins.lock().unwrap().is_none());
+        assert!(tabs(&reopen()).contains(&created) && dir.join("first").exists());
+        return;
+    }
     mac.refuse_credentials.store(true, SeqCst);
     let attempt = {
         let w = open(&path, mac.clone());
@@ -10720,23 +10753,27 @@ fn finish_reopen_after_rewrite_case(rotate: bool, restore: bool, member: bool) {
 
 #[test]
 #[ignore]
-fn finish_reopen_after_rewrite() { finish_reopen_after_rewrite_case(false, false, false); }
+fn finish_reopen_after_rewrite() { finish_reopen_after_rewrite_case(false, ApprovalDb::Corrupt); }
 
 #[test]
 #[ignore]
-fn finish_rotate_reopen_after_rewrite() { finish_reopen_after_rewrite_case(true, false, false); }
+fn finish_rotate_reopen_after_rewrite() { finish_reopen_after_rewrite_case(true, ApprovalDb::Corrupt); }
 
 #[test]
 #[ignore]
-fn restored_approval_on_previous_member() { finish_reopen_after_rewrite_case(false, true, true); }
+fn restored_approval_on_previous_member() { finish_reopen_after_rewrite_case(false, ApprovalDb::PreviousMember); }
 
 #[test]
 #[ignore]
-fn restored_approval_after_add() { finish_reopen_after_rewrite_case(false, true, false); }
+fn retired_approval_on_restored_member() { finish_reopen_after_rewrite_case(false, ApprovalDb::RetiredMember); }
 
 #[test]
 #[ignore]
-fn restored_approval_after_rotation() { finish_reopen_after_rewrite_case(true, true, false); }
+fn restored_approval_after_add() { finish_reopen_after_rewrite_case(false, ApprovalDb::Restored); }
+
+#[test]
+#[ignore]
+fn restored_approval_after_rotation() { finish_reopen_after_rewrite_case(true, ApprovalDb::Restored); }
 
 fn removed_after_corrupt(rotate: bool) {
     let (a, owner, dir, group) = creator();
@@ -12314,6 +12351,23 @@ fn restored_database_resumes_joined_recovery_without_losing_credentials() {
         assert!(q.url.contains("/bootstrap?"));
         (200, reply.clone())
     }));
+    let before = dir.path().join("before.sqlite");
+    WorkspaceStore::open_replica_fixture(before.display().to_string(), mac.clone()).unwrap();
+    mac.pins.lock().unwrap().take();
+    let mut pending = plan.clone();
+    pending["credentials"] = json!(null);
+    let raw = serde_json::to_vec(&pending).unwrap();
+    *mac.recovery.lock().unwrap() = Some(raw.clone());
+    let online = mac.reply.lock().unwrap().take();
+    *mac.before.lock().unwrap() = Some(Box::new(|_, _| true));
+    for reply in [None, online] {
+        *mac.reply.lock().unwrap() = reply;
+        assert!(open(&before, mac.clone()).can_cancel_replica_recovery(mac.clone()).unwrap());
+        assert!(open(&before, mac.clone()).cancel_replica_recovery(None, mac.clone()).is_err());
+        assert!(open(&before, mac.clone()).advance_replica_recovery(None, mac.clone()).is_err());
+        assert!(mac.recovery_read().unwrap().as_ref() == Some(&raw));
+    }
+    mac.before.lock().unwrap().take();
     let mut newer = plan.clone();
     newer["credentials"]["epoch"] = json!(2);
     let raw = serde_json::to_vec(&newer).unwrap();

@@ -56,7 +56,7 @@ thread_local! {
 mod reset;
 mod retention;
 pub(crate) mod rotation;
-pub use rotation::{RecoveryPlan, RecoveryStep, Recovered, RotationBase, RotationPayload, RotationStatus, RotationStep};
+pub use rotation::{Cancellation, RecoveryPlan, RecoveryStep, Recovered, RotationBase, RotationPayload, RotationStatus, RotationStep};
 mod send;
 pub(super) use send::{import_conflict, initial_folder_size};
 pub use pace::{Limit, SendStatus};
