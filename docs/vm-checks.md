@@ -1668,6 +1668,31 @@ The JSON result names the installed Apple language pair or the fixture translato
 lists the screenshots, and reports whether the private URL marker appeared in
 the scratch Chromium profile or workspace database.
 
+## Quit during the reopen windows prompt
+
+Run each line separately as lume in a disposable macOS 27.2.1 guest with
+no Ararat running. The script crashes its own seed process with SIGSEGV
+and immediately relaunches with a fresh temporary profile.
+
+```sh
+app="$HOME/ararat-app/Ararat.app"
+for i in {1..13}; do bash vm-reopen-quit.sh "$app" seed || break; done
+bash vm-reopen-quit.sh "$app" keyboard
+bash vm-reopen-quit.sh "$app" dock
+bash vm-reopen-quit.sh "$app" logout
+```
+
+Seed checks the result, main loop return and exit status zero automatically.
+For the other runs, leave the reopen windows prompt unanswered and press
+⌘Q, choose Quit in the Dock, or log out of the guest, respectively.
+Retry if only the crash reporter appeared. Confirm Quit Ararat if asked.
+
+Check that the target PID exits after `quit_termination_accepted`. If that
+line is absent, check `appkit_terminate` and `quit_confirmation` for delivery
+and pending confirmation. If the process survives the 25-second wait,
+keep `sample.txt` and `lifecycle` from the second directory printed.
+If logout closes the terminal, verify process exit and logout from SSH.
+
 ## Quit shortcuts and confirmation
 
 In the unlocked guest console, set `app` to the regular test bundle's executable.
