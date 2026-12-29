@@ -1747,6 +1747,16 @@ fn restored_recovery(case: &str) {
             assert!(mac.recovery_read().unwrap().as_ref() == Some(&raw));
         }
         *mac.recovery.lock().unwrap() = Some(saved.clone());
+        *mac.pins.lock().unwrap() = Some(vec![1]);
+        assert!(finish().is_err());
+        assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
+        mac.pins.lock().unwrap().take();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute("INSERT INTO sync_rotation VALUES(-2, x'01')", []).unwrap();
+        assert!(finish().is_err());
+        assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
+        assert_eq!(db.execute("DELETE FROM sync_rotation WHERE slot=-2", []).unwrap(), 1);
+        drop(db);
         mac.refuse_clear.store(true, SeqCst);
         assert!(matches!(finish(), Err(CoreError::Store { message }) if message == "Clear interrupted"));
         assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
