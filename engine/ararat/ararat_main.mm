@@ -47,6 +47,7 @@
 #include "chrome/browser/global_features.h"
 #include "chrome/browser/global_keyboard_shortcuts_mac.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
 #include "ararat/core/ararat_profile_deletion.h"
 #include "ararat/core/ararat_profile_access.h"
@@ -58,6 +59,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/common/chrome_paths.h"
+#include "components/keep_alive_registry/keep_alive_registry.h"
 #include "components/os_crypt/common/os_crypt_switches.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/navigation_handle.h"
@@ -710,7 +712,7 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
     if (strncmp(argv[i], "--ararat-cross-window-reverse-check=", 36) == 0) reverse = true;
   }
   AraratInstallExtensionUpdateHooks(webstore_fixture, webstore_live);
-  g_trace_teardown = profiles && reverse;
+  g_trace_teardown = (profiles && reverse) || ararat::MediaStoreCheckEnabled();
   AraratInstallWindowFactory();
   AraratInstallPermissionPrompt();
   AraratInstallPasswordPrompt();
@@ -908,6 +910,14 @@ __attribute__((visibility("default"))) NSUInteger AraratBrowserCount(void) {
 
 __attribute__((visibility("default"))) void AraratFinishSliceCheck(BOOL passed) {
   if (TraceTeardown()) std::fprintf(stderr, "ararat-teardown: finish entered passed=%d\n", passed);
+  if (ararat::MediaStoreCheckEnabled()) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+      if (!g_browser_process) return;
+      std::cerr << "ararat-teardown: trying=" << browser_shutdown::IsTryingToQuit()
+                << " shutdown=" << g_browser_process->IsShuttingDown()
+                << " " << *KeepAliveRegistry::GetInstance() << std::endl;
+    });
+  }
   g_slice_passed = passed;
   AraratQuit(AraratQuitCheck);
 }

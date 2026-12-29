@@ -181,6 +181,7 @@ test("protected_media_unittests") {
     "ararat_protected_media_playlist_unittest.cc",
     "ararat_protected_media_record_unittest.cc",
     "ararat_protected_media_renderer_unittest.cc",
+    "ararat_protected_media_store_unittest.mm",
   ]
   deps = [
     ":enabled_features",
@@ -542,6 +543,7 @@ source_set("entry") {
     "//ui/menus",
     "//chrome/browser/external_protocol",
     "//chrome/browser/lifetime:lifetime",
+    "//components/keep_alive_registry",
     "//chrome/browser/profiles:profile_manager",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/profiles/keep_alive:keep_alive",

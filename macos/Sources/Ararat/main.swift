@@ -12355,7 +12355,8 @@ if let argument = launchTrace?.argument
     ?? (browserPerformance ? "--ararat-check=browser-performance" : nil) {
   let screen = argument.hasPrefix("--ararat-screen=")
   let name = String(argument.dropFirst(screen ? 16 : 15))
-  let watchdogSeconds = emptyHostRequested ? 105 : name == "translation" || name == ProfileDeleteFixture.mode ? 240 : name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : screen && ["mediaplayer", "pip"].contains(name) ? 105 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "little-window", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
+  let waitsForTwoTimeouts = name == "media-store" && CommandLine.arguments.contains("--ararat-media-case=failure")
+  let watchdogSeconds = emptyHostRequested ? 105 : name == "translation" || name == ProfileDeleteFixture.mode ? 240 : name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : screen && ["mediaplayer", "pip"].contains(name) ? 105 : (waitsForTwoTimeouts || ["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "little-window", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
   let timer = DispatchSource.makeTimerSource(queue: .global())
   let deadline = DispatchTime.now() + .seconds(watchdogSeconds)
   launchTrace?.mark("watchdog")

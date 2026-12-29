@@ -50,7 +50,7 @@ enum MediaStoreCheck {
             guard await check("playing"), await clearPlayback() else { return false }
             return await check("reset")
         }
-        if scenario == "immediate" {
+        if scenario == "immediate" || scenario == "busy" {
             guard await clear(target) == 0 else { return false }
             return await check("removed")
         }

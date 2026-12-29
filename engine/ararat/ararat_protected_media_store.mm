@@ -22,6 +22,7 @@
 #include "base/strings/string_split.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/thread_pool.h"
+#include "base/time/time.h"
 #include "base/uuid.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
@@ -147,7 +148,7 @@ void Save(Records records, Result done) {
   }));
 }
 
-auto WaitForWebKit(dispatch_time_t deadline, Result done) {
+auto WaitForWebKit(base::TimeTicks deadline, Result done) {
   __block Result pending = done;
   auto reply = ^Result(bool last) {
     if (!pending || !g_browser_process || g_browser_process->IsShuttingDown()) return nil;
@@ -155,18 +156,23 @@ auto WaitForWebKit(dispatch_time_t deadline, Result done) {
     if (last) pending = nil;
     return result;
   };
-  dispatch_after(deadline, dispatch_get_main_queue(), ^{
+  auto delay = (deadline - base::TimeTicks::Now()).InNanoseconds();
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), dispatch_get_main_queue(), ^{
     if (auto timeout = reply(true)) timeout(false);
   });
-  return reply;
+  return ^Result(bool last) {
+    if (base::TimeTicks::Now() >= deadline) return nil;
+    return reply(last);
+  };
 }
 
-void CheckLost(dispatch_time_t deadline, Result done) {
+void CheckLost(base::TimeTicks deadline, Result done) {
   if (!Stores().FindBool("lost").value_or(false)) return done(true);
   if (@available(macOS 14.0, *)) {
     Class stores = WebKit();
     if (!stores) return done(false);
     auto reply = WaitForWebKit(deadline, done);
+    if (!reply(false)) return;
     [stores fetchAllDataStoreIdentifiers:^(NSArray<NSUUID*>* identifiers) {
       auto complete = reply(true);
       if (!complete) return;
@@ -294,7 +300,24 @@ class StoredPage final : public ProtectedMediaPage {
   base::WeakPtrFactory<StoredPage> weak_{this};
 };
 
-void Remove(NSArray<NSUUID*>* identifiers, dispatch_time_t deadline, Result done) {
+API_AVAILABLE(macos(14.0))
+void RemoveWhenIdle(Class stores, NSUUID* uuid, bool (^active)(), Result done) {
+  if (!active()) return done(false);
+  [stores removeDataStoreForIdentifier:uuid completionHandler:^(NSError* error) {
+    if (!error) return done(true);
+    if (!active()) return done(false);
+    [stores fetchAllDataStoreIdentifiers:^(NSArray<NSUUID*>* existing) {
+      if (!existing || !active()) return done(false);
+      if (![existing containsObject:uuid]) return done(true);
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC),
+                     dispatch_get_main_queue(), ^{
+        RemoveWhenIdle(stores, uuid, active, done);
+      });
+    }];
+  }];
+}
+
+void Remove(NSArray<NSUUID*>* identifiers, base::TimeTicks deadline, Result done) {
   if (!identifiers.count) return done(true);
   if (@available(macOS 14.0, *)) {
     Class stores = WebKit();
@@ -318,16 +341,9 @@ void Remove(NSArray<NSUUID*>* identifiers, dispatch_time_t deadline, Result done
         complete(saved && removed.count == identifiers.count);
       });
     };
-    for (NSUUID* uuid in identifiers) {
-      [stores removeDataStoreForIdentifier:uuid
-                         completionHandler:^(NSError* error) {
-                           if (!error) return finish(uuid, true);
-                           if (!reply(false)) return;
-                           [stores fetchAllDataStoreIdentifiers:^(NSArray<NSUUID*>* existing) {
-                             finish(uuid, existing && ![existing containsObject:uuid]);
-                           }];
-                         }];
-    }
+    auto active = ^{ return reply(false) != nil; };
+    for (NSUUID* uuid in identifiers)
+      RemoveWhenIdle(stores, uuid, active, ^(bool ok) { finish(uuid, ok); });
   } else {
     done(false);
   }
@@ -350,7 +366,7 @@ void Erase(Removal action,
            base::Time end,
            Result done) {
   const auto deadline =
-      dispatch_time(DISPATCH_TIME_NOW, (action == Removal::kStartup ? 5 : 30) * NSEC_PER_SEC);
+      base::TimeTicks::Now() + base::Seconds(action == Removal::kStartup ? 5 : 30);
   Enqueue(^{
     auto complete = ^(bool ok) {
       done(ok);
@@ -491,22 +507,18 @@ void ClearPlaybackData(Result done) {
         }
         g_ararat_clear_media_licenses = &Clear;
         while (!Pages().empty()) (*Pages().begin()->second.begin())->Stop();
-        __block bool waiting = true;
-        auto active = ^{
-          return waiting && g_browser_process && !g_browser_process->IsShuttingDown();
-        };
+        auto reply = WaitForWebKit(base::TimeTicks::Now() + base::Seconds(30), complete);
+        auto active = ^{ return reply(false) != nil; };
         auto finish = ^(bool empty) {
-          if (!active()) return;
-          waiting = false;
-          if (!empty) return complete(false);
+          auto result = reply(true);
+          if (!result) return;
+          if (!empty) return result(false);
           auto before = std::make_shared<Records>(Stores().Clone());
           Save(std::move(*kept), ^(bool ok) {
             if (!ok) State()->SetDict(kMediaStores, std::move(*before));
-            complete(ok);
+            result(ok);
           });
         };
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(),
-                       ^{ finish(false); });
         auto matches = ^(NSUUID* uuid) {
           return [uuid.UUIDString characterAtIndex:14] == (MediaStoreCheckEnabled() ? '8' : '4');
         };
@@ -517,9 +529,7 @@ void ClearPlaybackData(Result done) {
           for (NSUUID* uuid in identifiers) {
             if (!matches(uuid)) continue;
             dispatch_group_enter(removals);
-            [stores removeDataStoreForIdentifier:uuid completionHandler:^(NSError*) {
-              dispatch_group_leave(removals);
-            }];
+            RemoveWhenIdle(stores, uuid, active, ^(bool) { dispatch_group_leave(removals); });
           }
           dispatch_group_notify(removals, dispatch_get_main_queue(), ^{
             if (!active()) return;

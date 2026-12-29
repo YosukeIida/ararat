@@ -440,6 +440,18 @@ WebKitのdata storeは，Chromiumのプロファイルのディレクトリの�
 
 このため，消す単位はdata storeの全体だけにする．種類と期間を指定した消去は使わない．区間はChromiumが取得するので（4.1節），WebKitはCDNのCookieを受け取らない．独自のschemeで渡した区間を，永続のdata storeでWebKitがMediaCacheに保存するかは未確認である．
 
+#### 再生前の一覧取得と削除
+
+起動時の復旧や「Clear All」では，最初の再生より先にdata storeを操作する．`LoadProtectedMediaWebKit`はメインスレッドでWebKitを読み込み，公開APIの`WKPreferences`を1個生成して保持する．一覧取得のためにWKWebViewやdata storeを作成する必要はない．
+
+WebKitの公開ソース（`main`，2026-12-29確認，パスは`Source/`から）で，次の呼び出しを確認した．
+
+- `WebKit/UIProcess/API/Cocoa/WKPreferences.mm`の`init`は`WebPreferences`を構築する．基底クラスの`API::Object`はコンストラクターで`InitializeWebKit2`を呼ぶ（`WebKit/UIProcess/WebPreferences.h`，`WebKit/Shared/API/APIObject.cpp`）．
+- `WebKit/Shared/Cocoa/WebKit2InitializeCocoa.mm`は初期化がメインスレッドであることを検査し，`WTF::initializeMainThread`を一度だけ呼ぶ．`WTF/wtf/MainThread.cpp`と`RunLoop.cpp`で現在のRunLoopをメインのRunLoopとして登録する．
+- `WebKit/UIProcess/API/Cocoa/WKWebsiteDataStore.mm`の一覧取得と削除は，クラスメソッドから直接C++の処理を呼ぶ．`WebKit/UIProcess/WebsiteData/Cocoa/WebsiteDataStoreCocoa.mm`はメインのRunLoopからの呼び出しを前提とし，ディスク操作後に`RunLoop::mainSingleton()`へ完了処理を送る．`dlopen`とクラスの検索だけでは，この送信先が未登録のままである．
+
+この初期化順はWebKitの実装に依存する．`protected_media_unittests`の`ProtectedMediaStoreTest.ListsStoresBeforeFirstPlayback`では，新しいプロセスで再生せずに一覧を取得し，メインスレッドで結果を受け取れることを確認する．
+
 #### 所有の記録
 
 Local Stateに，data storeごとの記録を持つ．プロファイルのディレクトリが消えた後も残る必要があるので，既存の削除の記録（`prefs::kAraratProfileDeletions`）と同じ場所に置く．
@@ -459,7 +471,7 @@ Local Stateに，data storeごとの記録を持つ．プロファイルのデ�
 | 使用中 | 再生ページの作成 | 使い終えた時刻を空にする |
 | 削除待ち | 消去か削除が対象にした時．記録の削除待ちを真にして書き，読み戻して確認する | そのdata storeを使う再生ページを全部破棄し，新しい作成を拒否する．その後に`removeDataStoreForIdentifier:`を呼ぶ |
 | 削除済み | 削除が成功した時．エラーの時は，識別子の一覧にその識別子が無い事を確認できた時 | 記録を消す |
-| 削除待ちのまま | 削除が失敗し，一覧にも残っている時 | 記録を残し，失敗を呼び出し元に返す．次の起動と次の消去で，もう一度削除する |
+| 削除待ちのまま | 削除の期限までに成功も一覧からの消失も確認できなかった時 | 記録を残し，失敗を呼び出し元に返す．次の起動と次の消去で，もう一度削除する |
 
 開くのは，持ち主の3つが今のprocessと一致する記録だけである．消すのは，削除待ちが真で，bundle IDとユーザーデータのディレクトリが一致する記録だけである．一致しない記録と，同一性を取得できない記録は，ほかの持ち主の物として扱い，開かず，消さず，書き換えない．その時の再生は，新しいUUIDの記録から始める．こうするのは，ユーザーデータのディレクトリを複製した時（記録とUUIDも複製される）と，同じディレクトリを別の版で開いた時（StableとPreviewはbundle IDが違う．`macos/scripts/release-version.sh:12-21`）に，元のdata storeを消さないためである．
 
@@ -471,7 +483,9 @@ WebKitの一覧が空か，一覧の全識別子に有効な所有の記録が�
 
 所有の記録が空で`lost`も無ければ，ユーザーデータのディレクトリがシンボリックリンクで同一性を取得できなくても，WebKit側の消去は成功とする．記録がある時に同一性を取得できなければ，消去は失敗する．
 
-WebKitの応答を待つ上限は，起動時の復旧で5秒，閲覧データの消去とプロファイルの削除で各30秒である．削除と識別子の一覧の取得には同じ期限を使う．期限を過ぎたら起動を続け，消去と削除では失敗を一度だけ返す．未確認の削除待ちと`lost`は残す．遅れて届いた成功応答では記録を変更せず，次の消去か起動で削除を再試行する．既に消えていれば，一覧で不在を確認してから記録を消す．
+WKWebViewを解放した直後は，WebKitのネットワークプロセスがまだdata storeを使用している場合がある．VMでは停止から約6ms後の削除に失敗し，約60〜130ms後に成功した．公開ソースの`WKWebsiteDataStore.mm`では，使用中とディスク上の削除失敗がどちらも`WKErrorUnknown`になる．個別の消去でも「Clear All」でも，削除に失敗したら一覧を取得し，対象のUUIDが残っている場合に限り100ms後に同じUUIDの削除を再試行する．「Clear All」では最後に一覧を取得し直し，対象が1件も残っていないことを確認する．
+
+WebKitの応答を待つ上限は，起動時の復旧で5秒，閲覧データの消去とプロファイルの削除で各30秒である．削除と再試行，識別子の一覧の取得には同じ期限を使う．期限を過ぎたら起動を続け，消去と削除では失敗を一度だけ返す．未確認の削除待ちと`lost`は残す．遅れて届いた成功応答では記録を変更せず，次の消去か起動で削除を再試行する．既に消えていれば，一覧で不在を確認してから記録を消す．
 
 ホストのMacのライブラリに検査用のdata storeを残さないため，`--ararat-check`と`--ararat-screen`での再生には非永続のdata storeを使う．例外は使い捨てのVMで動かす`--ararat-check=media-store`だけである．この検査はホストでの起動を拒否する．通常の再生ではUUIDのバージョンを4，検査では8に固定し，互いの識別子を開いたり消したりしない．
 
@@ -489,21 +503,32 @@ WebKitの応答を待つ上限は，起動時の復旧で5秒，閲覧データ�
 
 #### 使い捨てのVMでの検査
 
-既存のProfile deletionの検査（`docs/vm-checks.md`）と別に，`vm-media-fixture.rb`を`vm-media-store.sh`と同じディレクトリに置き，VM内で`bash macos/scripts/vm-media-store.sh /path/to/Ararat.app`を実行する．再生には合成した無音の音声を使う．
+既存のProfile deletionの検査（`docs/vm-checks.md`）と別に，`vm-media-fixture.rb`を`vm-media-store.sh`と同じディレクトリに置き，VM内で`bash macos/scripts/vm-media-store.sh /path/to/Ararat.app`を実行する．再生には合成した無音の音声を使う．この検査だけで`--noerrdialogs`を指定し，Local State破損時のダイアログで検査が停止するのを防ぐ．`failure`は2回の期限切れを待つため，検査全体の制限時間を60秒から120秒に延ばす．
 
 | ケース | 確認する動作 |
 | --- | --- |
 | `unused`，`clear`，`immediate`，`live` | 未使用のプロファイルの消去と削除が成功する．期間とサイトで対象を限定できる．再生開始直後のCookieの消去と，再生中のプロファイルの削除が，WebKitの「使用中」で失敗しない |
+| `busy`，`timeout` | 検査用のdata storeが最初の3回は「使用中」を返す．`busy`では4回目から実際に削除する．`timeout`では4回目の成功応答を30秒の期限後の次の操作まで保留し，削除待ちの記録が消えないことを確認する |
 | `intent`，`pending`，`marked`，`removed` | 削除の確定直後，削除待ちの保存後，`marked`の保存後，WebKitの削除後に所有の記録を消す前の各時点で終了しても，次の起動で削除が完了する |
 | `copy`，`reuse`，`legacy` | 複製とパスの再利用では元のdata storeが残る．前の版の削除記録と名前と同一性が一致したプロファイルのdata storeだけが消える |
 | `lost`，`disabled` | Local Stateを壊した後は，機能が無効の起動でも消去に失敗し，再度有効にしても失敗を検出できる |
-| `failure`，`stalled`，`timeout` | 使用中の削除は失敗し，次の再生には別のUUIDを使う．一覧取得と削除の成功応答を再試行まで保留しても，期限後に次の操作が進み，前の応答で所有の記録や`lost`が消えない |
+| `failure`，`stalled` | `failure`では使用中のまま個別の消去と「Clear All」がそれぞれ30秒で失敗する．次の再生には別のUUIDを使い，解放後は再試行できる．`stalled`では起動時の一覧取得の成功応答を再試行まで保留しても，5秒の期限後に次の操作が進み，前の応答で`lost`が消えない |
 
 `cache`では，VM内のサーバーからUnixドメインソケットで無音のAACを受け取り，永続のdata storeでHLSを再生する．最初の区間は検査ごとに生成する鍵でAES-128暗号化し，次の区間は暗号化しない．両区間で再生時刻が進むことと，別のプレイリストの架空の`skd`で`webkitneedkey`が届くことを確認する．実際のFairPlayの鍵は使わない．
 
 アプリの終了後，data storeを消す前に，対象のディレクトリが存在することを確認し，`~/Library/WebKit`以下で暗号文の一部と各区間に埋め込んだ乱数を検索する．一致した場合は種類だけを報告して失敗とする．検出できるのは検査時点で同じバイト列が残る場合に限る．
 
 手元のSDKの公開ヘッダー（`WKWebsiteDataStore.h`，`WKWebViewConfiguration.h`）には，永続のdata storeでMediaCacheだけを無効にする設定は見当たらない．区間が残る場合は，独自のschemeの応答に`Cache-Control: no-store`を指定して再検査する．この指定がMediaCacheに効くかは未確認である．
+
+#### VMで準備の完了後に終了しない場合
+
+2026-12-29のVM検査で，`seed`が成功を出力した後にプロセスが終了しない事例が7回あった．単独で10回実行したときには再現せず，異常終了の直後の起動で1回再現した．
+
+`seed`は新規の2つのプロファイルで再生ページを開いて閉じ，保存の完了を待ち，WebKitの一覧と終了時刻を確認してから成功を返す．WebKitは一覧取得前に初期化済みで，削除も呼び出さない．初回の一覧取得時の異常終了や削除時の「使用中」とは別の問題である．
+
+`MediaStoreCheck.run`は結果を出力した後，`AraratFinishSliceCheck`から`AraratQuit`を呼び，ChromiumのUIスレッドに`chrome::AttemptExit`を登録する．通常の⌘QはAppKitまたはChromiumのユーザー操作から終了確認を経て，検査と共通の`AppController`の終了処理に入る．採取したスタック（`hang-seed2.txt`）ではメインスレッドがAppKitのイベント待ちにあり，終了要求の実行と，終了を保留するKeepAliveの解放のどちらまで進んだかは分からない．⌘Qで同じ停止が起きるかは未確認である．
+
+再発時は，台本が失敗時に出力する`ararat-teardown`の行を確認する．`AttemptExit posted=1`の後に`AttemptExit entered`がなければ，登録した終了処理が実行されていない．終了要求から5秒後にもプロセスが動いていれば，メインキューで終了要求の状態（`trying`），終了処理の開始（`shutdown`），KeepAliveの種類と件数を記録する．`trying=1 shutdown=0`なら残っているKeepAliveを，`shutdown=1`なら`main message loop returned`と`ChromeMain returned`の有無を確認する．
 
 #### 閲覧データの消去
 
