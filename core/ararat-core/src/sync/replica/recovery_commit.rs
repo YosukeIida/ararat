@@ -351,7 +351,7 @@ impl saved::Writer for CancelWithPin<'_> {
         let tx = Transaction::new_unchecked(self.0, TransactionBehavior::Immediate)?;
         let (_, current) = creator::newer_recovery_pin(&tx, self.1)?.ok_or_else(uncertain)?;
         if current != self.2 {
-            return Err(uncertain());
+            return Err(invalid("This Mac’s sync data changed. Try Cancel Recovery again."));
         }
         Ok(tx)
     }
@@ -1496,7 +1496,7 @@ fn recovery_restart(case: &str) -> Result<()> {
                     self.1.execute(request)
                 }
             }
-            assert!(cancel(&AdvancePin(&pins, &advanced)).is_err());
+            assert!(cancel(&AdvancePin(&pins, &advanced)).err().unwrap().0.contains("Try Cancel Recovery again"));
             assert!(pending()?);
             let newer = pins.read()?;
             assert_ne!(newer.as_deref(), Some(raw.as_slice()));
