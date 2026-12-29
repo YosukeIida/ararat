@@ -125,14 +125,41 @@ public final class SettingsCheckProbe: NSObject {
     public var airTrafficRules: [Rule] { model.airTraffic.routing?.rules ?? [] }
     public var airTrafficAccessibilityTree: [String] { accessibilityDump() }
 
+    @ViewBuilder private static func emptyField(_ label: String) -> some View {
+        switch label {
+        case "Profile name", "Space name":
+            SettingsNameField(label: label, text: .constant(""))
+        case "8-digit code", "24-word recovery phrase":
+            SettingsInput(label: label, text: .constant(""), secure: true)
+        case "Space icon", "URL", "https://…":
+            SettingsInput(label: label, text: .constant("")).textFieldStyle(.roundedBorder)
+        default:
+            SettingsInput(label: label, text: .constant(""))
+        }
+    }
+
+    package static func emptyInput(_ label: String) -> NSView {
+        NSHostingView(rootView: emptyField(label).labelsHidden().frame(width: 220).padding().background(SettingsColor.card))
+    }
+
+    func airTrafficFields(inMarkersBeginningWith prefix: String = "atc-url-") -> [NSTextField] {
+        guard let content else { return [] }
+        let fields = views(content).compactMap { $0 as? NSTextField }.filter(\.isEditable)
+        return markers(prefix: prefix).compactMap { marker in
+            fields.first { field in
+                let frame = topDown(field.convert(field.bounds, to: content), in: content)
+                return marker.frame.contains(NSPoint(x: frame.midX, y: frame.midY))
+            }
+        }
+    }
+
     public func focusAirTrafficURL() -> Bool {
-        guard let content, let field = views(content).compactMap({ $0 as? NSTextField }).last(where: { $0.placeholderString == "URL" }) else { return false }
+        guard let field = airTrafficFields().last else { return false }
         return window.makeFirstResponder(field)
     }
 
     public var airTrafficURLText: String? {
-        guard let content else { return nil }
-        return views(content).compactMap { $0 as? NSTextField }.last { $0.placeholderString == "URL" }?.stringValue
+        airTrafficFields().last?.stringValue
     }
 
     static func airTrafficHitDiagnostics(content: NSView, marker: NSView, windowPoint: NSPoint) -> [String: Any] {

@@ -191,7 +191,8 @@ func failedHistoryCardShowsWarningCopyAndKeepsBothActions() throws {
 }
 
 private func textFields(in view: NSView) -> [NSTextField] {
-    (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap(textFields(in:))
+    if view is NSButton { return [] }
+    return (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap(textFields(in:))
 }
 
 private func controls(in view: NSView) -> [NSButton] {

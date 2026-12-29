@@ -545,7 +545,7 @@ func createSpaceFocusWaitsForTheKeyWindowAndAnOpenForm() throws {
         try #require(f.window.makeFirstResponder(f.sidebar))
         f.sidebar.setCreateSpaceOpen(true)
         let name = try #require(descendants(f.sidebar).compactMap { $0 as? NSTextField }
-            .first { $0.placeholderString == "Name" })
+            .first { $0.accessibilityLabel() == "Space name" && $0.isEditable })
         #expect(f.window.firstResponder === f.sidebar)
         if closeBeforeActivation { f.sidebar.setCreateSpaceOpen(false, scrolling: true) }
         f.window.setKey(true)

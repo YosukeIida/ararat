@@ -552,45 +552,6 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         }
     }
 
-    private func settingsShot(directory: String) throws -> String {
-        let controller = prepareSettings()
-        controller.prepare(shownSpaceID: nil, page: .shortcuts)
-        let window = controller.window!, content = window.contentView!
-        let appearance = NSApp.appearance
-        defer { NSApp.appearance = appearance }
-        func fields(in view: NSView) -> [NSTextField] {
-            ((view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? []) + view.subviews.flatMap(fields)
-        }
-        func settle() {
-            for _ in 0..<20 {
-                content.layoutSubtreeIfNeeded()
-                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
-            }
-        }
-        var shots: [String] = []
-        for (name, theme) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-            NSApp.appearance = NSAppearance(named: theme)
-            settle()
-            for field in fields(in: content) {
-                for state in ["idle", "focused"] {
-                    window.makeFirstResponder(state == "focused" ? field : nil)
-                    settle()
-                    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(content.bounds.width) * 2,
-                                               pixelsHigh: Int(content.bounds.height) * 2, bitsPerSample: 8, samplesPerPixel: 4,
-                                               hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-                    rep.size = content.bounds.size
-                    content.cacheDisplay(in: content.bounds, to: rep)
-                    let frame = content.convert(field.bounds, from: field)
-                    let top = content.isFlipped ? frame.minY : content.bounds.height - frame.maxY
-                    let file = "settings-\(name)-\(state)-\(Int(frame.minX)).png"
-                    try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: directory).appendingPathComponent(file))
-                    shots.append("\(file):\(Int(frame.minX)):\(Int(top)):\(Int(frame.width)):\(Int(frame.height))")
-                }
-            }
-        }
-        return shots.joined(separator: " ")
-    }
-
     private func deleteArchive(id: String, reply: @escaping @MainActor (String) -> Void) {
         adapter.deleteArchive(id: id) { [weak self] result in
             if let error = self?.publish(result) { reply("error archive-delete \(id): \(error)") }

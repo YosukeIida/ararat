@@ -107,7 +107,7 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
         let list = archiveContent
         let preferredWidth = list.widthAnchor.constraint(equalToConstant: SidebarMetrics.archiveListWidth)
         preferredWidth.priority = .defaultLow
-        search.placeholderString = "Search Archived Tabs"
+        search.setPrompt("Search Archived Tabs")
         search.setAccessibilityLabel("Search Archived Tabs")
         search.sendsSearchStringImmediately = true
         search.delegate = self

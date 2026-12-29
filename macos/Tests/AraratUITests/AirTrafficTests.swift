@@ -415,13 +415,11 @@ func ruleUrlFieldWritesOnlyAtCommit() async throws {
     airTraffic.load()
     try await waitUntil { airTraffic.routing != nil }
     try await atcValue { airTraffic.add(destination: .space(.space("space-work")), profile: .`default`, completion: $0) }
-    // The row's URL field is the one the URL placeholder tags (the bridge shows placeholders,
-    // not accessibility overrides).
+    let probe = try #require(controller.checkProbe())
     let rowField: @MainActor @Sendable () -> NSTextField? = {
-        airTrafficDescendants(window.contentView!).compactMap { $0 as? NSTextField }.first { $0.placeholderString == "URL" }
+        probe.airTrafficFields().first
     }
     try await waitUntil { window.contentView?.layoutSubtreeIfNeeded(); return rowField() != nil }
-    let probe = try #require(controller.checkProbe())
     for id in ["atc-new-route", "atc-route-1-destination", "atc-default-destination"] {
         let frame = try #require(probe.marker(id))
         #expect(frame.width > 0 && frame.height > 0)
@@ -634,8 +632,7 @@ func theUrlFieldsReadTheirRulesBackInRowOrderThroughAMoveAndADelete() async thro
     try await waitUntil { airTraffic.routing != nil }
     func urlTexts() -> [String] {
         window.contentView?.layoutSubtreeIfNeeded()
-        guard let content = window.contentView else { return [] }
-        return airTrafficDescendants(content).compactMap { $0 as? NSTextField }.filter { $0.placeholderString == "URL" }.map(\.stringValue)
+        return controller.checkProbe()?.airTrafficFields().map(\.stringValue) ?? []
     }
     try await atcValue { airTraffic.add(destination: .space(.space("space-work")), profile: .`default`, completion: $0) }
     try await atcValue { airTraffic.add(destination: .space(.mostRecent), profile: .`default`, completion: $0) }
@@ -684,7 +681,10 @@ func theTestFieldAnswersWhileTheTextChangesAndAnEmptyFieldAsksNothing() async th
     model.navigate(.airTraffic)
     airTraffic.load()
     try await waitUntil { airTraffic.routing != nil }
-    let testField = { window.contentView?.layoutSubtreeIfNeeded(); return airTrafficDescendants(window.contentView!).compactMap { $0 as? NSTextField }.first { $0.placeholderString == "https://…" } }
+    let testField = {
+        window.contentView?.layoutSubtreeIfNeeded()
+        return controller.checkProbe()?.airTrafficFields(inMarkersBeginningWith: SettingsModel.rowMarker("atc-test")).first
+    }
     try await waitUntil { testField() != nil }
     let field = try #require(testField())
     // Typing alone (nothing was submitted) asks, and the stored answer matches the field's url.
