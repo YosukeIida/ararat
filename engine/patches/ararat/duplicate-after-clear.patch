@@ -1,0 +1,75 @@
+--- a/content/browser/dom_storage/dom_storage_context_wrapper.h
++++ b/content/browser/dom_storage/dom_storage_context_wrapper.h
+@@ -79,4 +79,7 @@
+   void PerformLocalStorageCleanup(base::OnceClosure callback);
+   void PerformSessionStorageCleanup(base::OnceClosure callback);
++  void BeginSessionStorageClear() { ++session_storage_clears_; }
++  void EndSessionStorageClear() { --session_storage_clears_; }
++  bool IsClearingSessionStorage() const { return session_storage_clears_ != 0; }
+
+   void GetSessionStorageUsage(GetSessionStorageUsageCallback callback) override;
+@@ -196,4 +199,5 @@
+   std::optional<storage::StoragePolicyObserver> storage_policy_observer_;
+   bool scavenging_started_ = false;
++  size_t session_storage_clears_ = 0;
+ };
+
+--- a/content/browser/storage_partition_impl.cc
++++ b/content/browser/storage_partition_impl.cc
+@@ -3179,8 +3179,11 @@
+     // TODO(crbug.com/41457196): Sometimes SessionStorage fails to call its
+     // callback. Figure out why.
++    dom_storage_context->BeginSessionStorageClear();
+     ClearSessionStorage(
+         base::WrapRefCounted(dom_storage_context), generic_filter,
+         perform_storage_cleanup,
+         mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+-            CreateTaskCompletionClosure(TracingDataType::kSessionStorage)));
++            base::BindOnce(&DOMStorageContextWrapper::EndSessionStorageClear,
++                           base::WrapRefCounted(dom_storage_context))
++                .Then(CreateTaskCompletionClosure(TracingDataType::kSessionStorage))));
+   }
+--- a/components/browsing_data/content/browsing_data_model.cc
++++ b/components/browsing_data/content/browsing_data_model.cc
+@@ -263,6 +263,9 @@
+     const content::SessionStorageUsageInfo& session_storage_usage_info) {
+-  if (types.Has(BrowsingDataModel::StorageType::kSessionStorage)) {
+-    helper->storage_partition_->GetDOMStorageContext()->DeleteSessionStorage(
+-        session_storage_usage_info, helper->GetCompleteCallback());
++  const auto& key = session_storage_usage_info.storage_key;
++  if (types.Has(BrowsingDataModel::StorageType::kSessionStorage) &&
++      !key.origin().opaque()) {
++    helper->storage_partition_->ClearData(
++        content::StoragePartition::REMOVE_DATA_MASK_LOCAL_STORAGE, key,
++        base::Time(), base::Time::Max(), helper->GetCompleteCallback());
+   }
+ }
+@@ -882,4 +885,14 @@
+   storage_partition_->GetDOMStorageContext()->GetLocalStorageUsage(
+       base::BindOnce(&OnLocalStorageLoaded, this, completion));
++  storage_partition_->GetDOMStorageContext()->GetSessionStorageUsage(
++      base::BindOnce([](BrowsingDataModel* model, base::OnceClosure done,
++                        const std::vector<content::SessionStorageUsageInfo>& usage) {
++        for (const auto& info : usage) {
++          if (HasStorageScheme(info.storage_key.origin()))
++            model->AddBrowsingData(content::SessionStorageUsageInfo{info.storage_key, {}},
++                                   StorageType::kSessionStorage, kSmallAmountOfDataInBytes);
++        }
++        std::move(done).Run();
++      }, this, completion));
+
+   // Cookies
+--- a/chrome/browser/sessions/BUILD.gn
++++ b/chrome/browser/sessions/BUILD.gn
+@@ -324,4 +324,5 @@
+       "//base",
+       "//chrome/browser/collaboration/messaging",
++      "//chrome/browser/extensions:test_support",
+       "//chrome/browser/page_content_annotations:extraction_service",
+       "//chrome/browser/prefs:util",
+@@ -345,4 +346,5 @@
+       "//chrome/test:test_support",
+       "//chrome/test/base:test_launcher_utils",
++      "//components/browsing_data/content",
+       "//components/infobars/content",
+       "//components/javascript_dialogs",

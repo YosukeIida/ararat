@@ -12,6 +12,33 @@ Rustのduplicate_itemは元と先のタブIDの対応をSwiftに返す．Workspa
 
 複製先の履歴には行のURLを1件だけ入れ，新しい名前空間のIDを保存する．次回起動時は休止中のほかのタブと同じ手順で復元する．複製直後に異常終了すると，書き込みが間に合わず複製先が空になる場合がある．名前空間のIDと値は同期しない．
 
+## TASK-325　消去後に開いているタブを複製する場合
+
+履歴を消去しても，開いているタブのsessionStorageは残る．複製先では複製時点の値を読める．元のタブのWriterは履歴の保存を停止したままにし，複製先には行のURLを1件だけ保存する．タブの削除で無効になったWriterは，その後に履歴を消去しても複製元に使わない．
+
+| 操作 | Chromiumの消去対象 | sessionStorageの扱い |
+|---|---|---|
+| 履歴のURLを1件削除 | HistoryServiceのURL削除 | 残る |
+| 履歴のみ，全期間または期間指定 | DATA_TYPE_HISTORY | 残る |
+| キャッシュのみ，Cookieのみ | DATA_TYPE_CACHE，DATA_TYPE_COOKIES | 残る |
+| サイトデータ，全期間または期間指定．履歴との同時消去を含む | DATA_TYPE_SITE_DATA | 対象のサイトでは期間にかかわらず消える |
+| サイト設定からドメインを指定して消去 | DATA_TYPE_DOM_STORAGEを含むドメイン指定の消去 | 対象のキーだけ消える |
+| chrome://settings/content/allでサイトごとに消去，または表示中のサイトをすべて消去 | BrowsingDataModelの非パーティションデータと指定したトップレベルサイトのパーティションデータ | 一覧の作成後に複製したタブでも対象のキーが消える．同じキーのlocalStorageも消える．拡張機能とchrome://のsessionStorageは一覧にも一括消去にも含めない |
+| ページ情報からサイトデータを消去 | ページが記録したBrowsingDataModelの対象キー | 複製先を含む全名前空間から対象のキーが消える．同じキーのlocalStorageは，そのページでアクセスしていなくても消える |
+| 履歴だけを消去した後に元のタブを閉じる | Araratのタブ履歴 | 開いている間は値を保持し，最後のハンドルを解放するとディスクから削除する |
+
+元のChromeでも複製先に値が残り得る．設定画面のSiteSettingsHandlerはBuildFromDiskで一覧を作るが，components/browsing_data/content/browsing_data_model.ccのPopulateFromDiskはsessionStorageを取得しない．all_sites.tsの一括消去は表示中のグループごとにサイト別の消去を呼ぶ．一方，page_specific_site_data_dialog.ccが使う一覧にはページがアクセスした名前空間のIDが入る．StorageRemoverHelperはそのIDだけをDeleteSessionStorageに渡す．
+
+Araratでは設定画面の一覧に，localStorageと同じHasStorageSchemeの判定を通るsessionStorageを含める．一覧では名前空間IDを空にして同じストレージキーを1項目にまとめる．使用量は取得できないため，従来どおり名前空間ごとにChromiumのkSmallAmountOfDataInBytesを加算する．
+
+StorageRemoverHelperはsessionStorageのキーごとにStoragePartition::ClearDataをREMOVE_DATA_MASK_LOCAL_STORAGEで1回呼ぶ．呼び出すたびに消去時点の全名前空間を列挙し，キーが完全に一致したデータを消す．不透明なオリジンを渡すと全件が対象になるため，その場合は呼び出さない．
+
+履歴を消去すると，ApplyInvalidationPolicyはareas_から対象を削除する前にSetShouldPersist(false)を呼ぶ．WebContentsがハンドルを保持する間は読み書きできる．閉じた後はSessionStorageImpl::DeleteNamespaceが削除を開始するため，次回起動時の掃除には依存しない．
+
+Chromiumのchrome/browser/browsing_data/chrome_browsing_data_remover_constants.hとcontent/public/browser/browsing_data_remover.hでは，DATA_TYPE_SITE_DATAがDATA_TYPE_DOM_STORAGEを含み，後者がDATA_TYPE_LOCAL_STORAGEを含む．content/browser/browsing_data/browsing_data_remover_impl.ccはこのビットをREMOVE_DATA_MASK_LOCAL_STORAGEに変換する．content/browser/storage_partition_impl.ccのOnSessionStorageUsageInfoはストレージキーで絞り込み，更新日時は参照しない．
+
+消去対象を列挙した後に名前空間を複製すると，新しい名前空間が削除対象から漏れる．このため，列挙開始からsessionStorageの消去完了までは，同じストレージパーティションで複製したタブのsessionStorageは空で始まる．ドメイン指定の消去中は対象外のサイトでも同じ制限がある．消去完了後に複製すると，消去対象のサイトでは消去後に書いた値だけを読める．
+
 ## 保存と復元
 
 Chromeは chrome/browser/sessions/session_service_base.cc:290–317 で既定パーティションの名前空間を保持し，components/sessions/core/session_service_commands.cc:926–932,1233–1236 でIDを読み書きする．chrome/browser/sessions/session_restore.cc:1182–1188 がハンドルを再取得し，chrome/browser/ui/browser_tabrestore.cc:71–82 が SessionStorageNamespaceHandleMap を作ってWebContentsに渡す．

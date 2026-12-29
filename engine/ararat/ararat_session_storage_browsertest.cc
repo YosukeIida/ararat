@@ -1,3 +1,5 @@
+#include <set>
+
 #include "ararat/core/ararat_tab_history.h"
 #include "ararat/core/ararat_hooks.h"
 #include "base/files/file_util.h"
@@ -9,12 +11,15 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
 #include "chrome/browser/content_settings/cookie_settings_factory.h"
+#include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_test_util.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/test/base/chrome_test_path_utils.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "components/browsing_data/content/browsing_data_model.h"
 #include "components/content_settings/core/browser/cookie_settings.h"
 #include "components/sessions/content/content_platform_specific_tab_data.h"
 #include "components/sessions/content/content_serialized_navigation_builder.h"
@@ -191,6 +196,263 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, DuplicateIsIndependent) {
   ASSERT_TRUE(content::ExecJs(copy.get(), "sessionStorage.note='copy'"));
   EXPECT_EQ("later", content::EvalJs(tab.get(), "sessionStorage.note"));
   EXPECT_TRUE(Flush(*other_writer));
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, DuplicateAcrossHistoryClear) {
+  auto [tab, writer] = Open("tab", other);
+  ASSERT_TRUE(content::NavigateToURL(tab.get(), site));
+  ASSERT_TRUE(tab->GetController().CanGoBack());
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='draft'"));
+  ASSERT_TRUE(Flush(*writer));
+  auto& tabs = TabHistory::Get();
+  tabs.Duplicate(directory(), "tab", "before", site.spec(), 2);
+  tabs.ApplyInvalidationPolicy(directory(), InvalidationSource::Request);
+  tabs.Duplicate(directory(), "tab", "duplicate", site.spec(), 3);
+  auto [copy, copy_writer] = Open("duplicate", site);
+  EXPECT_EQ("draft", content::EvalJs(copy.get(), "sessionStorage.note"));
+  EXPECT_FALSE(copy->GetController().CanGoBack());
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='later'"));
+  tabs.Duplicate(directory(), "tab", "after", site.spec(), 4);
+  Check("after", site, "later");
+  EXPECT_EQ("draft", content::EvalJs(copy.get(), "sessionStorage.note"));
+  EXPECT_FALSE(Flush(*writer));
+  base::ScopedAllowBlockingForTesting allow;
+  EXPECT_FALSE(files_->Inspect(directory(), "tab").exists);
+  EXPECT_FALSE(files_->Inspect(directory(), "before").exists);
+  EXPECT_EQ(1, files_->Inspect(directory(), "duplicate").count);
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, CloseAfterHistoryClear) {
+  auto [tab, writer] = Open("tab", site);
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='draft'"));
+  ASSERT_TRUE(Flush(*writer));
+  const auto id = tab->GetController().GetDefaultSessionStorageNamespace()->id();
+  ASSERT_TRUE(HasData(id));
+  auto& tabs = TabHistory::Get();
+  tabs.ApplyInvalidationPolicy(directory(), InvalidationSource::Request);
+  EXPECT_EQ("draft", content::EvalJs(tab.get(), "sessionStorage.note"));
+  writer.reset();
+  tab.reset();
+  base::test::TestFuture<bool> purged;
+  tabs.Purge(directory(), "tab", 2, purged.GetCallback());
+  ASSERT_TRUE(purged.Get());
+  EXPECT_FALSE(HasData(id));
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, HistoryClearRemovesStorageOfSleepingTab) {
+  Save("tab", site);
+  base::test::TestFuture<std::optional<Restore>> read;
+  auto& tabs = TabHistory::Get();
+  tabs.Read(directory(), "tab", site.spec(), read.GetCallback());
+  auto history = read.Take();
+  ASSERT_TRUE(history);
+  ASSERT_TRUE(HasData(history->storage_id));
+  tabs.ApplyInvalidationPolicy(directory(), InvalidationSource::Request);
+  EXPECT_FALSE(HasData(history->storage_id));
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, TabSavedAgainAfterHistoryClearKeepsStorage) {
+  auto [tab, writer] = Open("tab", site);
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='draft'"));
+  auto& tabs = TabHistory::Get();
+  tabs.ApplyInvalidationPolicy(directory(), InvalidationSource::Request);
+  writer = tabs.Bind(tab.get(), "tab", 2);
+  ASSERT_TRUE(Flush(*writer));
+  writer.reset();
+  tab.reset();
+  Check("tab", site, "draft");
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, SiteDataRemovalSeparatesEmbeddedStorage) {
+  auto [tab, writer] = Open("tab", site);
+  ASSERT_TRUE(content::ExecJs(tab.get(), content::JsReplace(
+      "new Promise(done => { const frame = document.createElement('iframe'); frame.onload = () => done(true);"
+      "frame.src = $1; document.body.append(frame); })", other)));
+  auto* frame = content::ChildFrameAt(tab.get(), 0);
+  ASSERT_TRUE(frame);
+  ASSERT_TRUE(content::ExecJs(frame, "sessionStorage.note='embedded'"));
+  Save("other", other);
+  auto has_embedded = [&] {
+    using Usage = std::vector<content::SessionStorageUsageInfo>;
+    base::test::TestFuture<const Usage&> usage;
+    profile()->GetDefaultStoragePartition()->GetDOMStorageContext()->GetSessionStorageUsage(usage.GetCallback());
+    return std::ranges::any_of(usage.Get(), [](const auto& info) { return info.storage_key.IsThirdPartyContext(); });
+  };
+  ASSERT_TRUE(has_embedded());
+  base::test::TestFuture<std::unique_ptr<BrowsingDataModel>> built;
+  BrowsingDataModel::BuildFromDisk(profile(), nullptr, built.GetCallback());
+  auto model = built.Take();
+  base::test::TestFuture<void> unpartitioned;
+  model->RemoveUnpartitionedBrowsingData(other.GetHost(), unpartitioned.GetCallback());
+  ASSERT_TRUE(unpartitioned.Wait());
+  Check("other", other, "");
+  EXPECT_TRUE(has_embedded());
+  Save("other", other);
+  base::test::TestFuture<void> partitioned;
+  model->RemovePartitionedBrowsingData(other.GetHost(), net::SchemefulSite(site), partitioned.GetCallback());
+  ASSERT_TRUE(partitioned.Wait());
+  EXPECT_FALSE(has_embedded());
+  Check("other", other, "draft");
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, AllSitesExcludesExtensionSessionStorage) {
+  extensions::ChromeTestExtensionLoader loader(profile());
+  auto extension = loader.LoadExtension(chrome_test_utils::GetTestFilePath(
+      base::FilePath("extensions"), base::FilePath("simple_with_file")));
+  ASSERT_TRUE(extension);
+  auto* page = browser()->GetTabStripModel()->GetActiveWebContents();
+  ASSERT_TRUE(content::NavigateToURL(page, extension->GetResourceURL("file.html")));
+  ASSERT_TRUE(content::ExecJs(page, "sessionStorage.note='keep'"));
+  using Usage = std::vector<content::SessionStorageUsageInfo>;
+  base::test::TestFuture<const Usage&> usage;
+  profile()->GetDefaultStoragePartition()->GetDOMStorageContext()->GetSessionStorageUsage(usage.GetCallback());
+  ASSERT_TRUE(std::ranges::any_of(usage.Get(), [&](const auto& info) {
+    return info.storage_key.origin() == extension->origin();
+  }));
+  Save("tab", site);
+  ASSERT_TRUE(Stored("tab", site));
+  base::test::TestFuture<std::unique_ptr<BrowsingDataModel>> built;
+  BrowsingDataModel::BuildFromDisk(profile(), nullptr, built.GetCallback());
+  auto model = built.Take();
+  std::set<BrowsingDataModel::DataOwner> owners;
+  for (const auto& entry : *model)
+    owners.insert(*entry.data_owner);
+  EXPECT_FALSE(owners.contains(extension->origin()));
+  ASSERT_TRUE(owners.contains(site.GetHost()));
+  for (const auto& owner : owners) {
+    base::test::TestFuture<void> cleared;
+    model->RemoveUnpartitionedBrowsingData(owner, cleared.GetCallback());
+    ASSERT_TRUE(cleared.Wait());
+  }
+  Check("tab", site, "");
+  EXPECT_EQ("keep", content::EvalJs(page, "sessionStorage.note"));
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, DuplicateAfterSiteListOpened) {
+  auto [tab, writer] = Open("tab", site);
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='draft'"));
+  Save("other", other);
+  base::test::TestFuture<std::unique_ptr<BrowsingDataModel>> built;
+  BrowsingDataModel::BuildFromDisk(profile(), nullptr, built.GetCallback());
+  auto model = built.Take();
+  auto& tabs = TabHistory::Get();
+  tabs.Duplicate(directory(), "tab", "duplicate", site.spec(), 2);
+  base::test::TestFuture<void> saved;
+  tabs.sequence().Barrier(saved.GetCallback());
+  ASSERT_TRUE(saved.Wait());
+  ASSERT_TRUE(Stored("duplicate", site));
+  base::test::TestFuture<void> cleared;
+  model->RemoveUnpartitionedBrowsingData(site.GetHost(), cleared.GetCallback());
+  tabs.Duplicate(directory(), "tab", "during", site.spec(), 3);
+  ASSERT_TRUE(cleared.Wait());
+  Check("duplicate", site, "");
+  Check("during", site, "");
+  Check("other", other, "draft");
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='new'"));
+  tabs.Duplicate(directory(), "tab", "after", site.spec(), 4);
+  Check("after", site, "new");
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, DuplicateAfterPageInfoOpened) {
+  auto [tab, writer] = Open("tab", site);
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='draft'"));
+  auto model = BrowsingDataModel::BuildEmpty(profile()->GetDefaultStoragePartition(), nullptr);
+  const auto id = tab->GetController().GetDefaultSessionStorageNamespace()->id();
+  ASSERT_TRUE(HasData(id));
+  auto key = blink::StorageKey::CreateFirstParty(url::Origin::Create(site));
+  model->AddBrowsingData(content::SessionStorageUsageInfo{key, id}, BrowsingDataModel::StorageType::kSessionStorage, 0);
+  TabHistory::Get().Duplicate(directory(), "tab", "duplicate", site.spec(), 2);
+  base::test::TestFuture<void> cleared;
+  model->RemoveBrowsingData(site.GetHost(), cleared.GetCallback());
+  ASSERT_TRUE(cleared.Wait());
+  Check("duplicate", site, "");
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, DuplicateAcrossSiteDataClear) {
+  auto [tab, writer] = Open("tab", site);
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.old='secret'"));
+  auto& tabs = TabHistory::Get();
+  tabs.ApplyInvalidationPolicy(directory(), InvalidationSource::Notification);
+  tabs.Duplicate(directory(), "tab", "before", site.spec(), 2);
+  auto* remover = profile()->GetBrowsingDataRemover();
+  content::BrowsingDataRemoverCompletionObserver observer(remover);
+  remover->RemoveAndReply(base::Time::Now() - base::Hours(1), base::Time::Max(),
+      chrome_browsing_data_remover::DATA_TYPE_SITE_DATA,
+      content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB, &observer);
+  tabs.Duplicate(directory(), "tab", "during", site.spec(), 3);
+  observer.BlockUntilCompletion();
+  ASSERT_EQ(0u, observer.failed_data_types());
+  for (const auto* item : {"before", "during"}) {
+    auto [copy, copy_writer] = Open(item, site);
+    EXPECT_EQ(0, content::EvalJs(copy.get(), "sessionStorage.length"));
+  }
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='new'"));
+  tabs.Duplicate(directory(), "tab", "duplicate", site.spec(), 4);
+  auto [copy, copy_writer] = Open("duplicate", site);
+  EXPECT_EQ("new", content::EvalJs(copy.get(), "sessionStorage.note"));
+  EXPECT_EQ(1, content::EvalJs(copy.get(), "sessionStorage.length"));
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, HistoryClearDoesNotRevivePurgedSource) {
+  auto [tab, writer] = Open("tab", site);
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='draft'"));
+  auto& tabs = TabHistory::Get();
+  base::test::TestFuture<bool> purged;
+  tabs.Purge(directory(), "tab", 2, purged.GetCallback());
+  tabs.ApplyInvalidationPolicy(directory(), InvalidationSource::Request);
+  tabs.Duplicate(directory(), "tab", "duplicate", site.spec(), 3);
+  ASSERT_TRUE(purged.Get());
+  Check("duplicate", site, "");
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, DuplicateAcrossHistoryAndSiteDataClear) {
+  auto [tab, writer] = Open("tab", other);
+  ASSERT_TRUE(content::NavigateToURL(tab.get(), site));
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.old='secret'"));
+  ASSERT_TRUE(Flush(*writer));
+  auto& tabs = TabHistory::Get();
+  tabs.Duplicate(directory(), "tab", "before", site.spec(), 2);
+  auto* remover = profile()->GetBrowsingDataRemover();
+  content::BrowsingDataRemoverCompletionObserver observer(remover);
+  remover->RemoveAndReply(base::Time(), base::Time::Max(),
+      chrome_browsing_data_remover::DATA_TYPE_HISTORY | chrome_browsing_data_remover::DATA_TYPE_SITE_DATA,
+      content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB, &observer);
+  tabs.Duplicate(directory(), "tab", "during", site.spec(), 3);
+  observer.BlockUntilCompletion();
+  ASSERT_EQ(0u, observer.failed_data_types());
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='new'"));
+  tabs.Duplicate(directory(), "tab", "duplicate", site.spec(), 4);
+  for (const auto* item : {"before", "during", "duplicate"}) {
+    auto [copy, copy_writer] = Open(item, site);
+    EXPECT_EQ("", content::EvalJs(copy.get(), "sessionStorage.old || ''"));
+    EXPECT_FALSE(copy->GetController().CanGoBack());
+    if (std::string_view(item) == "duplicate")
+      EXPECT_EQ("new", content::EvalJs(copy.get(), "sessionStorage.note"));
+  }
+  base::ScopedAllowBlockingForTesting allow;
+  EXPECT_FALSE(files_->Inspect(directory(), "tab").exists);
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, DuplicateUnreadableSourceAfterHistoryClear) {
+  Save("other", other);
+  SetHistoryPermissions("other", 0000);
+  auto [tab, writer] = Open("other", other);
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='temporary'"));
+  auto& tabs = TabHistory::Get();
+  tabs.ApplyInvalidationPolicy(directory(), InvalidationSource::Request);
+  ASSERT_TRUE(content::NavigateToURL(tab.get(), site));
+  ASSERT_TRUE(content::NavigateToURL(tab.get(), other));
+  EXPECT_FALSE(Flush(*writer));
+  tabs.Duplicate(directory(), "other", "duplicate", other.spec(), 2);
+  auto [copy, copy_writer] = Open("duplicate", other);
+  EXPECT_EQ("temporary", content::EvalJs(copy.get(), "sessionStorage.note"));
+  EXPECT_FALSE(copy->GetController().CanGoBack());
+  base::ScopedAllowBlockingForTesting allow;
+  EXPECT_FALSE(files_->Inspect(directory(), "other").exists);
+}
+IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, HistoryClearRemovesUnopenedDuplicateOfClearedSource) {
+  auto [tab, writer] = Open("tab", site);
+  ASSERT_TRUE(content::ExecJs(tab.get(), "sessionStorage.note='draft'"));
+  auto& tabs = TabHistory::Get();
+  tabs.ApplyInvalidationPolicy(directory(), InvalidationSource::Request);
+  tabs.Duplicate(directory(), "tab", "duplicate", site.spec(), 2);
+  base::test::TestFuture<std::optional<Restore>> read;
+  tabs.Read(directory(), "duplicate", site.spec(), read.GetCallback());
+  auto copy = read.Take();
+  ASSERT_TRUE(copy);
+  ASSERT_TRUE(HasData(copy->storage_id));
+  tabs.ApplyInvalidationPolicy(directory(), InvalidationSource::Notification);
+  EXPECT_FALSE(HasData(copy->storage_id));
+  Check("duplicate", site, "");
+  EXPECT_EQ("draft", content::EvalJs(tab.get(), "sessionStorage.note"));
 }
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, PRE_DuplicateSurvivesSourceRemoval) {
   auto [tab, writer] = Open("tab", site);

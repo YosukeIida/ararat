@@ -99,7 +99,8 @@ class SessionAreas {
     return !temporary;
   }
 
-  void KeepDuplicate(const std::string& item, uint64_t stamp, Handle handle) {
+  void KeepDuplicate(Profile* profile, const std::string& item, uint64_t stamp, Handle handle) {
+    owner_ = profile->GetWeakPtr();
     handle->MarkManagedByArarat();
     current_[item] = {stamp, std::move(handle)};
   }
@@ -115,8 +116,8 @@ class SessionAreas {
     }
   }
 
-  void Shutdown() {
-    for (auto& [item, area] : current_) area.handle->SetShouldPersist(true);
+  void Shutdown(bool persist = true) {
+    for (auto& [item, area] : current_) area.handle->SetShouldPersist(persist);
     current_.clear();
   }
 
