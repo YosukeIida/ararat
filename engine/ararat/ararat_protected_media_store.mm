@@ -356,14 +356,15 @@ constexpr auto kEraseTimeout = base::Seconds(30);
 
 void EnqueueErase(Removal action, Result done, void (^start)(base::TimeTicks, Result)) {
   static int pending = 0;
-  if (action != Removal::kCommit) {
+  const bool limited = action == Removal::kClear;
+  if (limited) {
     if (pending >= kMaxPendingErases) return done(false);
     ++pending;
   }
   Enqueue(^{
     const auto limit = action == Removal::kStartup ? base::Seconds(5) : kEraseTimeout;
     start(base::TimeTicks::Now() + limit, ^(bool ok) {
-      if (action != Removal::kCommit) --pending;
+      if (limited) --pending;
       done(ok);
       Next();
     });
