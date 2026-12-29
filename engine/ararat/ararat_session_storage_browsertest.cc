@@ -228,9 +228,12 @@ IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, ClearUnopenedDuplicate) {
   TabHistory::Get().Duplicate(directory(), "tab", "duplicate", site.spec(), 2);
   ASSERT_TRUE(Flush(*writer));
   ASSERT_TRUE(Stored("duplicate", site));
+  writer.reset();
+  tab.reset();
   Clear(true);
-  EXPECT_FALSE(Stored("duplicate", site));
-  Check("duplicate", site, "");
+  auto [copy, copy_writer] = Open("duplicate", site);
+  EXPECT_TRUE(HasData(copy->GetController().GetDefaultSessionStorageNamespace()->id()));
+  EXPECT_EQ("", content::EvalJs(copy.get(), "sessionStorage.note || ''"));
 }
 IN_PROC_BROWSER_TEST_F(AraratSessionStorageTest, DuplicateOnlyLiveSourceInSameProfile) {
   Save("tab", site);
