@@ -9,7 +9,21 @@ import AraratKit
 final class EngineSiteSettingsHost: SiteSettingsHost {
     static let shared = EngineSiteSettingsHost()
 
+    private static let playbackKey = "PlaySpotifyWithMacOSPlayer"
+    private var checkPlayback: Bool? = CommandLine.arguments.contains {
+        $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-screen=")
+    } ? false : nil
+
+    var spotifyPlayback: Bool {
+        get { checkPlayback ?? UserDefaults.standard.bool(forKey: Self.playbackKey) }
+        set {
+            if checkPlayback != nil { checkPlayback = newValue }
+            else { UserDefaults.standard.set(newValue, forKey: Self.playbackKey) }
+        }
+    }
+
     private typealias ApplyDefaults = @convention(c) (UnsafeRawPointer) -> Void
+    private typealias ClearPlayback = @convention(c) (@escaping @convention(block) (Bool) -> Void) -> Void
     private typealias Exceptions = @convention(c) () -> NSArray
     private typealias SetException = @convention(c) (UnsafeRawPointer, UnsafeRawPointer, UnsafeRawPointer, UnsafeRawPointer?) -> Bool
     private typealias ClearSiteData = @convention(c) (UnsafeRawPointer, UnsafeRawPointer, @escaping @convention(block) (UInt64) -> Void) -> Void
@@ -18,6 +32,12 @@ final class EngineSiteSettingsHost: SiteSettingsHost {
     private lazy var listExceptions: Exceptions? = Self.symbol("AraratSiteExceptions")
     private lazy var setException: SetException? = Self.symbol("AraratSetSiteException")
     private lazy var clearData: ClearSiteData? = Self.symbol("AraratClearSiteData")
+    private lazy var clearPlayback: ClearPlayback? = Self.symbol("AraratClearPlaybackData")
+
+    func clearPlaybackData(completion: @escaping (Bool) -> Void) {
+        guard let clearPlayback else { completion(false); return }
+        clearPlayback { ok in MainActor.assumeIsolated { completion(ok) } }
+    }
 
     private static func symbol<T>(_ name: String) -> T? {
         guard let symbol = dlsym(Launcher.handle, name) else {

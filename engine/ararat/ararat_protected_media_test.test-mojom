@@ -1,0 +1,18 @@
+module ararat.mojom;
+
+struct RendererCounts {
+  int32 readers;
+  int32 factories;
+  int32 demuxers;
+  int32 renderers;
+  int32 key_systems;
+  int32 cdm_factories;
+  int32 major_gcs;
+  uint64 v8_bytes;
+  uint64 blink_bytes;
+};
+
+interface ProtectedMediaTest {
+  CollectGarbage() => ();
+  ReadCounts() => (RendererCounts counts);
+};

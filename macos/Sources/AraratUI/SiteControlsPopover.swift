@@ -227,6 +227,8 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
     public var checkFooterFrame: NSRect { content?.footerFrame ?? .zero }
     public var checkActionFrames: [NSRect] { content?.actionFrames ?? [] }
     public var checkSectionFrames: [NSRect] { content?.sectionFrames ?? [] }
+    package var playbackText: String? { content?.playbackLabel?.stringValue }
+    package var playbackWindow: NSWindow? { content?.window }
 
     public func checkChoosePermission(row: Int, item: Int) -> Bool {
         trace("chooseBegin item=\(item)")
@@ -289,6 +291,7 @@ final class SiteControlsContent: NSView {
     private let pill = SiteControlPillButton()
     private let allSiteSettings = SiteControlLinkButton()
     private var permissionPopups: [NSPopUpButton] = []
+    private(set) weak var playbackLabel: NSTextField?
 
     var actionTitles: [String] { actions.compactMap { $0.accessibilityLabel() } }
     var sectionFrames: [NSRect] { stack.arrangedSubviews.map { convert($0.bounds, from: $0) } }
@@ -447,6 +450,18 @@ final class SiteControlsContent: NSView {
         actionsRow.heightAnchor.constraint(equalToConstant: Self.actionHeight).isActive = true
         actionsRow.widthAnchor.constraint(equalToConstant: Self.width - Self.padding * 2).isActive = true
         stack.addArrangedSubview(actionsRow)
+
+        if let playback = model.spotifyPlayback {
+            let text = playback.notice ?? "Spotify sees Ararat as Safari on this page. To stop this, turn off the macOS player in Settings › Websites and restart Ararat."
+            let label = NSTextField(wrappingLabelWithString: text)
+            label.font = .systemFont(ofSize: 12)
+            label.preferredMaxLayoutWidth = Self.width - Self.padding * 2
+            label.widthAnchor.constraint(equalToConstant: label.preferredMaxLayoutWidth).isActive = true
+            section("Spotify playback").addArrangedSubview(label)
+            playbackLabel = label
+        } else {
+            playbackLabel = nil
+        }
 
         if !model.permissions.isEmpty {
             let permissionStack = section("Permissions for \(shortOrigin)")

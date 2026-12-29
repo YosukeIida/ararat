@@ -93,6 +93,10 @@ public final class SettingsModel: ObservableObject {
     /// row names its profile only when there is more than one (W2).
     @Published private(set) var siteProfiles: [String] = []
     var siteHost: SiteSettingsHost?
+    @Published private(set) var spotifyPlayback = false
+    enum PlaybackClear { case idle, clearing, failed, cleared }
+    @Published private(set) var playbackClear = PlaybackClear.idle
+    var confirmPlaybackDataRemoval: ((@escaping () -> Void) -> Void)?
     var confirmSiteDataRemoval: ((String, @escaping () -> Void) -> Void)?
     var siteDefaultsApplied: (SiteDefaults) -> Void = { _ in }
     /// P5b: the General pane. The default-browser status is read through LaunchServices and
@@ -288,6 +292,7 @@ public final class SettingsModel: ObservableObject {
             ("Ardia GPL-3.0 Licence", "Ardia-LICENSE"),
             ("Ardia Apache-2.0 Licence", "Ardia-LICENSE.Apache-2.0"),
             ("Ardia NOTICE", "Ardia-NOTICE"),
+            ("Compass BSD-3-Clause Licence", "Compass-LICENSE"),
             ("Cra MIT Licence", "Cra-LICENSE"),
             ("Yab Apache-2.0 Licence", "Yab-LICENSE"),
             ("Yab NOTICE", "Yab-NOTICE"),
@@ -351,6 +356,11 @@ public final class SettingsModel: ObservableObject {
     /// site rows and the empty state, then the site page's permission rows and its two buttons.
     /// A search result and its row share the row id, as the other panes' do.
     public static let websitesDefaultsCardID = "website-defaults"
+    static let spotifyID = "website-spotify"
+    static let playbackClearID = "website-spotify-clear"
+    static let playbackClearTitle = "Clear Spotify playback data"
+    static let spotifyTitle = "Play Spotify with the macOS player"
+    static let spotifyDetail = "When on, Ararat identifies itself as Safari on open.spotify.com. Restart Ararat after changing this setting."
     public static let websitesSitesCardID = "website-sites"
     public static let websitesEmptyMarker = "website-sites-empty"
     public static let siteResetRowID = "site-reset"
@@ -849,12 +859,30 @@ public final class SettingsModel: ObservableObject {
     /// Reads the eight defaults from the core and the per-site exceptions from the engine. The
     /// window calls this on every open, so the pane never shows another session's values.
     func readWebsites() {
+        if playbackClear == .cleared { playbackClear = .idle }
+        spotifyPlayback = siteHost?.spotifyPlayback ?? false
         let generation = contextGeneration
         adapter.siteDefaults { [weak self] result in
             guard let self, self.contextGeneration == generation, case .success(let defaults) = result else { return }
             self.siteDefaults = defaults
         }
         refreshSiteExceptions()
+    }
+
+    func setSpotifyPlayback(_ enabled: Bool) {
+        guard let siteHost else { return }
+        siteHost.spotifyPlayback = enabled
+        spotifyPlayback = siteHost.spotifyPlayback
+    }
+
+    func clearPlaybackData() {
+        guard let siteHost, playbackClear != .clearing else { return }
+        confirmPlaybackDataRemoval? { [weak self] in
+            self?.playbackClear = .clearing
+            siteHost.clearPlaybackData { [weak self] ok in
+                self?.playbackClear = ok ? .cleared : .failed
+            }
+        }
     }
 
     /// The engine is the source of the rows: the list is read again after every write and after a
@@ -948,8 +976,9 @@ public final class SettingsModel: ObservableObject {
     func clearSiteData(origin: String, profile: String, completion: (() -> Void)? = nil) {
         guard let host = siteHost else { return }
         confirmSiteDataRemoval?(origin) { [weak self] in
-            host.clearSiteData(profile: profile, origin: origin) { _ in
+            host.clearSiteData(profile: profile, origin: origin) { failed in
                 self?.refreshSiteExceptions()
+                if self?.page == .site(origin, profile) { self?.reportClearResult(failed) }
                 completion?()
             }
         }
@@ -1396,10 +1425,14 @@ public final class SettingsModel: ObservableObject {
         host.clearBrowsingData(profile: profile, range: range, types: types) { [weak self] failed in
             guard let self else { return }
             self.clearing = false
-            if failed != 0 {
-                self.error = "Some data could not be cleared."
-            }
+            self.reportClearResult(failed)
         }
+    }
+
+    private func reportClearResult(_ failed: UInt64) {
+        let message = "Some data could not be cleared."
+        if failed != 0 { error = message }
+        else if error == message { error = nil }
     }
 
     /// The sheet's description of what stays, in the board's words.

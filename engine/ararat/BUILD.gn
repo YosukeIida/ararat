@@ -6,11 +6,14 @@
 #   history_files_unittests  their unit test
 #   passwords                the profile password store bridge
 #   passwords_unit_tests     its synthetic store tests
+#   protected_media_*        protected audio playback (docs/protected-media.ja.md): the browser
+#                            side, the renderer side and their tests
 #   entry                    the browser process's entry point and the extra parts the hook adds
 # The exports config rides all_dependent_configs so the target that links the
 # layer's objects (chrome_dll, see patches/ararat/link-ararat-layer.patch)
 # exports our symbols on the same link line as chrome's framework.exports.
 
+import("//mojo/public/tools/bindings/mojom.gni")
 import("//testing/test.gni")
 import("//ararat/core/ararat_touch_id_check.gni")
 
@@ -62,6 +65,235 @@ test("history_files_unittests") {
     "//base/test:run_all_unittests",
     "//base/test:test_support",
     "//testing/gtest",
+  ]
+}
+
+mojom("protected_media_mojom") {
+  sources = [ "ararat_protected_media.mojom" ]
+  public_deps = [
+    "//media/mojo/mojom",
+    "//mojo/public/mojom/base",
+    "//url/mojom:url_mojom_gurl",
+  ]
+}
+
+source_set("enabled_features") {
+  sources = [ "ararat_enabled_features.cc", "ararat_enabled_features.h" ]
+  deps = [ "//base" ]
+}
+
+source_set("protected_media_sites") {
+  sources = [ "ararat_protected_media_sites.cc", "ararat_protected_media_sites.h" ]
+  public_deps = [ "//base" ]
+  deps = [ "//url" ]
+}
+
+source_set("protected_media_browser") {
+  sources = [
+    "ararat_protected_media_cdm.cc",
+    "ararat_protected_media_cdm.h",
+    "ararat_protected_media_host.cc",
+    "ararat_protected_media_host.h",
+    "ararat_protected_media_page.h",
+    "ararat_protected_media_page.inc",
+    "ararat_protected_media_page.mm",
+    "ararat_protected_media_player.cc",
+    "ararat_protected_media_player.h",
+    "ararat_protected_media_playlist.cc",
+    "ararat_protected_media_playlist.h",
+    "ararat_protected_media_record.cc",
+    "ararat_protected_media_record.h",
+  ]
+  public_deps = [
+    ":protected_media_mojom",
+    ":protected_media_sites",
+    "//base",
+    "//content/public/browser",
+    "//media/mojo/mojom",
+    "//mojo/public/cpp/bindings",
+    "//net",
+    "//services/network/public/mojom",
+    "//url",
+  ]
+  deps = [
+    "//media",
+    "//services/network/public/cpp",
+    "//third_party/blink/public/common",
+    "//third_party/re2",
+  ]
+  frameworks = [ "AppKit.framework" ]
+}
+
+source_set("protected_media_tab") {
+  sources = [
+    "ararat_protected_media_user_agent.cc",
+    "ararat_protected_media_user_agent.h",
+  ]
+  deps = [
+    ":protected_media_browser",
+    ":protected_media_sites",
+    "//base",
+    "//chrome/browser/profiles:profile",
+    "//components/sessions",
+    "//content/public/browser",
+    "//third_party/blink/public/common",
+  ]
+}
+
+source_set("protected_media_renderer") {
+  sources = [
+    "ararat_protected_media_audio_renderer.cc",
+    "ararat_protected_media_audio_renderer.h",
+    "ararat_protected_media_demuxer.cc",
+    "ararat_protected_media_demuxer.h",
+    "ararat_protected_media_instances.h",
+    "ararat_protected_media_renderer.cc",
+    "ararat_protected_media_renderer.h",
+    "ararat_safari_page.inc",
+    "ararat_safari_record.inc",
+  ]
+  public_deps = [
+    ":protected_media_mojom",
+    "//base",
+    "//media",
+    "//mojo/public/cpp/bindings",
+  ]
+  deps = [
+    ":protected_media_sites",
+    "//content/public/renderer",
+    "//media/mojo/clients",
+    "//third_party/blink/public:blink",
+    "//third_party/blink/public/common",
+    "//url",
+    "//v8",
+  ]
+}
+
+source_set("protected_media_test_support") {
+  testonly = true
+  sources = [
+    "ararat_protected_media_fake_page.cc",
+    "ararat_protected_media_fake_page.h",
+  ]
+  public_deps = [ ":protected_media_browser" ]
+  deps = [ "//base" ]
+}
+
+test("protected_media_unittests") {
+  sources = [
+    "ararat_enabled_features_unittest.cc",
+    "ararat_protected_media_browser_unittest.cc",
+    "ararat_protected_media_playlist_unittest.cc",
+    "ararat_protected_media_record_unittest.cc",
+    "ararat_protected_media_renderer_unittest.cc",
+    "ararat_protected_media_store_unittest.mm",
+  ]
+  deps = [
+    ":enabled_features",
+    ":protected_media_browser",
+    ":protected_media_mojom",
+    ":protected_media_renderer",
+    ":protected_media_sites",
+    ":protected_media_test_support",
+    "//base",
+    "//base/test:test_support",
+    "//content/public/browser",
+    "//content/test:run_all_unittests",
+    "//content/test:test_support",
+    "//media:test_support",
+    "//media/mojo/mojom",
+    "//mojo/public/cpp/bindings",
+    "//testing/gmock",
+    "//testing/gtest",
+    "//third_party/re2",
+    "//url",
+  ]
+  data_deps = [ "//content/shell:pak" ]
+}
+
+mojom("protected_media_test_mojom") {
+  testonly = true
+  sources = [ "ararat_protected_media_test.test-mojom" ]
+}
+
+source_set("protected_media_test_counts") {
+  testonly = true
+  sources = [
+    "ararat_protected_media_test_counts.cc",
+    "ararat_protected_media_test_counts.h",
+  ]
+  cflags_cc = [ "-fno-access-control" ]
+  deps = [ ":protected_media_browser" ]
+}
+
+test("protected_media_browser_tests") {
+  sources = [
+    "ararat_protected_media_browsertest.cc",
+    "ararat_protected_media_renderer_test_counts.cc",
+    "ararat_protected_media_stability_browsertest.mm",
+    "ararat_protected_media_webkit_browsertest.mm",
+    "ararat_protected_media_webkit_test.h",
+  ]
+  defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+  deps = [
+    ":hooks",
+    ":protected_media_browser",
+    ":protected_media_renderer",
+    ":protected_media_sites",
+    ":protected_media_tab",
+    ":protected_media_test_counts",
+    ":protected_media_test_mojom",
+    ":protected_media_test_support",
+    "//base",
+    "//base/test:test_support",
+    "//chrome:packed_resources",
+    "//chrome:resources",
+    "//chrome:strings",
+    "//chrome/browser",
+    "//chrome/browser/headless:initializer",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/profiles:profile_test_util",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/common:constants",
+    "//chrome/renderer",
+    "//chrome/test:test_support",
+    "//chrome/test:test_support_ui",
+    "//chrome/test/base:browser_tests_runner",
+    "//chrome/test/base:profile_lifecycle_test_utils",
+    "//components/prefs",
+    "//components/proxy_config",
+    "//components/sessions",
+    "//components/ukm:test_support",
+    "//content/public/browser",
+    "//content/public/common",
+    "//content/public/renderer",
+    "//content/test:test_support",
+    "//extensions:test_support",
+    "//extensions/common",
+    "//media",
+    "//mojo/public/cpp/bindings",
+    "//net:test_support",
+    "//services/media_session/public/mojom",
+    "//services/metrics/public/cpp:ukm_builders",
+    "//services/network/public/cpp",
+    "//testing/gtest",
+    "//third_party/blink/public:blink",
+    "//third_party/blink/public/common",
+    "//third_party/re2",
+    "//third_party/widevine/cdm:headers",
+    "//ui/gfx:gfx_switches",
+    "//url",
+    "//v8",
+  ]
+  frameworks = [
+    "AppKit.framework",
+    "WebKit.framework",
+  ]
+  data_deps = [
+    "//chrome",
+    "//chrome:browser_tests_pak",
+    "//chrome:chrome_framework",
   ]
 }
 
@@ -246,6 +478,7 @@ source_set("password_prompt") {
 
 source_set("entry") {
   sources = [ "ararat_profile_deletion.h", "ararat_profile_deletion.mm", "ararat_capture.h", "ararat_capture.mm", "ararat_site_state.h", "ararat_site_state.mm", "ararat_site_settings.mm", "ararat_privacy.mm", "ararat_extensions.mm" ]
+  sources += [ "ararat_protected_media_store.h", "ararat_protected_media_store.mm", "ararat_protected_media_store_check.mm" ]
   sources += [ "ararat_downloads.h", "ararat_downloads.mm", "ararat_autofill_bubble_handler.cc", "ararat_autofill_bubble_handler.h", "ararat_extensions_container.cc", "ararat_extensions_container.h", "ararat_permission_prompt.cc", "ararat_permission_prompt.h", "ararat_main.mm", "ararat_video_overlay_window.cc", "ararat_video_overlay_window.h", "ararat_browser_window.cc", "ararat_browser_window.h", "ararat_window_host.mm", "ararat_window_host.h", "ararat_window_check.mm", "ararat_window_check.h", "ararat_tabs_check.mm", "ararat_tab.mm", "ararat_tab.h", "ararat_tab_history.mm", "ararat_tab_history.h", "ararat_measure.mm" ]
   sources += [ "ararat_safe_storage_check.mm", "ararat_translation_script.inc" ]
   public = [ "public/AraratHostAPI.h", "public/ARWindowHost.h", "public/ARTab.h" ]
@@ -254,10 +487,14 @@ source_set("entry") {
     ":arc_favicons",
     ":arc_history",
     ":core",
+    ":enabled_features",
     ":history_files",
     ":session_storage",
     ":password_prompt",
     ":passwords",
+    ":protected_media_browser",
+    ":protected_media_sites",
+    ":protected_media_tab",
     "//base",
     "//base:i18n",
     "//chrome/app:command_ids",
@@ -312,6 +549,7 @@ source_set("entry") {
     "//ui/menus",
     "//chrome/browser/external_protocol",
     "//chrome/browser/lifetime:lifetime",
+    "//components/keep_alive_registry",
     "//chrome/browser/profiles:profile_manager",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/profiles/keep_alive:keep_alive",

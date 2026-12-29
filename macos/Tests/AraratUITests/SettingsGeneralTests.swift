@@ -114,6 +114,16 @@ func theLaunchPlanAdoptsOrDiscardsTheKeptRecords() {
     #expect(emptyRestore.adopted == nil && !emptyRestore.discardsKept && emptyRestore.restores.isEmpty)
 }
 
+@Test
+func aRecordedProtectedMediaTrialOpensNoEarlierPage() {
+    let recorded = ["Ararat", "--enable-features=AraratProtectedMedia,AraratProtectedMediaRecord"]
+    #expect(StartupBehavior.restoreWindows.forLaunch(arguments: recorded) == .newWindow)
+    for arguments in [["Ararat"], ["Ararat", "--enable-features=AraratProtectedMedia"]] {
+        #expect(StartupBehavior.restoreWindows.forLaunch(arguments: arguments) == .restoreWindows)
+        #expect(StartupBehavior.newWindow.forLaunch(arguments: arguments) == .newWindow)
+    }
+}
+
 // The row's two faces and the status refresh: Make Default asks the setter and never the system,
 // and the status the app reads on activation turns the row into its sentence.
 @Test @MainActor

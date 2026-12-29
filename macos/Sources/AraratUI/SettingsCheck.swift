@@ -478,6 +478,10 @@ public final class SettingsCheckProbe: NSObject {
     /// The engine is the source of the site rows: the check re-reads the list through the same
     /// call the window makes on every open.
     public func readWebsites() { model.readWebsites() }
+    package var spotifyPlayback: Bool { model.spotifyPlayback }
+    package func setSpotifyPlayback(_ enabled: Bool) { model.setSpotifyPlayback(enabled) }
+    package func clearPlaybackData() { model.clearPlaybackData() }
+    package var playbackClearFailed: Bool { model.playbackClear == .failed }
     public func refreshSiteExceptions() { model.refreshSiteExceptions() }
     public var siteRows: [SettingsSiteRow] { model.siteRows }
     public var siteProfiles: [String] { model.siteProfiles }
@@ -496,6 +500,17 @@ public final class SettingsCheckProbe: NSObject {
     }
     public func clearSiteData(origin: String, profile: String, completion: (() -> Void)? = nil) {
         model.clearSiteData(origin: origin, profile: profile, completion: completion)
+    }
+
+    package func clearConfirmedSiteData(origin: String, profile: String) async -> String? {
+        model.navigate(.site(origin, profile))
+        let confirm = model.confirmSiteDataRemoval
+        defer { model.confirmSiteDataRemoval = confirm }
+        model.confirmSiteDataRemoval = { _, clear in clear() }
+        await withCheckedContinuation { done in
+            clearSiteData(origin: origin, profile: profile) { done.resume() }
+        }
+        return model.error
     }
 
     // MARK: U27x, the Extensions pane
@@ -605,6 +620,8 @@ public final class SettingsCheckProbe: NSObject {
     public var clearRange: ClearBrowsingRange { model.clearRange }
     public var clearTypes: ClearBrowsingTypes { model.clearTypes }
     public var clearing: Bool { model.clearing }
+    package var clearError: String? { model.error }
+    package func openPrivacyPane() { model.navigate(.privacy) }
     public func openClearSheet() { model.openClearSheet() }
     public func cancelClearSheet() { model.cancelClearSheet() }
     public func confirmClearSheet() { model.confirmClearSheet() }

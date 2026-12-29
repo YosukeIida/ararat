@@ -612,6 +612,11 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
     littleWindow.showAnnouncedToast(message)
     return true
   }
+  func windowHost(_ host: any ARWindowHostAPI, spotifyPlayback status: String, forTab tab: any ARTabAPI) {
+    guard let notice = SpotifyPlayback(rawValue: status)?.notice, let view = tab.view,
+          view.window === host.window(), !view.isHiddenOrHasHiddenAncestor else { return }
+    littleWindow?.showAnnouncedToast(notice, seconds: 5)
+  }
   func windowHost(_ host: any ARWindowHostAPI, showProfile profile: String) {}
   func siteStateChanged(forWindowHost host: any ARWindowHostAPI) { updateBar(host) }
   func extensionActionsChanged(forWindowHost host: any ARWindowHostAPI) {
@@ -1739,7 +1744,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
       let kept = running.queue.sync { running.store?.keptWindows() ?? [] }
       let launchRoot = session == nil && !reopening && restoringWindow == nil
       let startup = launchRoot
-        ? running.queue.sync { running.store?.settings().startup } ?? .restoreWindows
+        ? (running.queue.sync { running.store?.settings().startup } ?? .restoreWindows)
+          .forLaunch(arguments: CommandLine.arguments)
         : .restoreWindows
       let plan = owner.windowPlan(startup: startup, kept: kept, openIDs: openIDs,
                                   reopening: !launchRoot, newWindow: owner.dispatchingNewWindow)
@@ -1989,6 +1995,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       host?.setExtensionAnchor(rect)
     }
     adapter.onSiteStateChanged = { [weak self] in self?.refreshSiteState() }
+    adapter.onPlaybackNotice = { [weak container] in container?.showPlaybackNotice($0) }
     adapter.onSwitcherThumbnailsChanged = { [weak self] items in
       self?.tabSwitcher?.refreshImages(items)
     }
@@ -3868,7 +3875,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let rows = state.permissions.map { row in
       "\(row.type)=\(row.setting?.title ?? "-")/\(row.mutable ? 1 : 0)/\(row.allowed.count)"
     }
-    return "\(state.document)|\(state.security)|\(state.blocked)|\(state.isInternal)|\(rows.joined(separator: ","))"
+    return "\(state.document)|\(state.security)|\(state.blocked)|\(state.isInternal)|\(state.spotifyPlayback?.rawValue ?? "")|\(rows.joined(separator: ","))"
   }
 
   func showSiteControls(_ windowRect: NSRect, in container: SidebarContainerView) {
@@ -12187,6 +12194,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
 }
 
 var callbacks = AraratCallbacks(
+  spotify_playback: MainActor.assumeIsolated { EngineSiteSettingsHost.shared.spotifyPlayback },
   prepare_profiles: { _, raw, directory in
     launchTrace?.mark("prepare-profiles")
     MainActor.assumeIsolated {
@@ -12223,6 +12231,10 @@ var callbacks = AraratCallbacks(
     launchTrace?.mark("engine-started")
     MainActor.assumeIsolated {
       if safeStorageCheck != nil { return }
+      if CommandLine.arguments.contains("--ararat-check=media-store") {
+        Task { @MainActor in await MediaStoreCheck.run() }
+        return
+      }
       let value = Runtime()
       do {
         try value.start()
@@ -12352,7 +12364,8 @@ if let argument = launchTrace?.argument
     ?? (browserPerformance ? "--ararat-check=browser-performance" : nil) {
   let screen = argument.hasPrefix("--ararat-screen=")
   let name = String(argument.dropFirst(screen ? 16 : 15))
-  let watchdogSeconds = emptyHostRequested ? 105 : name == "translation" || name == ProfileDeleteFixture.mode ? 240 : name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : screen && ["mediaplayer", "pip"].contains(name) ? 105 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "little-window", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
+  let waitsForTwoTimeouts = name == "media-store" && CommandLine.arguments.contains("--ararat-media-case=failure")
+  let watchdogSeconds = emptyHostRequested ? 105 : name == "translation" || name == ProfileDeleteFixture.mode ? 240 : name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : screen && ["mediaplayer", "pip"].contains(name) ? 105 : (waitsForTwoTimeouts || ["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "little-window", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
   let timer = DispatchSource.makeTimerSource(queue: .global())
   let deadline = DispatchTime.now() + .seconds(watchdogSeconds)
   launchTrace?.mark("watchdog")

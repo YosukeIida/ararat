@@ -27,6 +27,9 @@ private final class FakeSiteSettingsHost: SiteSettingsHost {
     var clears: [(profile: String, origin: String)] = []
     var clearResult: UInt64 = 0
     var refuses = false
+    var spotifyPlayback = false
+    var playbackClears: [(Bool) -> Void] = []
+    func clearPlaybackData(completion: @escaping (Bool) -> Void) { playbackClears.append(completion) }
 
     init(exceptions: [SiteException] = []) { self.exceptions = exceptions }
 
@@ -70,6 +73,108 @@ private func websitesSnapshot() -> WorkspaceSnapshot {
 private func websitesModel(_ snapshot: WorkspaceSnapshot, _ adapter: WorkspaceAdapter) -> SettingsModel {
     SettingsModel(snapshot: snapshot, adapter: adapter, publish: { _ in }, resetWidth: {},
                   keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
+}
+
+@Test @MainActor
+func spotifyPlaybackIsOffUntilChosenAndCanBeTurnedOffAgain() {
+    let host = FakeSiteSettingsHost()
+    let model = websitesModel(websitesSnapshot(), WorkspaceAdapter(windowID: "spotify"))
+    model.siteHost = host
+    model.readWebsites()
+    #expect(!model.spotifyPlayback)
+    model.setSpotifyPlayback(true)
+    #expect(host.spotifyPlayback)
+    let reopened = websitesModel(websitesSnapshot(), WorkspaceAdapter(windowID: "reopen"))
+    reopened.siteHost = host
+    reopened.readWebsites()
+    #expect(reopened.spotifyPlayback)
+    #expect(SettingsRegistry.websitesRows(reopened).contains { $0.title == "Play Spotify with the macOS player" })
+    reopened.setSpotifyPlayback(false)
+    #expect(!host.spotifyPlayback)
+    #expect(host.writes.isEmpty)
+}
+
+@Test @MainActor
+func clearingPlaybackDataWhileOffRequiresConfirmationAndAllowsRetry() throws {
+    _ = NSApplication.shared
+    let host = FakeSiteSettingsHost()
+    let model = websitesModel(websitesSnapshot(), WorkspaceAdapter(windowID: "playback-clear"))
+    model.siteHost = host
+    let controller = SettingsWindowController(model: model)
+    var alert: NSAlert?
+    var answer: ((NSApplication.ModalResponse) -> Void)?
+    controller.presentSheet = { sheet, _, completion in alert = sheet; answer = completion }
+    model.clearPlaybackData()
+    let sheet = try #require(alert)
+    #expect(sheet.informativeText.contains("all profiles"))
+    #expect(sheet.informativeText.contains("other data folders"))
+    #expect(sheet.informativeText.contains("new device"))
+    #expect(sheet.window.defaultButtonCell?.title == "Cancel")
+    #expect(sheet.buttons.last?.hasDestructiveAction == true)
+    answer?(.alertFirstButtonReturn)
+    #expect(host.playbackClears.isEmpty)
+    model.clearPlaybackData()
+    answer?(.alertSecondButtonReturn)
+    model.readWebsites()
+    #expect(model.playbackClear == .clearing)
+    model.clearPlaybackData()
+    try #require(host.playbackClears.count == 1)
+    host.playbackClears[0](false)
+    model.readWebsites()
+    #expect(model.playbackClear == .failed)
+    model.clearPlaybackData()
+    answer?(.alertSecondButtonReturn)
+    try #require(host.playbackClears.count == 2)
+    host.playbackClears[1](true)
+    #expect(model.playbackClear == .cleared)
+    #expect(!host.spotifyPlayback && host.clears.isEmpty)
+}
+
+@Test @MainActor
+func reopeningWebsitesAfterClearingPlaybackDataRestoresTheLibraryExplanation() throws {
+    _ = NSApplication.shared
+    let host = FakeSiteSettingsHost()
+    let model = websitesModel(websitesSnapshot(), WorkspaceAdapter(windowID: "playback-reopen"))
+    model.siteHost = host
+    let controller = SettingsWindowController(model: model)
+    controller.prepare(shownSpaceID: nil, page: .websites)
+    controller.presentSheet = { _, _, answer in answer(.alertSecondButtonReturn) }
+    model.clearPlaybackData()
+    let finish = try #require(host.playbackClears.first)
+    finish(true)
+    #expect(model.playbackClear == .cleared)
+    controller.prepare(shownSpaceID: nil, page: .websites)
+    #expect(model.playbackClear == .idle)
+}
+
+@Test @MainActor
+func spotifyRestartExplanationWrapsBesideTheSwitchAtNarrowWidths() async throws {
+    _ = NSApplication.shared
+    let model = websitesModel(websitesSnapshot(), WorkspaceAdapter(windowID: "playback-width"))
+    model.navigate(.websites)
+    #expect(SettingsModel.spotifyDetail.hasPrefix("When on, "))
+    let clearRow = try #require(SettingsRegistry.websitesRows(model).first { $0.id == SettingsModel.playbackClearID })
+    #expect(clearRow.subtitle == "All profiles in this app")
+    let controller = SettingsWindowController(model: model)
+    let window = try #require(controller.window)
+    defer { window.contentViewController = nil }
+    let probe = try #require(controller.checkProbe())
+    for width: CGFloat in [640, 760, 980] {
+        window.setContentSize(NSSize(width: width, height: 600))
+        try await waitUntil {
+            probe.layout()
+            return probe.marker("spotify-explanation") != nil && probe.marker("spotify-switch") != nil
+        }
+        let explanation = try #require(probe.marker("spotify-explanation"))
+        let toggle = try #require(probe.marker("spotify-switch"))
+        let clear = try #require(probe.marker(SettingsModel.rowMarker(SettingsModel.playbackClearID)))
+        #expect(explanation.maxX < toggle.minX && explanation.maxY <= clear.minY)
+        let font = NSFont.preferredFont(forTextStyle: .caption1)
+        let required = (SettingsModel.spotifyDetail as NSString).boundingRect(
+            with: NSSize(width: explanation.width, height: .greatestFiniteMagnitude),
+            options: .usesLineFragmentOrigin, attributes: [.font: font])
+        #expect(explanation.height + 1 >= required.height)
+    }
 }
 
 // W2: the rows are the union of the engine's exceptions across regular profiles, one per site and
@@ -208,11 +313,25 @@ func theSitePageRowsResetAndClearWriteThroughTheHost() throws {
     #expect(host.clears.isEmpty)
     #expect(!finished)
 
+    host.clearResult = 1 << 10
     model.clearSiteData(origin: meet, profile: "Default") { finished = true }
     let confirm = try #require(answer)
     confirm(.alertSecondButtonReturn)
     #expect(host.clears.count == 1 && host.clears[0].origin == meet && host.clears[0].profile == "Default")
     #expect(finished)
+    #expect(model.error == "Some data could not be cleared.")
+    host.clearResult = 0
+    model.clearSiteData(origin: meet, profile: "Default")
+    let retry = try #require(answer)
+    retry(.alertSecondButtonReturn)
+    #expect(model.error == nil)
+
+    host.clearResult = 1
+    model.clearSiteData(origin: meet, profile: "Default")
+    let previousSite = try #require(answer)
+    model.navigate(.privacy)
+    previousSite(.alertSecondButtonReturn)
+    #expect(model.error == nil)
 
     // A site with no exception opens the list, not a page (W4).
     model.openSite(origin: "https://none.example", profile: "Default")

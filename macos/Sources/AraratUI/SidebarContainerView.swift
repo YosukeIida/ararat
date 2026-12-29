@@ -50,6 +50,7 @@ public final class SidebarContainerView: NSView {
     private let emptyPageHints = EmptyPageHints()
     private let toast = ToastView()
     private let toastLabel = NSTextField(labelWithString: ToastPresentation.linkCopied)
+    private lazy var playbackWidth = toastLabel.widthAnchor.constraint(equalToConstant: 0)
     private(set) lazy var toastIcon = ToastPresentation.addLinkIcon(to: toast, beside: toastLabel)
     private let toastUndo = NSButton(title: "Undo", target: nil, action: nil)
     private var toastAction: (() -> Void)?
@@ -539,6 +540,16 @@ public final class SidebarContainerView: NSView {
         showToast(message, seconds: 2, action: nil)
     }
 
+    public func showPlaybackNotice(_ message: String) {
+        showToast(message, seconds: 5, action: nil, wraps: true)
+    }
+
+    package var checkPlaybackNoticeFits: Bool {
+        let size = toastLabel.cell?.cellSize(forBounds: toastLabel.bounds) ?? .zero
+        return size.height > 0 && size.height <= toastLabel.bounds.height + 1 &&
+            toast.bounds.contains(toastLabel.frame)
+    }
+
     public func showTabsCleared(archived: Bool = false, undo: @escaping () -> Void) {
         showToast(archived ? "Tabs archived" : "Tabs cleared", seconds: 5, action: undo)
     }
@@ -569,9 +580,18 @@ public final class SidebarContainerView: NSView {
         return (labelHit === page || labelHit?.isDescendant(of: page) == true, !toastUndo.isHidden && buttonHit === toastUndo)
     }
 
-    private func showToast(_ message: String, seconds: TimeInterval, action: (() -> Void)?, showsLinkIcon: Bool = false) {
+    private func showToast(_ message: String, seconds: TimeInterval, action: (() -> Void)?, showsLinkIcon: Bool = false,
+                           wraps: Bool = false) {
         toastAction = action
         toastLabel.stringValue = message
+        if playbackWidth.isActive != wraps {
+            playbackWidth.isActive = wraps
+            toastLabel.cell?.usesSingleLineMode = !wraps
+            toastLabel.maximumNumberOfLines = wraps ? 0 : 1
+            toastLabel.lineBreakMode = wraps ? .byWordWrapping : .byClipping
+            toastLabel.alignment = wraps ? .center : .natural
+            if !wraps { toastLabel.preferredMaxLayoutWidth = 0 }
+        }
         toastIcon.isHidden = !showsLinkIcon
         toastLabelCenter.constant = showsLinkIcon ? ToastPresentation.linkIconSpace / 2 : 0
         toastUndo.isHidden = action == nil
@@ -612,6 +632,18 @@ public final class SidebarContainerView: NSView {
     }
 
     private func layoutToast() {
+        if playbackWidth.isActive {
+            let width = min(448, max(48, floor((page.frame.width - 32) / 8) * 8),
+                            ceil((toastLabel.attributedStringValue.size().width + 40) / 8) * 8)
+            if toastLabel.preferredMaxLayoutWidth != width - 32 {
+                playbackWidth.constant = width - 32
+                toastLabel.preferredMaxLayoutWidth = width - 32
+            }
+            let height = max(ToastPresentation.height, ceil((toastLabel.intrinsicContentSize.height + 20) / 8) * 8)
+            toast.frame = NSRect(x: page.frame.midX - width / 2, y: page.frame.maxY - height - 16,
+                                 width: width, height: height)
+            return
+        }
         // U26d part 2 sizes an Undo toast at 200 pt; U26e pass 4 lets the text set the width,
         // on the 8 pt grid, with the Undo button's extra room when it is shown.
         let text = toastLabel.fittingSize.width

@@ -13,12 +13,18 @@
 #include <string_view>
 #include <vector>
 
+#include "ararat/core/ararat_enabled_features.h"
 #include "ararat/core/ararat_hooks.h"
 #include "ararat/core/ararat_video_overlay_window.h"
 #include "ararat/core/ararat_update_hooks.h"
 #include "ararat/core/ararat_password_prompt.h"
 #include "ararat/core/ararat_passwords.h"
 #include "ararat/core/ararat_permission_prompt.h"
+#include "ararat/core/ararat_protected_media_host.h"
+#include "ararat/core/ararat_protected_media_record.h"
+#include "ararat/core/ararat_protected_media_sites.h"
+#include "ararat/core/ararat_protected_media_store.h"
+#include "ararat/core/ararat_protected_media_user_agent.h"
 #include "ararat/core/ararat_tab_history.h"
 #if defined(ARARAT_TOUCH_ID_CHECK)
 #include "ararat/core/ararat_touch_id_check.h"
@@ -27,6 +33,7 @@
 #include "ararat/core/ararat_window_host.h"
 #include "base/command_line.h"
 #include "base/files/file_util.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
@@ -40,6 +47,7 @@
 #include "chrome/browser/global_features.h"
 #include "chrome/browser/global_keyboard_shortcuts_mac.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
 #include "ararat/core/ararat_profile_deletion.h"
 #include "ararat/core/ararat_profile_access.h"
@@ -51,6 +59,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/common/chrome_paths.h"
+#include "components/keep_alive_registry/keep_alive_registry.h"
 #include "components/os_crypt/common/os_crypt_switches.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/navigation_handle.h"
@@ -68,6 +77,7 @@
 // 157 declares ChromeMain file-locally (chrome/app/chrome_main.cc:89-93) and
 // exports no header for it, so the entry file declares what it calls.
 extern "C" int ChromeMain(int argc, const char** argv);
+extern "C" const char* AraratEngineVersion();
 
 namespace {
 
@@ -111,6 +121,9 @@ void AddPasswordsNavigationThrottle(content::NavigationThrottleRegistry& registr
   if (registry.GetNavigationHandle().IsInMainFrame() ||
       AraratIsPasswordsURL(registry.GetNavigationHandle().GetURL())) {
     registry.AddThrottle(std::make_unique<PasswordsNavigationThrottle>(registry));
+  }
+  if (g_ararat_attach_web_contents_observers) {
+    ararat::AddProtectedMediaNavigationThrottle(registry);
   }
 }
 // AraratQuit is callable from anywhere, including before the browser's task
@@ -198,6 +211,12 @@ class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
       content::GetUIThreadTaskRunner({})->PostTask(
           FROM_HERE, base::BindOnce(&chrome::AttemptExit));
     }
+    ararat::AfterMediaRecovery(^{
+      StartApplication();
+    });
+  }
+
+  static void StartApplication() {
     if (g_ararat_callbacks.started) {
       g_ararat_callbacks.started(g_ararat_callbacks.ctx);
     }
@@ -233,7 +252,7 @@ class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
       observation_{&stock_observer_};
   // The guards ran in AraratMain before the engine started, so reaching here
   // means the run is a scratch one and the JSON line is the whole contract.
-  void RunCheck() {
+  static void RunCheck() {
     auto* command_line = base::CommandLine::ForCurrentProcess();
     const auto check = command_line->GetSwitchValueASCII("ararat-check");
     if (check == "safe-storage-seed" || check == "safe-storage-verify" ||
@@ -351,6 +370,7 @@ void CheckGuards(int argc, const char** argv) {
   std::string temp_dir = temp ? temp : "";
   while (!temp_dir.empty() && temp_dir.back() == '/') { temp_dir.pop_back(); }
   CheckWebStoreArguments(argc, argv, temp_dir);
+  ararat::CheckMediaStoreArguments(argc, argv, temp_dir);
   bool has_check = false;
   bool bare_check = false;
   bool check_started = false;
@@ -526,6 +546,7 @@ void CheckGuards(int argc, const char** argv) {
                       name == "safe-storage-denied" || name == "safe-storage-verify";
       browser_check = browser_check || name == "webstore-fixture" || name == "webstore-live";
       browser_check = browser_check || name == "profiledelete" || name == "copy-menu";
+      browser_check = browser_check || (name == "media-store" && ararat::MediaStoreCheckEnabled());
       g_check_tabs = name == "tabs";
       g_check_split = name == "split";
       g_check_transfer = name == "transfer" || name == "transfer-ext";
@@ -688,16 +709,20 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   bool reverse = false;
   bool webstore_fixture = false;
   bool webstore_live = false;
+  bool spotify_playback = g_ararat_callbacks.spotify_playback;
   for (int i = 1; i < argc; ++i) {
     if (!argv[i]) continue;
     if (strcmp(argv[i], "--") == 0) break;
     if (strcmp(argv[i], "--ararat-check=profiles") == 0) profiles = true;
+    if (ararat::MediaStoreCheckEnabled() &&
+        strcmp(argv[i], "--enable-features=AraratProtectedMedia") == 0)
+      spotify_playback = true;
     if (strcmp(argv[i], "--ararat-check=webstore-fixture") == 0) webstore_fixture = true;
     if (strcmp(argv[i], "--ararat-check=webstore-live") == 0) webstore_live = true;
     if (strncmp(argv[i], "--ararat-cross-window-reverse-check=", 36) == 0) reverse = true;
   }
   AraratInstallExtensionUpdateHooks(webstore_fixture, webstore_live);
-  g_trace_teardown = profiles && reverse;
+  g_trace_teardown = (profiles && reverse) || ararat::MediaStoreCheckEnabled();
   AraratInstallWindowFactory();
   AraratInstallPermissionPrompt();
   AraratInstallPasswordPrompt();
@@ -733,6 +758,18 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   // The hook is what the browser process adds; from here Chrome runs its own
   // path and our extra parts ride the stock client.
   g_ararat_add_browser_main_extra_parts = [](ChromeBrowserMainParts* parts) {
+    if (base::FeatureList::IsEnabled(ararat::kProtectedMedia)) {
+      g_ararat_attach_web_contents_observers = &ararat::AttachProtectedMediaUserAgent;
+      g_ararat_populate_frame_binders = &ararat::PopulateProtectedMediaBinders;
+      ararat::SetProtectedMediaPageFactory(
+          base::BindRepeating(&ararat::OpenMediaPage));
+      base::FilePath folder;
+      if (base::FeatureList::IsEnabled(ararat::kProtectedMediaRecord) &&
+          base::PathService::Get(chrome::DIR_USER_DATA, &folder)) {
+        ararat::ProtectedMediaRecord::Start(
+            folder.Append("protected-media-record.txt"), AraratEngineVersion());
+      }
+    }
     parts->AddParts(std::make_unique<AraratBrowserMainExtraParts>());
   };
   std::vector<const char*> browser_args(argv, argv + argc);
@@ -775,8 +812,10 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   //
   // Document PiP uses Chromium's standalone widget so opening it does not create a stock Browser.
   // The feature list is inserted before any `--` terminator so Chrome reads it as a switch.
-  browser_args.insert(browser_args.begin() + 1,
-                      "--enable-features=UniversalOptOut,UniversalOptOutSettings,GlobalPrivacyControlApi,DocumentPipStandaloneWindow,BrowserInitiatedAutomaticPictureInPicture");
+  const std::string enabled_features = ararat::MergeEnabledFeatures(
+      "UniversalOptOut,UniversalOptOutSettings,GlobalPrivacyControlApi,DocumentPipStandaloneWindow,BrowserInitiatedAutomaticPictureInPicture",
+      browser_args, spotify_playback);
+  browser_args.insert(browser_args.begin() + 1, enabled_features.c_str());
   bool has_no_startup_window = false;
   for (const char* arg : browser_args) {
     if (arg && strcmp(arg, "--") == 0) break;
@@ -881,6 +920,14 @@ __attribute__((visibility("default"))) NSUInteger AraratBrowserCount(void) {
 
 __attribute__((visibility("default"))) void AraratFinishSliceCheck(BOOL passed) {
   if (TraceTeardown()) std::fprintf(stderr, "ararat-teardown: finish entered passed=%d\n", passed);
+  if (ararat::MediaStoreCheckEnabled()) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+      if (!g_browser_process) return;
+      std::cerr << "ararat-teardown: trying=" << browser_shutdown::IsTryingToQuit()
+                << " shutdown=" << g_browser_process->IsShuttingDown()
+                << " " << *KeepAliveRegistry::GetInstance() << std::endl;
+    });
+  }
   g_slice_passed = passed;
   AraratQuit(AraratQuitCheck);
 }

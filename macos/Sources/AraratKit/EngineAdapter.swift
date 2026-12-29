@@ -230,6 +230,17 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     // U26e pass 4: the focused site snapshot, permission changes and captures. The engine
     // creates and rebinds its own PageInfo, so the app only reads and forwards.
     public var onSiteStateChanged: (@MainActor () -> Void)?
+    public var onPlaybackNotice: (@MainActor (String) -> Void)?
+
+    public func windowHost(_ host: any ARWindowHostAPI, spotifyPlayback status: String, forTab tab: any ARTabAPI) {
+        MainActor.assumeIsolated {
+            onSiteStateChanged?()
+            if let notice = SpotifyPlayback(rawValue: status)?.notice, let view = tab.view,
+               view.window === host.window(), !view.isHiddenOrHasHiddenAncestor {
+                onPlaybackNotice?(notice)
+            }
+        }
+    }
     public var onExtensionActionsChanged: (@MainActor () -> Void)?
     public var onSavedFaviconsChanged: (@MainActor (String, Set<String>) -> Void)?
 

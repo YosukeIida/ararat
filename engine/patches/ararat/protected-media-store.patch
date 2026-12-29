@@ -1,0 +1,40 @@
+diff --git a/chrome/browser/profiles/profiles_state.cc b/chrome/browser/profiles/profiles_state.cc
+--- a/chrome/browser/profiles/profiles_state.cc
++++ b/chrome/browser/profiles/profiles_state.cc
+@@ -106,6 +106,7 @@
+ }
+
+ void RegisterPrefs(PrefRegistrySimple* registry) {
++  registry->RegisterDictionaryPref("ararat.protected_media");
+   // Preferences about global profile information.
+   registry->RegisterStringPref(prefs::kProfileLastUsed, std::string());
+   registry->RegisterIntegerPref(prefs::kProfilesNumCreated, 1);
+diff --git a/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc b/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
+--- a/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
++++ b/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
+@@ -245,6 +245,11 @@
+
+ namespace constants = chrome_browsing_data_remover;
+
++void (*g_ararat_clear_media_licenses)(
++    Profile*, base::Time, base::Time,
++    const base::RepeatingCallback<bool(const GURL&)>&,
++    base::OnceCallback<void(bool)>) = nullptr;
++
+ namespace {
+
+ // Timeout after which the histogram for slow tasks is recorded.
+@@ -1260,6 +1265,13 @@
+   //////////////////////////////////////////////////////////////////////////////
+   // DATA_TYPE_MEDIA_LICENSES
+   if (remove_mask & content::BrowsingDataRemover::DATA_TYPE_MEDIA_LICENSES) {
++    if (g_ararat_clear_media_licenses) {
++      g_ararat_clear_media_licenses(
++          profile_, delete_begin, delete_end, filter,
++          CreateTaskCompletionCallback(
++              TracingDataType::kCdmLicenses,
++              content::BrowsingDataRemover::DATA_TYPE_MEDIA_LICENSES));
++    }
+     // TODO(jrummell): This UMA should be renamed to indicate it is for Media
+     // Licenses.
+     base::RecordAction(UserMetricsAction("ClearBrowsingData_ContentLicenses"));

@@ -1,0 +1,203 @@
+Reuses Compass, commit 647cb87e, BSD-3-Clause (third_party/compass/LICENSE):
+patches/media-filters-demuxer_manager.{h,cc}.patch.
+Copyright 2026 The Compass Authors.
+Changes: the factory holds the URL itself, so nothing keeps the data: URL here;
+it is given the reader of Chromium's own HLS demuxer, for a playlist in a blob: URL;
+no audio tracks are passed to the element. Ararat also supplies a callback
+to pause and release the previous HLS player in Blink on replacement.
+
+diff --git a/media/filters/demuxer_manager.h b/media/filters/demuxer_manager.h
+--- a/media/filters/demuxer_manager.h
++++ b/media/filters/demuxer_manager.h
+@@ -64,4 +64,5 @@
+ #if BUILDFLAG(ENABLE_HLS_DEMUXER)
+     virtual base::SequenceBound<HlsDataSourceProvider>
+     GetHlsDataSourceProvider() = 0;
++    virtual base::OnceClosure GetHlsPlayerReplacedCallback() = 0;
+ #endif  // BUILDFLAG(ENABLE_HLS_DEMUXER)
+@@ -142,6 +143,14 @@
+   bool IsLiveContent() const;
+   bool IsManifestDemuxerURL() const;
+ 
++  using EmbedderHlsDemuxerFactory =
++      base::RepeatingCallback<std::unique_ptr<Demuxer>(
++          Demuxer::EncryptedMediaInitDataCB,
++          base::OnceClosure,
++          base::SequenceBound<HlsDataSourceProvider>)>;
++  static void SetNextEmbedderHlsDemuxerFactory(
++      EmbedderHlsDemuxerFactory factory);
++
+  private:
+   // Demuxer creation and helper methods
+   std::unique_ptr<Demuxer> CreateChunkDemuxer();
+@@ -206,6 +215,7 @@
+   // Holds an optional demuxer that can be passed in at time of creation,
+   // which becomes the default demuxer to use.
+   std::unique_ptr<Demuxer> demuxer_override_;
++  EmbedderHlsDemuxerFactory embedder_hls_demuxer_factory_;
+ 
+ #if BUILDFLAG(ENABLE_HLS_DEMUXER)
+   bool hls_fallback_ = false;
+diff --git a/media/filters/demuxer_manager.cc b/media/filters/demuxer_manager.cc
+--- a/media/filters/demuxer_manager.cc
++++ b/media/filters/demuxer_manager.cc
+@@ -9,6 +9,7 @@
+ #include "base/feature_list.h"
+ #include "base/functional/callback.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/no_destructor.h"
+ #include "base/strings/string_util.h"
+ #include "base/task/bind_post_task.h"
+ #include "base/task/sequenced_task_runner.h"
+@@ -63,6 +64,11 @@
+ }
+ #endif
+ 
++DemuxerManager::EmbedderHlsDemuxerFactory& NextEmbedderHlsDemuxerFactory() {
++  static base::NoDestructor<DemuxerManager::EmbedderHlsDemuxerFactory> factory;
++  return *factory;
++}
++
+ }  // namespace
+ 
+ DemuxerManager::DemuxerManager(
+@@ -75,10 +81,18 @@
+       media_task_runner_(std::move(media_task_runner)),
+       media_log_(log->Clone()),
+       security_origin_(std::move(security_origin)),
+-      demuxer_override_(std::move(demuxer_override)) {
++      demuxer_override_(std::move(demuxer_override)),
++      embedder_hls_demuxer_factory_(
++          std::exchange(NextEmbedderHlsDemuxerFactory(), {})) {
+   DCHECK(client_);
+ }
+ 
++// static
++void DemuxerManager::SetNextEmbedderHlsDemuxerFactory(
++    EmbedderHlsDemuxerFactory factory) {
++  NextEmbedderHlsDemuxerFactory() = std::move(factory);
++}
++
+ DemuxerManager::~DemuxerManager() {
+   if (demuxer_override_) {
+     DemuxerType type = demuxer_override_->GetDemuxerType();
+@@ -251,6 +265,21 @@
+ #if BUILDFLAG(ENABLE_HLS_DEMUXER)
+   if (hls_fallback_ || IsManifestDemuxerURL()) {
+     std::unique_ptr<Demuxer> demuxer;
++    if (embedder_hls_demuxer_factory_) {
++      demuxer = embedder_hls_demuxer_factory_.Run(
++          base::BindPostTaskToCurrentDefault(
++              base::BindRepeating(&DemuxerManager::OnEncryptedMediaInitData,
++                                  weak_factory_.GetWeakPtr())),
++          client_->GetHlsPlayerReplacedCallback(),
++          client_->GetHlsDataSourceProvider());
++    }
++    if (demuxer) {
++      data_source_info_ = nullptr;
++      SetDemuxer(std::move(demuxer));
++      return std::move(on_demuxer_created)
++          .Run(demuxer_.get(), Pipeline::StartType::kNormal,
++               /*is_streaming=*/false, /*is_static=*/false);
++    }
+     std::tie(data_source_info_, demuxer) = CreateHlsDemuxer();
+     SetDemuxer(std::move(demuxer));
+     return std::move(on_demuxer_created)
+diff --git a/third_party/blink/renderer/platform/media/web_media_player_impl.h b/third_party/blink/renderer/platform/media/web_media_player_impl.h
+--- a/third_party/blink/renderer/platform/media/web_media_player_impl.h
++++ b/third_party/blink/renderer/platform/media/web_media_player_impl.h
+@@ -469,3 +469,4 @@
+   base::SequenceBound<media::HlsDataSourceProvider> GetHlsDataSourceProvider()
+       override;
++  base::OnceClosure GetHlsPlayerReplacedCallback() override;
+ #endif  // BUILDFLAG(ENABLE_HLS_DEMUXER)
+diff --git a/third_party/blink/renderer/platform/media/web_media_player_impl.cc b/third_party/blink/renderer/platform/media/web_media_player_impl.cc
+--- a/third_party/blink/renderer/platform/media/web_media_player_impl.cc
++++ b/third_party/blink/renderer/platform/media/web_media_player_impl.cc
+@@ -1769,3 +1769,13 @@
+
++base::OnceClosure WebMediaPlayerImpl::GetHlsPlayerReplacedCallback() {
++  return base::BindPostTaskToCurrentDefault(blink::BindOnce(
++      [](base::WeakPtr<WebMediaPlayerImpl> player) {
++        if (player && player->client_) {
++          player->client_->OnHlsPlayerReplaced();
++        }
++      },
++      weak_this_));
++}
++
+ base::SequenceBound<media::HlsDataSourceProvider>
+ WebMediaPlayerImpl::GetHlsDataSourceProvider() {
+diff --git a/third_party/blink/renderer/platform/media/media_player_client.h b/third_party/blink/renderer/platform/media/media_player_client.h
+--- a/third_party/blink/renderer/platform/media/media_player_client.h
++++ b/third_party/blink/renderer/platform/media/media_player_client.h
+@@ -131,3 +131,4 @@
+   // Request the player to pause playback.
+   virtual void PausePlayback(WebMediaPlayer::PauseReason) = 0;
++  virtual void OnHlsPlayerReplaced() {}
+
+diff --git a/third_party/blink/renderer/core/html/media/html_media_element.h b/third_party/blink/renderer/core/html/media/html_media_element.h
+--- a/third_party/blink/renderer/core/html/media/html_media_element.h
++++ b/third_party/blink/renderer/core/html/media/html_media_element.h
+@@ -639,3 +639,4 @@
+   void ResumePlayback() final;
+   void PausePlayback(WebMediaPlayer::PauseReason) final;
++  void OnHlsPlayerReplaced() final;
+   void DidPlayerStartPlaying() override;
+@@ -906,3 +907,4 @@
+     kWaitingForStopDelayingLoadEventTask,
++    kWaitingForHlsPlay,
+     // The load is the deferred, and waiting for a triggering event.
+     kWaitingForTrigger,
+@@ -950,2 +952,3 @@
+   bool seeking_ : 1 = false;
++  bool has_hls_resume_position_ : 1 = false;
+   bool show_poster_flag_ : 1 = true;
+diff --git a/third_party/blink/renderer/core/html/media/html_media_element.cc b/third_party/blink/renderer/core/html/media/html_media_element.cc
+--- a/third_party/blink/renderer/core/html/media/html_media_element.cc
++++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
+@@ -1923,3 +1923,9 @@
+ void HTMLMediaElement::StartDeferredLoad() {
++  if (deferred_load_state_ == kWaitingForHlsPlay) {
++    if (paused_) {
++      return;
++    }
++    deferred_load_state_ = kWaitingForTrigger;
++  }
+   if (deferred_load_state_ == kWaitingForTrigger) {
+     ExecuteDeferredLoad();
+@@ -2534,3 +2540,4 @@
+       jumped = true;
+     }
++    has_hls_resume_position_ = false;
+     default_playback_start_position_ = 0;
+@@ -4875,2 +4882,6 @@
+ void HTMLMediaElement::ResetMediaPlayerAndMediaSource() {
++  if (has_hls_resume_position_) {
++    default_playback_start_position_ = 0;
++    has_hls_resume_position_ = false;
++  }
+   CloseMediaSource();
+@@ -5300,3 +5311,22 @@
+
++void HTMLMediaElement::OnHlsPlayerReplaced() {
++  PauseInternal(WebMediaPlayer::PauseReason::kPauseRequestedInternally);
++  const double position = EndedPlayback() ? 0 : currentTime();
++  SetSeeking(false);
++  StopPeriodicTimers();
++  ForgetResourceSpecificTracks();
++  ResetMediaPlayerAndMediaSource();
++  SetOfficialPlaybackPosition(0);
++  default_playback_start_position_ = position;
++  has_hls_resume_position_ = true;
++  ready_state_ = kHaveNothing;
++  ready_state_maximum_ = kHaveNothing;
++  have_fired_loaded_data_ = false;
++  GetCueTimeline().OnReadyStateReset();
++  SetShouldDelayLoadEvent(false);
++  SetNetworkState(kNetworkIdle);
++  deferred_load_state_ = kWaitingForHlsPlay;
++}
++
+ void HTMLMediaElement::PausePlayback(WebMediaPlayer::PauseReason pause_reason) {
+   return PauseInternal(pause_reason);
