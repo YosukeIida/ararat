@@ -1114,6 +1114,10 @@ impl WorkspaceStore {
         self.store.flush().map_err(Into::into)
     }
 
+    pub fn is_in_today(&self, item: String) -> bool {
+        self.workspace.lock().unwrap().is_in_today(&item)
+    }
+
     pub fn session_storage_rows(&self, directory: String) -> HashMap<String, String> {
         if self.private { return HashMap::new(); }
         let ws = self.workspace.lock().unwrap();
@@ -3281,6 +3285,20 @@ mod tests {
         assert!(store.replace_web_store_extensions("Default".into(), vec![]).is_err());
         assert!(store.drop_web_store_extensions("Default".into()).is_err());
         assert!(store.web_store_extensions("Default".into()).is_empty());
+    }
+
+    #[test]
+    fn navigation_follows_the_current_list_after_pinning_and_unpinning() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = WorkspaceStore::open(temp.path().join("workspace.sqlite").to_string_lossy().into_owned()).unwrap();
+        let snapshot = store.create_space("one".into(), "Work".into(), "work".into()).unwrap();
+        let space = &snapshot.spaces[0];
+        let item = store.create_tab("one".into(), "https://example.test/".into()).unwrap().selected_id.unwrap();
+        assert!(store.is_in_today(item.clone()));
+        store.move_item("one".into(), item.clone(), space.pinned_id.clone(), 0, false).unwrap();
+        assert!(!store.is_in_today(item.clone()));
+        store.move_item("one".into(), item.clone(), space.today_id.clone(), 0, false).unwrap();
+        assert!(store.is_in_today(item));
     }
 
     #[test]
