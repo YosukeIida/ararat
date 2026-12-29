@@ -511,33 +511,36 @@ extension WorkspaceAdapter {
         return parts.string
     }
 
-    @MainActor public func edit(_ edit: SidebarItemEdit, completion: @escaping Completion<WorkspaceSnapshot>) {
-        let operation: @Sendable (WorkspaceStore, String) throws -> WorkspaceSnapshot
-        switch edit {
-        case let .duplicate(id):
-            completion(Result {
-                let copy = try queue.sync { try opened().duplicateItem(windowId: windowID, id: id) }
-                session.duplicateSessionStorage(copy.tabs, window: windowID)
-                return copy.snapshot
-            })
-            return
-        case let .createFolder(id, container, index):
-            operation = { try $0.createFolder(windowId: $1, id: id, name: "Untitled", container: container, index: UInt32(index), wrapping: []) }
-        case let .rename(id, title, folder):
-            operation = { store, window in
-                if folder { return try store.renameFolder(windowId: window, id: id, name: title) }
-                return try store.renameTab(windowId: window, id: id, title: title)
+    public func edit(_ edit: SidebarItemEdit, completion: @escaping Completion<WorkspaceSnapshot>) {
+        if case let .duplicate(id) = edit {
+            enqueue({ try self.opened().duplicateItem(windowId: self.windowID, id: id) }) { result in
+                completion(result.flatMap { copy in
+                    self.session.duplicateSessionStorage(copy.tabs, window: self.windowID)
+                    return Result { try self.queue.sync { try self.opened().snapshot(windowId: self.windowID) } }
+                })
             }
-        case let .setPinnedURL(id, url):
-            operation = { try $0.setTabUrl(windowId: $1, id: id, url: url) }
-        case let .collapse(id, collapsed):
-            operation = { try $0.setFolderCollapsed(windowId: $1, id: id, collapsed: collapsed) }
-        case let .deleteFolder(id):
-            operation = { try $0.deleteFolder(windowId: $1, id: id) }
-        case let .collapseSection(spaceID, collapsed):
-            operation = { try $0.setSectionCollapsed(windowId: $1, spaceId: spaceID, collapsed: collapsed) }
+            return
         }
-        enqueueEdit({ try operation(self.opened(), self.windowID) }, completion: completion)
+        enqueueEdit({
+            let store = try self.opened()
+            switch edit {
+            case let .duplicate(id):
+                return try store.duplicateItem(windowId: self.windowID, id: id).snapshot
+            case let .createFolder(id, container, index):
+                return try store.createFolder(windowId: self.windowID, id: id, name: "Untitled", container: container, index: UInt32(index), wrapping: [])
+            case let .rename(id, title, folder):
+                if folder { return try store.renameFolder(windowId: self.windowID, id: id, name: title) }
+                return try store.renameTab(windowId: self.windowID, id: id, title: title)
+            case let .setPinnedURL(id, url):
+                return try store.setTabUrl(windowId: self.windowID, id: id, url: url)
+            case let .collapse(id, collapsed):
+                return try store.setFolderCollapsed(windowId: self.windowID, id: id, collapsed: collapsed)
+            case let .deleteFolder(id):
+                return try store.deleteFolder(windowId: self.windowID, id: id)
+            case let .collapseSection(spaceID, collapsed):
+                return try store.setSectionCollapsed(windowId: self.windowID, spaceId: spaceID, collapsed: collapsed)
+            }
+        }, completion: completion)
     }
 }
 
