@@ -1,9 +1,10 @@
 ---
 id: TASK-229
 title: 同期の修復で直せない，まれな壊れ方の残り
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T19:32:21Z'
+updated_date: '2026-12-29T22:30:44Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,3 +21,9 @@ TASK-146 の設計とレビュー（reports/local-damage-repair-review-final.txt
 <!-- AC:BEGIN -->
 - [ ] #1 それぞれ，画面の操作で戻れるか，戻れない理由と案内が画面に出る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-30: 調査（reports/repair-leftovers-final.txt）．5 件とも条件つきで残っている．3（Clear Archive の待ちと image の破損）は診断の結果を失う所だけを直す（worker repair-clear-archive）．2 のうち起動できない場合は別の task にした．1 と 5 は，鍵か未送信の操作を消す修復を出す条件が増えるので，直す時は別の系統のレビューを通す．4 は案内だけで足りる（読めない計画を強制で取り消すと，登録済みの鍵を失いうる）．起きる頻度は分かっていない
+<!-- SECTION:NOTES:END -->
