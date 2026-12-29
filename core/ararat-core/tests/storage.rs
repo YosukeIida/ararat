@@ -474,8 +474,9 @@ fn current_workspace_opens_without_a_temporary_directory() {
     const CHILD: &str = "ARARAT_NO_TEMP_DB";
     if let Some(path) = std::env::var_os(CHILD) {
         assert!(tempfile::tempdir().is_err());
-        let (_, workspace) = Store::open(std::path::Path::new(&path)).unwrap();
-        assert!(workspace.items.contains_key("tab-spec"));
+        let path = std::path::Path::new(&path);
+        assert!(Store::open(path).unwrap().1.items.contains_key("tab-spec"));
+        assert!(Store::open_browser(path, false).unwrap().1.items.contains_key("tab-spec"));
         return;
     }
 
@@ -518,8 +519,8 @@ fn current_workspace_reopens_while_another_connection_commits() {
         });
         for _ in 0..12 {
             next.recv().unwrap();
-            let (_, workspace) = Store::open(&path).unwrap();
-            assert!(workspace.items.contains_key("tab-spec"));
+            assert!(Store::open(&path).unwrap().1.items.contains_key("tab-spec"));
+            assert!(Store::open_browser(&path, false).unwrap().1.items.contains_key("tab-spec"));
         }
     });
 }
