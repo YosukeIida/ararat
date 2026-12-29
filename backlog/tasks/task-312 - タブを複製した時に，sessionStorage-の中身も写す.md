@@ -1,7 +1,7 @@
 ---
 id: TASK-312
 title: タブを複製した時に，sessionStorage の中身も写す
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-28T16:07:52Z'
 labels: []
