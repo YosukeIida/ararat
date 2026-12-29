@@ -475,7 +475,7 @@ fn deleted_items(state: &super::merge::State) -> BTreeSet<String> {
     }).collect()
 }
 
-pub(super) fn cleanup_removed_items(
+pub(super) fn cleanup_item_state_after_merge(
     tx: &Transaction<'_>,
     before: &Workspace,
     state: &super::merge::State,
@@ -531,7 +531,7 @@ mod purge_tests {
         let id = before.selected("w").unwrap().to_owned();
         let mut after = before.clone();
         change(&mut after, &id);
-        cleanup_removed_items(&tx, &before, &State::default(), &BTreeSet::new(), BTreeSet::new(), &mut after).unwrap();
+        cleanup_item_state_after_merge(&tx, &before, &State::default(), &BTreeSet::new(), BTreeSet::new(), &mut after).unwrap();
         let count: i64 = tx.query_row("SELECT count(*) FROM records WHERE kind='history_purge'", [], |row| row.get(0)).unwrap();
         assert_eq!(count, 1);
         assert!(after.history_purges.values().any(|(profile, item, cutoff)|
@@ -622,7 +622,7 @@ mod purge_tests {
                 assert!(!deleted_items(&state).contains(id));
             }
             let mut result = after.clone();
-            cleanup_removed_items(&tx, &before, &state, &local_keys(&tx).unwrap(), BTreeSet::new(), &mut result).unwrap();
+            cleanup_item_state_after_merge(&tx, &before, &state, &local_keys(&tx).unwrap(), BTreeSet::new(), &mut result).unwrap();
             assert!(result.history_purges.is_empty());
         }
     }

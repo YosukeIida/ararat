@@ -49,6 +49,7 @@ class TabHistory {
   std::map<std::string, SessionAreas> areas_;
 };
 SessionRows RestorableRows(const std::string& profile);
+void CheckDeletionBarrier(std::string profile, base::OnceCallback<void(bool)> reply);
 void StartHistoryWatcher();
 
 class Writer : public content::WebContentsObserver {

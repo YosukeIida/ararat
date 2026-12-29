@@ -351,14 +351,15 @@ impl saved::Writer for CancelWithPin<'_> {
         let tx = Transaction::new_unchecked(self.0, TransactionBehavior::Immediate)?;
         let (_, current) = creator::newer_recovery_pin(&tx, self.1)?.ok_or_else(uncertain)?;
         if current != self.2 {
-            return Err(uncertain());
+            return Err(invalid("This Mac’s sync data changed. Try Cancel Recovery again."));
         }
         Ok(tx)
     }
 }
 
-enum Cancellation {
+pub enum Cancellation {
     Newer(Device),
+    Restored,
     Active,
     Refreshable,
     Review,
@@ -579,11 +580,7 @@ impl RecoveryPlan {
     }
 
     pub fn can_cancel(&self, store: &Store, keys: &DeviceKeys) -> bool {
-        matches!(self.check_cancel(store, keys), Ok(Cancellation::Active | Cancellation::Refreshable | Cancellation::Newer(_)))
-    }
-
-    pub fn review_before_cancel(&self, store: &Store, keys: &DeviceKeys) -> bool {
-        matches!(self.check_cancel(store, keys), Ok(Cancellation::Review))
+        matches!(self.check_cancel(store, keys), Ok(Cancellation::Active | Cancellation::Refreshable | Cancellation::Newer(_) | Cancellation::Restored))
     }
 
     fn late_add(&self, job: &Job, seal: Device) -> bool {
@@ -629,7 +626,19 @@ impl RecoveryPlan {
         }
     }
 
-    fn check_cancel(&self, store: &Store, keys: &DeviceKeys) -> Result<Cancellation> {
+    fn restored_anchor(&self, db: &Connection, pins: &dyn PinStorage, error: &StoreError) -> Result<Option<Vec<u8>>> {
+        if error.0 != "Recovery already installed" || pins.read()?.is_some()
+            || db.query_row("SELECT EXISTS(SELECT 1 FROM sync_retirement)", [], |r| r.get::<_, bool>(0))? {
+            return Ok(None);
+        }
+        let (image, anchor) = creator::installed_image(db)?;
+        if image.pin.stored.local == self.device || Record::recovery(db, true)?.pending() {
+            return Err(uncertain());
+        }
+        Ok(Some(anchor))
+    }
+
+    pub fn check_cancel(&self, store: &Store, keys: &DeviceKeys) -> Result<Cancellation> {
         store.with_replica_connection(|db, pins| {
             schema(db)?;
             let prior = match creator::admission_prior(db, pins, store.retirement(), true) {
@@ -637,6 +646,9 @@ impl RecoveryPlan {
                     let (image, _) = creator::newer_recovery_pin(db, pins)?.ok_or(e)?;
                     self.newer_record(db, keys, &image)?;
                     return Ok(Cancellation::Newer(image.pin.stored.local));
+                }
+                Err(e) if self.restored_anchor(db, pins, &e)?.is_some() && keys.candidate()?.id == self.device => {
+                    return Ok(Cancellation::Restored);
                 }
                 other => other?,
             };
@@ -667,7 +679,10 @@ impl RecoveryPlan {
         })?;
         store.with_replica_connection(|db, pins| {
             let pending = Pending(db, pins, store.retirement());
-            let prior = creator::admission_prior(db, pins, store.retirement(), true)?;
+            let prior = match creator::admission_prior(db, pins, store.retirement(), true) {
+                Err(e) if self.restored_anchor(db, pins, &e)?.is_some() => return Ok(()),
+                other => other?,
+            };
             if prior.as_ref().is_some_and(|image| image.pin.stored.local == self.device) {
                 return Err(invalid("Recovery already installed"));
             }
@@ -737,16 +752,19 @@ impl RecoveryPlan {
                 }
                 return Ok(RecoveryStep::Review);
             }
-            let restore = if saved_epoch.is_some() && prior.as_ref().is_err_and(|e| e.0 == "Recovery already installed")
-                && pins.read()?.is_none() && !db.query_row("SELECT EXISTS(SELECT 1 FROM sync_retirement)", [], |r| r.get::<_, bool>(0))? {
-                Some(creator::installed_image(db)?.1)
-            } else { None };
+            let restore = match &prior {
+                Err(e) => self.restored_anchor(db, pins, e)?,
+                Ok(_) => None,
+            };
             let rejoin = restore.is_some() || prior.is_ok_and(|r| r.is_some());
             let mut record = Record::recovery(db, rejoin)?;
             let client = &client.for_recovery_cancel();
-            if restore.is_some() {
-                if record.pending() { return Err(uncertain()); }
-            } else if !record.pending() {
+            if restore.is_some() && saved_epoch.is_none() {
+                client.verify_retirement(operator)?;
+                *retired = true;
+                return Ok(RecoveryStep::Review);
+            }
+            if restore.is_none() && !record.pending() {
                 saved::Writer::transaction(&pending)?.rollback()?;
                 if !rejoin && !cancel {
                     let notice = client.verify_retirement(operator);
@@ -1158,6 +1176,16 @@ fn recovery_requires_both_empty_before_install() -> Result<()> {
 }
 
 #[test]
+fn restored_member_cannot_cancel_its_own_or_another_pending_recovery() -> Result<()> {
+    recovery_restart("restored_conflict")
+}
+
+#[test]
+fn restored_member_can_cancel_after_verified_retirement() -> Result<()> {
+    recovery_restart("restored_retired")
+}
+
+#[test]
 fn restored_member_requires_confirmed_join_before_rebuilding_recovery() -> Result<()> {
     recovery_restart("restored_member")
 }
@@ -1215,6 +1243,11 @@ fn retirement_on_a_mac_without_sync_data() -> Result<()> {
 #[test]
 fn cancellation_requires_signed_evidence_after_relaunch() -> Result<()> {
     recovery_restart("matrix")
+}
+
+#[test]
+fn failed_cancel_on_restored_member_allows_resuming_the_original_check() -> Result<()> {
+    recovery_restart("restored_cancel")
 }
 
 #[test]
@@ -1324,6 +1357,28 @@ fn recovery_restart(case: &str) -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let pins = Arc::new(Pins::default());
     let open = || Store::open_pinned(&dir.path().join("w.sqlite"), None, pins.clone());
+    if case == "restored_conflict" {
+        open().unwrap().0.with_replica_connection(|db, _| ack_test::install(db, &Pins::default()))?;
+        let store = open().unwrap().0;
+        assert!(plan.can_cancel(&store, &keys));
+        let mut local = DeviceKeys::generate()?;
+        *local.signing = [45; 32];
+        plan.device = local.candidate()?.id;
+        assert!(!plan.can_cancel(&store, &local));
+        plan.device = candidate.id;
+        store.remember_missing_keys(epoch.roster(), &[g.roster.clone()])?;
+        store.with_replica_connection(|db, pins| {
+            Record::recovery(db, true)?.save(&Pending(db, pins, None), &local.signing, &job, true)?;
+            db.execute("DELETE FROM sync_retirement", [])?;
+            Ok(())
+        })?;
+        assert!(!plan.can_cancel(&store, &keys));
+        store.with_replica_connection(|db, _| {
+            assert!(Record::recovery(db, true)?.pending());
+            Ok(())
+        })?;
+        return Ok(());
+    }
     if case == "restored_member" {
         open().unwrap().0.with_replica_connection(|db, _| ack_test::install(db, &Pins::default()))?;
         let resume = |epoch| plan.advance_with(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator),
@@ -1344,7 +1399,7 @@ fn recovery_restart(case: &str) -> Result<()> {
         }
         return Ok(());
     }
-    let returned = matches!(case, "returned" | "cleared" | "matrix") || case.starts_with("newer");
+    let returned = matches!(case, "restored_cancel" | "returned" | "cleared" | "matrix") || case.starts_with("newer");
     let prior_group = if case == "newer_conflict" { epoch.group() } else { [42; 16] };
     let old = Pins::default();
     if returned {
@@ -1358,6 +1413,7 @@ fn recovery_restart(case: &str) -> Result<()> {
     }
     open().unwrap().0.with_replica_connection(|db, pins| {
         schema(db)?;
+        if case == "restored_retired" { return ack_test::install(db, &Pins::default()); }
         Record::recovery(db, returned)?.save(&Pending(db, pins, None), &keys.signing, &job, true)
     })?;
     if case == "newer" {
@@ -1381,7 +1437,7 @@ fn recovery_restart(case: &str) -> Result<()> {
         }
         return Ok(());
     }
-    if case.starts_with("newer_") || matches!(case, "matrix" | "fresh" | "other_key" | "old_plan") {
+    if case.starts_with("newer_") || matches!(case, "matrix" | "fresh" | "restored_cancel" | "restored_retired" | "other_key" | "old_plan") {
         let rejoin = returned;
         use crate::sync::membership::{OperatorAction, OperatorStatement};
         struct Changed(&'static str, Value, std::cell::Cell<bool>);
@@ -1411,6 +1467,46 @@ fn recovery_restart(case: &str) -> Result<()> {
         job.approval = Some(plan.approval);
         let public = crypto::public_key(&operator);
         let another = DeviceKeys::generate()?;
+        if case == "restored_cancel" {
+            plan.approval = [1; 32];
+            let (restored, _) = Store::open_pinned(&dir.path().join("before.sqlite"), None, pins.clone()).unwrap();
+            restored.with_replica_connection(|db, _| ack_test::install(db, &Pins::default()))?;
+            assert!(plan.can_cancel(&restored, &keys));
+            assert!(matches!(plan.check_cancel(&restored, &keys)?, Cancellation::Restored));
+            for response in ["absent", "offline"] {
+                let changed = Changed(response, Value::Null, false.into());
+                let relay = Client::new(&changed, origin, epoch.group(), generation, keys.signing.clone())?;
+                assert!(plan.advance_with(&restored, &relay, &keys, &public, dir.path(),
+                    true, None, None, &mut false, |_| panic!()).is_err());
+            }
+            let resumed = plan.advance(&open().unwrap().0, &client, &keys, &public, dir.path())?;
+            assert!(matches!(resumed, RecoveryStep::Joined(_)));
+            return Ok(());
+        }
+        if case == "restored_retired" {
+            let notice = OperatorStatement {
+                kind: OperatorAction::Retire, origin: origin.into(), generation, group: epoch.group(), roster: None,
+            };
+            for valid in [false, true] {
+                let signature = notice.sign(if valid { &operator } else { &[0; 32] });
+                let changed = Changed("published", array([notice.value(), bytes(signature)]), false.into());
+                let client = Client::new(&changed, origin, epoch.group(), generation, keys.signing.clone())?;
+                let mut retired = false;
+                let result = plan.advance_with(&open().unwrap().0, &client, &keys, &public,
+                    dir.path(), false, Some(1), None, &mut retired, |_| panic!());
+                if valid {
+                    assert!(matches!(result?, RecoveryStep::Review) && retired);
+                    assert!(plan.can_cancel(&open().unwrap().0, &keys));
+                } else {
+                    assert!(result.is_err() && !retired);
+                }
+                let cancel = plan.advance_with(&open().unwrap().0, &client, &keys, &public,
+                    dir.path(), true, None, None, &mut false, |_| panic!());
+                assert_eq!(matches!(cancel, Ok(RecoveryStep::Review)), valid);
+                assert!(pins.read()?.is_none());
+            }
+            return Ok(());
+        }
         if matches!(case, "other_key" | "old_plan") {
             job.tip = [9; 32];
             let signer = if case == "other_key" { &another.signing } else { &keys.signing };
@@ -1496,7 +1592,7 @@ fn recovery_restart(case: &str) -> Result<()> {
                     self.1.execute(request)
                 }
             }
-            assert!(cancel(&AdvancePin(&pins, &advanced)).is_err());
+            assert!(cancel(&AdvancePin(&pins, &advanced)).err().unwrap().0.contains("Try Cancel Recovery again"));
             assert!(pending()?);
             let newer = pins.read()?;
             assert_ne!(newer.as_deref(), Some(raw.as_slice()));

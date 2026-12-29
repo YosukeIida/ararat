@@ -3,6 +3,7 @@ import Foundation
 enum HarnessCommand {
     case archiveDelete(String), archiveSearch(String), createSpace(String), library(Bool), restore(String)
     case quit, space(Int), select(String), close(String), state, width, resetWidth, sidebar, toggleSidebar
+    case settingsShot(String)
     case invalid(String)
 
     static func parse(_ line: String) -> Self {
@@ -30,6 +31,8 @@ enum HarnessCommand {
             guard let single else { return usage("select <id>") }; return .select(single)
         case "close":
             guard let single else { return usage("close <id>") }; return .close(single)
+        case "settings-shot":
+            guard let argument, !argument.isEmpty else { return usage("settings-shot <directory>") }; return .settingsShot(argument)
         case "quit": return noArguments(.quit)
         case "state": return noArguments(.state)
         case "width": return noArguments(.width)

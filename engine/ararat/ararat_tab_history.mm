@@ -262,7 +262,7 @@ class HistoryWatcher : public history::HistoryServiceObserver, public ProfileMan
           [](base::WeakPtr<Profile> profile, std::string directory, uint64_t epoch, std::optional<StorageIds> ids) {
             if (!ids || !profile || AraratProfileBlocked(base::FilePath(directory))) return;
             auto& tabs = TabHistory::Get();
-            if (!tabs.Allows(directory, epoch)) ids->clear();
+            if (!tabs.Allows(directory, epoch)) ids->by_item.clear();
             tabs.Areas(directory).Restore(profile.get(), *ids);
           }, profile->GetWeakPtr(), directory, tabs.Epoch(directory)));
     }

@@ -15,7 +15,12 @@
 namespace ararat::tab_history {
 
 using SessionRows = std::map<std::string, std::string>;
-using StorageIds = std::map<std::string, std::pair<std::string, uint64_t>>;
+
+struct StorageIds {
+  std::map<std::string, std::pair<std::string, uint64_t>> by_item;
+  bool complete = true;
+  bool operator==(const StorageIds&) const = default;
+};
 
 struct Restore {
   std::vector<sessions::SerializedNavigationEntry> entries;
@@ -53,7 +58,7 @@ class Files {
 
  private:
   std::optional<Restore> Load(const std::string& profile, const std::string& item,
-                              const std::string& row_url, bool prune);
+                              const std::string& row_url, bool prune, bool& readable);
   base::FilePath ProfilePath(const std::string& profile) const;
   base::FilePath HistoryPath(const std::string& profile, const std::string& item) const;
   base::FilePath user_data_;

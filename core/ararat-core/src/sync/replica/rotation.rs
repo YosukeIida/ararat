@@ -231,7 +231,7 @@ impl RotationPayload {
 mod saved;
 #[path = "recovery_commit.rs"]
 mod recovery_commit;
-pub use recovery_commit::{RecoveryPlan, RecoveryStep, Recovered};
+pub use recovery_commit::{Cancellation, RecoveryPlan, RecoveryStep, Recovered};
 pub use saved::RotationStatus;
 use saved::{Job, JobBody, Phase, Record};
 

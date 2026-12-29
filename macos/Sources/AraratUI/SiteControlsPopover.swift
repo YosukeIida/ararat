@@ -400,8 +400,10 @@ final class SiteControlsContent: NSView {
             height += view.fittingSize.height
         }
         height += Self.padding + Self.gap + Self.footerHeight
-        return NSSize(width: Self.width, height: ceil(height / 8) * 8)
+        return NSSize(width: Self.width, height: Self.gridHeight(height))
     }
+
+    private static func gridHeight(_ height: CGFloat) -> CGFloat { ceil(height / 8) * 8 }
 
     private func clearStack() {
         for view in stack.arrangedSubviews {
@@ -430,6 +432,7 @@ final class SiteControlsContent: NSView {
         let heading = NSTextField(labelWithString: title)
         heading.font = .systemFont(ofSize: 11, weight: .medium)
         heading.textColor = .secondaryLabelColor
+        heading.heightAnchor.constraint(equalToConstant: Self.gridHeight(heading.intrinsicContentSize.height)).isActive = true
         section.addArrangedSubview(heading)
         section.widthAnchor.constraint(equalToConstant: Self.width - Self.padding * 2).isActive = true
         stack.addArrangedSubview(section)
@@ -526,9 +529,10 @@ final class SiteControlsContent: NSView {
         let line = NSView()
         let icon = NSImageView(image: NSImage(systemSymbolName: row.iconName, accessibilityDescription: row.displayName) ?? NSImage())
         icon.contentTintColor = .secondaryLabelColor
-        let label = NSTextField(labelWithString: row.displayName)
+        let popupWidth: CGFloat = 108
+        let label = NSTextField(wrappingLabelWithString: row.displayName)
         label.font = .systemFont(ofSize: 13)
-        label.lineBreakMode = .byTruncatingTail
+        label.preferredMaxLayoutWidth = Self.width - 2 * Self.padding - 16 - 2 * 8 - popupWidth
         let control: NSView
         if row.isReadOnly || row.allowed.isEmpty {
             let value = NSTextField(labelWithString: row.current?.title ?? "Unsupported")
@@ -580,7 +584,7 @@ final class SiteControlsContent: NSView {
             } else {
                 popup.selectItem(at: 0)
             }
-            popup.widthAnchor.constraint(equalToConstant: 108).isActive = true
+            popup.widthAnchor.constraint(equalToConstant: popupWidth).isActive = true
             popup.heightAnchor.constraint(equalToConstant: Self.rowHeight).isActive = true
             permissionPopups.append(popup)
             control = popup
@@ -592,7 +596,8 @@ final class SiteControlsContent: NSView {
         line.addSubview(label)
         line.addSubview(control)
         NSLayoutConstraint.activate([
-            line.heightAnchor.constraint(equalToConstant: Self.rowHeight),
+            line.widthAnchor.constraint(equalToConstant: Self.width - 2 * Self.padding),
+            line.heightAnchor.constraint(equalToConstant: max(Self.rowHeight, Self.gridHeight(label.intrinsicContentSize.height))),
             icon.leadingAnchor.constraint(equalTo: line.leadingAnchor),
             icon.centerYAnchor.constraint(equalTo: line.centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 16),

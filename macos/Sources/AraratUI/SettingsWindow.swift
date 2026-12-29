@@ -510,6 +510,7 @@ enum SettingsColor {
     static let card = grey(247, 46)
     static let selected = grey(215, 61)
     static let search = grey(236, 71)
+    static let searchPrompt = grey(80, 208)
     static let capsule = grey(240, 67)
     static let foreground = grey(35, 235)
     /// The hairline between a grouped card's rows (`--sep` on the boards).
@@ -538,13 +539,33 @@ struct SettingsSpaceIconTile: View {
     }
 }
 
+private struct SettingsSearchField: View {
+    @Binding var text: String
+    @FocusState private var focused: Bool
+    @State private var composing = false
+
+    var body: some View {
+        TextField("Search", text: $text, prompt: Text(verbatim: "")).textFieldStyle(.plain).focused($focused)
+            .onReceive(NotificationCenter.default.publisher(for: NSText.didChangeNotification)) { note in
+                let editor = note.object as? NSTextView
+                composing = editor?.hasMarkedText() == true && editor?.string.isEmpty == false
+            }
+            .overlay(alignment: .leading) {
+                if text.isEmpty && !(focused && composing) {
+                    Text("Search").foregroundStyle(SettingsColor.searchPrompt)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+    }
+}
+
 private struct SettingsRail: View {
     @ObservedObject var model: SettingsModel
     var body: some View {
         VStack(spacing: 8) {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(SettingsColor.foreground.opacity(0.6))
-                TextField("Search", text: $model.query).textFieldStyle(.plain).accessibilityLabel("Search settings")
+                SettingsSearchField(text: $model.query).accessibilityLabel("Search settings")
                     // The result list's keyboard model (D7): arrows move the selection, Return opens
                     // it. A text field would otherwise use the arrows for the caret.
                     .onKeyPress(.upArrow) { _ = model.handleSearchKey(.up); return .handled }
@@ -1046,7 +1067,7 @@ private struct SettingsShortcutsSection: View {
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Search", text: $model.shortcutQuery).textFieldStyle(.plain).accessibilityLabel("Search shortcuts")
+                    SettingsSearchField(text: $model.shortcutQuery).accessibilityLabel("Search shortcuts")
                 }
                 .padding(.horizontal, 10).frame(height: 30).background(SettingsColor.capsule, in: Capsule())
                 filterButton

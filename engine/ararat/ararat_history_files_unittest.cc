@@ -10,6 +10,7 @@
 #include "base/pickle.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/task_environment.h"
+#include "base/time/time.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace ararat::tab_history {
@@ -80,7 +81,7 @@ TEST_F(HistoryFilesTest, SessionStorageIsLocalToProfileAndItem) {
   Files reopened(temp_.GetPath());
   EXPECT_EQ(StorageIds(), reopened.SessionIds("Profile 1", rows));
   EXPECT_EQ(StorageIds(), reopened.SessionIds("Default", {{"tab", "https://other.test/"}}));
-  StorageIds expected{{"tab", {saved.storage_id, 9}}};
+  StorageIds expected{{{"tab", {saved.storage_id, 9}}}};
   EXPECT_EQ(expected, reopened.SessionIds("Default", rows));
   EXPECT_TRUE(reopened.Read("Default", "old", saved.url));
   EXPECT_TRUE(reopened.Read("Default", "bad", saved.url));
@@ -154,6 +155,19 @@ TEST_F(HistoryFilesTest, PurgePreservesNewerAdmissionAndRemovesOlder) {
   EXPECT_TRUE(files.Purge("Default", "item", 11));
 }
 
+TEST_F(HistoryFilesTest, PurgeSucceedsOnlyAfterUnreadableHistoryIsRemoved) {
+  Files files(temp_.GetPath());
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 1, History()));
+  auto tab = Path("Default", "tab");
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0000));
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab.DirName(), 0500));
+  EXPECT_FALSE(files.Purge("Default", "tab", 2));
+  EXPECT_TRUE(base::PathExists(tab));
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab.DirName(), 0700));
+  EXPECT_TRUE(files.Purge("Default", "tab", 2));
+  EXPECT_FALSE(base::PathExists(tab));
+}
+
 TEST_F(HistoryFilesTest, PurgeDoesNotDependOnRemovingUnrelatedStrayFiles) {
   Files original(temp_.GetPath());
   auto generation = original.Ensure("Default");
@@ -164,10 +178,112 @@ TEST_F(HistoryFilesTest, PurgeDoesNotDependOnRemovingUnrelatedStrayFiles) {
   ASSERT_TRUE(base::WriteFile(stray.AppendASCII("child"), "x"));
   ASSERT_TRUE(base::SetPosixFilePermissions(stray, 0500));
   Files reopened(temp_.GetPath());
-  EXPECT_EQ(std::nullopt, reopened.SessionIds("Default", {{"item", History().url}}));
   EXPECT_TRUE(reopened.Purge("Default", "item", 2));
   EXPECT_FALSE(base::PathExists(Path("Default", "item")));
   EXPECT_TRUE(base::SetPosixFilePermissions(stray, 0700));
+}
+
+TEST_F(HistoryFilesTest, UndeletableStrayAllowsSessionStorageSaveAndRestore) {
+  auto stray = Path("Default", "tab").DirName().AppendASCII("stray");
+  ASSERT_TRUE(base::CreateDirectory(stray));
+  ASSERT_TRUE(base::WriteFile(stray.AppendASCII("child"), "x"));
+  ASSERT_TRUE(base::SetPosixFilePermissions(stray, 0500));
+  auto saved = History();
+  saved.storage_id = "1c135d6b_f6cb_427c_8daa_0c0b4d510fb9";
+  Files files(temp_.GetPath());
+  EXPECT_TRUE(files.WriteCurrent("Default", "tab", 9, saved));
+  Files reopened(temp_.GetPath());
+  SessionRows rows{{"tab", saved.url}};
+  StorageIds expected{{{"tab", {saved.storage_id, 9}}}};
+  EXPECT_EQ(expected, reopened.SessionIds("Default", rows));
+  EXPECT_TRUE(reopened.WriteCurrent("Default", "tab", 10, saved));
+  EXPECT_TRUE(base::PathExists(stray.AppendASCII("child")));
+  EXPECT_TRUE(base::SetPosixFilePermissions(stray, 0700));
+}
+
+TEST_F(HistoryFilesTest, IncompleteHistoryScanPreservesTheRestorableSession) {
+  Files files(temp_.GetPath());
+  auto saved = History();
+  saved.storage_id = "1c135d6b_f6cb_427c_8daa_0c0b4d510fb9";
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 9, saved));
+  auto tab = Path("Default", "tab");
+  auto dir = tab.DirName();
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0000));
+  Files reopened(temp_.GetPath());
+  SessionRows rows{{"tab", saved.url}};
+  EXPECT_EQ(std::nullopt, reopened.SessionIds("Default", rows));
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0400));
+  EXPECT_EQ(std::nullopt, reopened.SessionIds("Default", rows));
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0500));
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0000));
+  EXPECT_EQ((StorageIds{{}, false}), reopened.SessionIds("Default", rows));
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0600));
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0700));
+  StorageIds expected{{{"tab", {saved.storage_id, 9}}}};
+  EXPECT_EQ(expected, reopened.SessionIds("Default", rows));
+}
+
+TEST_F(HistoryFilesTest, UnreadableTabSurvivesScanAndReadUntilAccessReturns) {
+  Files files(temp_.GetPath());
+  auto saved = History();
+  saved.storage_id = "1c135d6b_f6cb_427c_8daa_0c0b4d510fb9";
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 9, saved));
+  auto tab = Path("Default", "tab");
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0000));
+  SessionRows rows{{"tab", saved.url}};
+  EXPECT_EQ((StorageIds{{}, false}), files.SessionIds("Default", rows));
+  EXPECT_FALSE(files.Read("Default", "tab", saved.url));
+  Files reopened(temp_.GetPath());
+  EXPECT_EQ((StorageIds{{}, false}), reopened.SessionIds("Default", rows));
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0600));
+  StorageIds expected{{{"tab", {saved.storage_id, 9}}}};
+  EXPECT_EQ(expected, reopened.SessionIds("Default", rows));
+  EXPECT_TRUE(reopened.Read("Default", "tab", saved.url));
+}
+
+TEST_F(HistoryFilesTest, UnreadableTabAllowsOtherTabsToSaveAndRestore) {
+  Files files(temp_.GetPath());
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 1, History()));
+  ASSERT_TRUE(base::SetPosixFilePermissions(Path("Default", "tab"), 0000));
+  Files writer(temp_.GetPath());
+  auto saved = History();
+  saved.storage_id = "1c135d6b_f6cb_427c_8daa_0c0b4d510fb9";
+  ASSERT_TRUE(writer.WriteCurrent("Default", "other", 2, saved));
+  Files reopened(temp_.GetPath());
+  EXPECT_TRUE(reopened.Read("Default", "other", saved.url));
+  StorageIds expected{{{"other", {saved.storage_id, 2}}}};
+  EXPECT_EQ(expected, reopened.SessionIds("Default", {{"other", saved.url}}));
+  expected.complete = false;
+  EXPECT_EQ(expected, reopened.SessionIds("Default", {{"other", saved.url}, {"tab", saved.url}}));
+  EXPECT_TRUE(base::PathExists(Path("Default", "tab")));
+}
+
+TEST_F(HistoryFilesTest, ExpiredUnreadableHistoryIsRemovedOnStartup) {
+  Files files(temp_.GetPath());
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 1, History()));
+  auto tab = Path("Default", "tab");
+  auto old = base::Time::Now() - base::Days(91);
+  ASSERT_TRUE(base::TouchFile(tab, old, old));
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab, 0000));
+  Files reopened(temp_.GetPath());
+  EXPECT_TRUE(reopened.Ensure("Default"));
+  EXPECT_FALSE(base::PathExists(tab));
+}
+
+TEST_F(HistoryFilesTest, ExpiredHistoryIsNotRestoredWhenRemovalFails) {
+  Files files(temp_.GetPath());
+  auto saved = History();
+  saved.storage_id = "1c135d6b_f6cb_427c_8daa_0c0b4d510fb9";
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 9, saved));
+  auto tab = Path("Default", "tab");
+  auto old = base::Time::Now() - base::Days(91);
+  ASSERT_TRUE(base::TouchFile(tab, old, old));
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab.DirName(), 0500));
+  Files reopened(temp_.GetPath());
+  EXPECT_EQ(StorageIds(), reopened.SessionIds("Default", {{"tab", saved.url}}));
+  EXPECT_FALSE(reopened.Read("Default", "tab", saved.url));
+  EXPECT_TRUE(base::PathExists(tab));
+  EXPECT_TRUE(base::SetPosixFilePermissions(tab.DirName(), 0700));
 }
 
 TEST_F(HistoryFilesTest, UnreadableMarkerPreservesTheRestorableSession) {
@@ -180,8 +296,9 @@ TEST_F(HistoryFilesTest, UnreadableMarkerPreservesTheRestorableSession) {
   Files reopened(temp_.GetPath());
   SessionRows rows{{"tab", saved.url}};
   EXPECT_EQ(std::nullopt, reopened.SessionIds("Default", rows));
+  EXPECT_FALSE(reopened.WriteCurrent("Default", "tab", 10, History()));
   ASSERT_TRUE(base::SetPosixFilePermissions(marker, 0600));
-  StorageIds expected{{"tab", {saved.storage_id, 9}}};
+  StorageIds expected{{{"tab", {saved.storage_id, 9}}}};
   EXPECT_EQ(expected, reopened.SessionIds("Default", rows));
 }
 
@@ -211,6 +328,58 @@ TEST_F(HistoryFilesTest, MarkerWriteFailureRejectsProfile) {
   auto generation = NewGeneration();
   EXPECT_TRUE(files.Clear("Default", generation));
   EXPECT_EQ(files.Ensure("Default"), generation);
+}
+
+TEST_F(HistoryFilesTest, OldGenerationIsRejectedUntilNextLaunchCanRemoveIt) {
+  Files files(temp_.GetPath());
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 1, History()));
+  auto tab = Path("Default", "tab");
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab.DirName(), 0500));
+  auto next = NewGeneration();
+  EXPECT_FALSE(files.Clear("Default", next));
+  Files reopened(temp_.GetPath());
+  EXPECT_EQ(next, reopened.Ensure("Default"));
+  EXPECT_FALSE(reopened.Read("Default", "tab", History().url));
+  EXPECT_TRUE(base::PathExists(tab));
+  ASSERT_TRUE(base::SetPosixFilePermissions(tab.DirName(), 0700));
+  Files retry(temp_.GetPath());
+  EXPECT_EQ(next, retry.Ensure("Default"));
+  EXPECT_FALSE(base::PathExists(tab));
+}
+
+TEST_F(HistoryFilesTest, FailedGenerationChangeBlocksRestoreAcrossLaunches) {
+  Files files(temp_.GetPath());
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 1, History()));
+  auto tab = Path("Default", "tab");
+  auto dir = tab.DirName();
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0500));
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir.DirName(), 0500));
+  EXPECT_FALSE(files.Clear("Default", NewGeneration()));
+  Files reopened(temp_.GetPath());
+  EXPECT_FALSE(reopened.Read("Default", "tab", History().url));
+  EXPECT_TRUE(base::PathExists(tab));
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir.DirName(), 0700));
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0700));
+  Files retry(temp_.GetPath());
+  EXPECT_FALSE(retry.Read("Default", "tab", History().url));
+  EXPECT_FALSE(base::PathExists(tab));
+  ASSERT_TRUE(retry.WriteCurrent("Default", "tab", 2, History()));
+  Files fresh(temp_.GetPath());
+  EXPECT_TRUE(fresh.Read("Default", "tab", History().url));
+}
+
+TEST_F(HistoryFilesTest, ClearReportsFailureWhenNoDirectoryIsWritable) {
+  Files files(temp_.GetPath());
+  ASSERT_TRUE(files.WriteCurrent("Default", "tab", 1, History()));
+  auto dir = Path("Default", "tab").DirName();
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir, 0500));
+  ASSERT_TRUE(base::SetPosixFilePermissions(dir.DirName(), 0500));
+  ASSERT_TRUE(base::SetPosixFilePermissions(temp_.GetPath(), 0500));
+  EXPECT_FALSE(files.Clear("Default", NewGeneration()));
+  EXPECT_FALSE(files.Read("Default", "tab", History().url));
+  EXPECT_TRUE(base::SetPosixFilePermissions(temp_.GetPath(), 0700));
+  EXPECT_TRUE(base::SetPosixFilePermissions(dir.DirName(), 0700));
+  EXPECT_TRUE(base::SetPosixFilePermissions(dir, 0700));
 }
 
 TEST_F(HistoryFilesTest, FailedClearCanRetryTheSameGeneration) {
