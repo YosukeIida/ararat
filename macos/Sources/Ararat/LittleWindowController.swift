@@ -679,7 +679,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate, NSMenuDelegate 
 
     /// ⌘L opens the command bar at the bar's width, in Edit URL mode with the page's URL. The
     /// bar's store offers the typed row only: this window has no space to list.
-    func openCommandBar() {
+    func openCommandBar(_ mode: CommandBarMode = .editURL) {
         guard let window, let host = popup.host, !opening else { return }
         presenter?.close(restoreFocus: false)
         let presenter = CommandBarPresenter(parent: window, visible: commandBarVisible, bindings: defaultKeyBindings(),
@@ -693,7 +693,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate, NSMenuDelegate 
         presenter.connectFavicons(to: host, profile: host.profileDirectory())
         self.presenter = presenter
         checkActions["command_bar", default: 0] += 1
-        presenter.open(mode: .editURL, prefill: pageTab?.url)
+        presenter.open(mode: mode, prefill: mode == .editURL ? pageTab?.url : nil)
         guard let adapter = origin?.workspace else { return }
         adapter.commandBarSession { [weak self, weak presenter] result in
             guard let self, let presenter, self.presenter === presenter else { return }

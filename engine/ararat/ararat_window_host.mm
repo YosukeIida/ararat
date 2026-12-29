@@ -635,6 +635,13 @@ class HostNativeWidgetMac : public views::NativeWidgetMac {
   void ValidateUserInterfaceItem(int32_t command, remote_cocoa::mojom::ValidateUserInterfaceItemResult* result) override {
     auto* window = host_->window();
     auto* browser = window ? window->browser() : nullptr;
+    if (host_->popup() && command == IDC_NEW_TAB) {
+      ARWindowHost* owner = (__bridge ARWindowHost*)host_->owner();
+      id<ARWindowHostDelegate> delegate = owner.delegate;
+      result->enable = [delegate respondsToSelector:@selector(isLittleWindowForWindowHost:)] &&
+                       [delegate isLittleWindowForWindowHost:owner];
+      return;
+    }
     if (host_->popup() && (command == IDC_FOCUS_LOCATION || command == IDC_FOCUS_SEARCH)) { result->enable = false; return; }
     if (!host_->popup() && !host_->closing() && !host_->closed() &&
         (command == IDC_NEW_TAB || command == IDC_FOCUS_LOCATION || command == IDC_FOCUS_SEARCH || command == IDC_OPTIONS)) { result->enable = true; return; }
@@ -2561,12 +2568,12 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 }
 
 - (BOOL)dispatchWorkspaceCommand:(NSInteger)command keyEvent:(NSEvent*)event {
-  if (core_->popup()) return command == IDC_FOCUS_LOCATION || command == IDC_FOCUS_SEARCH;
+  if (core_->popup() && command != IDC_NEW_TAB) return command == IDC_FOCUS_LOCATION || command == IDC_FOCUS_SEARCH;
   if (command == IDC_CLOSE_WINDOW && !core_->private_window()) {
     if (!closing_all_) [self.window performClose:nil];
     return YES;
   }
-  if (core_->closing() || core_->closed() || closing_all_ || closing_window_) return NO;
+  if (core_->closing() || core_->closed() || closing_all_ || closing_window_) return core_->popup();
   NSString* name = WorkspaceKeyCommandName(command);
   if (name && event.type == NSEventTypeKeyDown && !MatchesWorkspaceKeyCommand(name, event)) return YES;
   if ([self dispatchPageCommand:command]) return YES;

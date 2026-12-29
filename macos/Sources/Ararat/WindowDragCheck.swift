@@ -567,7 +567,8 @@ extension Runtime {
             check.details["private"] = ["opener": opener.title, "viewport": tab.title, "address": bar.checkAddressText,
                                         "mask": bar.checkMaskVisible, "controls": controls, "room": room,
                                         "card": NSStringFromRect(card), "bar": NSStringFromRect(bar.frame)]
-            check.mark("private_popup", room && target.isPrivateWindow() && child?.host?.isPrivateWindow() == true &&
+            check.mark("private_popup", room && checkNewTabMenuItem?.isEnabled == false &&
+                       target.isPrivateWindow() && child?.host?.isPrivateWindow() == true &&
                        target.profileDirectory() == child?.host?.profileDirectory() && target.checkStockBrowsers() == 0 &&
                        opener.liveId != tab.liveId && opener.view?.window === child?.host?.window() &&
                        popup.littleWindow == nil && littleWindows.isEmpty && !controls && bar.checkMaskVisible &&

@@ -628,7 +628,9 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
   func windowHostWillBeginClosing(_ host: any ARWindowHostAPI) {}
   func windowHost(_ host: any ARWindowHostAPI, pageFullscreenChanged fullscreen: Bool) {}
   func windowHost(_ host: any ARWindowHostAPI, windowFullscreenChanged fullscreen: Bool) {}
-  func windowHost(_ host: any ARWindowHostAPI, performWorkspaceCommand command: String) {}
+  func windowHost(_ host: any ARWindowHostAPI, performWorkspaceCommand command: String) {
+    if command == "new_tab" { littleWindow?.openCommandBar(.newTab) }
+  }
   func windowHost(_ host: any ARWindowHostAPI, updateFindBar state: [String: Any]) {
     if CommandLine.arguments.contains("--ararat-compositor=c2"), state["visible"] as? Bool == true,
        let root = host.window().contentView, findBar.superview !== root || root.subviews.last !== findBar {
@@ -1386,9 +1388,6 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var historyClearCheck: HistoryClearCheck?
   var historyPurgeCheck: HistoryPurgeCheck?
   var browserCheckBefore: WorkspaceSnapshot?
-  var popupNewTabBefore: [(live: String, item: String?)] = []
-  var popupNewTabRows: Set<String> = []
-  var popupNewTabDestination = ""
   var checkSeedSelectionStage = "not_started"
   var browserCheckPopupSize = NSSize.zero
   var browserCheckPopupOpenerAlive = false
@@ -2595,44 +2594,6 @@ final class Runtime: NSObject, NSMenuItemValidation {
     snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId })?.today ?? []
   }
 
-  static func popupTabMappings(_ tabs: [(live: String, item: String?)]) -> [String: String]? {
-    var items: [String: String] = [:]
-    var lives: Set<String> = []
-    for tab in tabs {
-      guard !tab.live.isEmpty, let item = tab.item, !item.isEmpty,
-            lives.insert(tab.live).inserted, items[item] == nil else { return nil }
-      items[item] = tab.live
-    }
-    return items
-  }
-
-  func popupStoreMappings(_ items: [String: String]) -> [String: String] {
-    guard let adapter else { return [:] }
-    return adapter.session.queue.sync {
-      var mappings: [String: String] = [:]
-      for item in items.keys { mappings[item] = adapter.session.store?.liveTab(item: item) }
-      return mappings
-    }
-  }
-
-  static func checkPopupNewTabInExistingWindow(previousTabs: [(live: String, item: String?)], previousRows: Set<String>,
-                                                currentTabs: [(live: String, item: String?)], currentRows: Set<String>,
-                                                selected: String?, nativeActive: String?, compositor: String,
-                                                presentation: [String: Any], storeMappings: [String: String]) -> Bool {
-    guard let old = popupTabMappings(previousTabs), !old.isEmpty,
-          let current = popupTabMappings(currentTabs), current.count == old.count + 1,
-          old.allSatisfy({ current[$0.key] == $0.value }),
-          current.allSatisfy({ storeMappings[$0.key] == $0.value }),
-          Set(old.keys).isSubset(of: previousRows), previousRows.isSubset(of: currentRows) else { return false }
-    let added = current.filter { old[$0.key] == nil }
-    guard added.count == 1, let (item, live) = added.first, !old.values.contains(live),
-          currentRows.subtracting(previousRows) == [item], selected == item, nativeActive == item,
-          presentation["compositor"] as? String == compositor, presentation["live"] as? String == live,
-          presentation["target"] as? Bool == true, presentation["host"] as? Bool == true,
-          presentation["visible"] as? Bool == true, presentation["presented"] as? Bool == true else { return false }
-    return compositor == "c1" || (compositor == "c2" && presentation["window"] as? Bool == true && presentation["bounds"] as? Bool == true)
-  }
-
   static func checkIncognitoRegularWindowRows(before: [[String]], during: [[String]], after: [[String]]? = nil,
                                                window: String, item: String) -> Bool {
     guard !window.isEmpty, !item.isEmpty else { return false }
@@ -3020,7 +2981,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   private func attachLittleWindow(_ popup: PopupHost, profile: String, frame: NSRect, url: String?, source: LittleWindowController.Source) {
-    let controller = LittleWindowController(popup: popup, origin: self, profile: profile, frame: frame, url: url, source: source)
+    let controller = LittleWindowController(popup: popup, origin: self, profile: profile, frame: frame, url: url, source: source,
+                                            commandBarVisible: !CommandLine.arguments.contains("--ararat-check=popup"))
     popup.host?.refreshPeekPreferences()
     littleWindows.append(controller)
     if CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-screen=") }) {
@@ -5108,18 +5070,12 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
                            "front_now": front ?? "", "front_change": popupFrontChange ?? [:],
                            "windows_hidden": popupWindowsHidden]) { _, new in new }
       if mode == "popup" {
-        timeoutValues["popup_new_tab_before_tabs"] = popupNewTabBefore.map { ["live": $0.live, "item": $0.item ?? ""] }
-        timeoutValues["popup_new_tab_before_rows"] = popupNewTabRows.sorted()
         timeoutValues["popup_workspace_selection"] = checkSelectionDiagnostics(item: snapshot.selectedId)
         timeoutValues["child_hosts"] = children.filter { $0.host != nil }.count
         if let host {
           let tabs = (host.tabs() as? [any ARTabAPI] ?? []).map { (live: $0.liveId, item: $0.itemId) }
           timeoutValues["popup_current_tabs"] = tabs.map { ["live": $0.live, "item": $0.item ?? ""] }
           timeoutValues["popup_current_rows"] = snapshot.spaces.flatMap { $0.today + $0.pinned + $0.favorites }.map(\.id).sorted()
-          let oldLives = Set(popupNewTabBefore.map(\.live))
-          let added = tabs.filter { !oldLives.contains($0.live) }
-          timeoutValues["popup_current_mappings"] = Self.popupTabMappings(tabs).map { popupStoreMappings($0) } ?? [:]
-          timeoutValues["popup_new_tab_presentation"] = added.count == 1 ? host.checkPagePresentation(added[0].live) : [:]
         }
       }
     }
@@ -5580,34 +5536,15 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       popup.checkKeyboardCommand("location")
       popup.checkKeyboardCommand("search")
       guard commandPresenter == nil, tab.itemId == nil else { finishBrowserCheck(ok: false, values: ["popup_workspace_command": true]); return }
-      let original = (host.tabs() as? [any ARTabAPI] ?? []).map { (live: $0.liveId, item: $0.itemId) }
-      guard let oldMappings = Self.popupTabMappings(original), !oldMappings.isEmpty,
-            popupStoreMappings(oldMappings) == oldMappings else { return }
-      popupNewTabBefore = original
-      popupNewTabRows = Set(snapshot.spaces.flatMap { $0.today + $0.pinned + $0.favorites }.map(\.id))
+      let count = host.tabs().count
+      let selected = host.activeItemId()
       popup.checkKeyboardCommand("new")
-      browserCheckPhase = 20
-    } else if mode == "popup", browserCheckPhase == 20 {
-      if let child = children.first(where: { $0.host != nil }), let childHost = child.host, childHost.hasBrowser() {
-        popupNewTabDestination = "new_window"
-        childHost.close()
-        browserCheckPhase = 21
-      } else {
-        let tabs = (host.tabs() as? [any ARTabAPI] ?? []).map { (live: $0.liveId, item: $0.itemId) }
-        let rows = Set(snapshot.spaces.flatMap { $0.today + $0.pinned + $0.favorites }.map(\.id))
-        let oldLives = Set(popupNewTabBefore.map(\.live))
-        let newTabs = tabs.filter { !oldLives.contains($0.live) }
-        let presentation = newTabs.count == 1 ? host.checkPagePresentation(newTabs[0].live) : [:]
-        let mappings = Self.popupTabMappings(tabs).map { popupStoreMappings($0) } ?? [:]
-        let compositor = CommandLine.arguments.contains("--ararat-compositor=c2") ? "c2" : "c1"
-        if Self.checkPopupNewTabInExistingWindow(previousTabs: popupNewTabBefore, previousRows: popupNewTabRows,
-                                                 currentTabs: tabs, currentRows: rows, selected: snapshot.selectedId,
-                                                 nativeActive: host.activeItemId(), compositor: compositor,
-                                                 presentation: presentation, storeMappings: mappings) {
-          popupNewTabDestination = "existing_window"
-          browserCheckPhase = 21
-        }
+      guard presenter.checkCommandBarOpen, presenter.checkCommandBarFieldText == "",
+            host.tabs().count == count, host.activeItemId() == selected else {
+        finishBrowserCheck(ok: false, values: ["popup_new_tab": false]); return
       }
+      presenter.checkCommandBar?.close()
+      browserCheckPhase = 21
     } else if mode == "popup", browserCheckPhase == 21, children.allSatisfy({ $0.host == nil }),
               let popup = popups.first?.host {
       popup.checkKeyboardCommand("window")
@@ -5647,7 +5584,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       let sizeOK = abs(browserCheckPopupSize.width - 400) <= 20 && abs(browserCheckPopupSize.height - 300) <= 40
       devtoolsResults = ["opener_alive": true, "popup_closed": true, "rows_unchanged": rowsUnchanged,
                          "native_new_tab": true, "native_new_window": true, "native_new_incognito_window": true, "location_search_noop": true,
-                         "native_new_tab_destination": popupNewTabDestination,
+                         "native_new_tab_destination": "little_window",
                          "width": browserCheckPopupSize.width, "height": browserCheckPopupSize.height, "stock_browsers": stock]
       guard rowsUnchanged && sizeOK && stock == 0 && hiddenPopupSafe(),
             let tab = (host.tabs() as? [any ARTabAPI])?.first else {
@@ -10333,6 +10270,9 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       browserCheckPhase = 62
     } else if browserCheckPhase == 62, let popup = popups.first?.host, CheckWindowWait.keyWindowReady(popup.window().isKeyWindow),
               let page = (popup.tabs() as? [any ARTabAPI])?.first, page.title == "Ararat save check", !page.isLoading {
+      guard checkNewTabMenuItem?.isEnabled == false else {
+        finishBrowserCheck(ok: false, values: ["popup_new_tab_disabled": false]); return
+      }
       guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: popup.window().windowNumber,
           context: nil, characters: "s", charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1) else { return }

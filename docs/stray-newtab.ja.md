@@ -10,6 +10,14 @@
 - 修正前は，タブが増えると H:5310 の `syncTabs` が H:5314 の通知に先行した．H:5740 で Chromium 由来のタブに行 ID がなくても，Split の外では表示できた．H:5942 の通知では非表示の窓や別の窓にある選択を除く．
 - `core/ararat-core/src/live.rs:934–944,984–1003,1059,1076–1098` は，未登録のタブに Today 末尾の行を作り，条件を満たしたアクティブなタブを選ぶ．行が表示範囲外の可能性もある．A:1607 で行 ID が戻る．12 月 9 日の単独行はこの処理と整合するが，手入力や Split 解除後の行とも区別できず，報告と同一の事象かは分からない．
 
+## Little Window から通常窓にタブが増える経路（TASK-332）
+
+Little Window で ⌘T を押すと通常窓に `about:blank` が開くという報告について，コード上で経路を確認した．既定の ⌘T と変更後のキーは，`KeyBindingsModel` が File › New Tab に割り当てる．Chromium の `CommandForKeyEvent` はその項目から `IDC_NEW_TAB` を取得する．メニューを選んだ場合も `commandDispatch:` から同じ `HostNativeWidgetMac::ExecuteCommand` に届く．Swift の `coreMenuCommand` は経由しない．
+
+修正前の `dispatchWorkspaceCommand` は popup の `IDC_NEW_TAB` に対して偽を返した．Chromium の `NewTab` はタブストリップのない窓から `ScopedTabbedBrowserDisplayer` で同じプロファイルのタブ付き窓を取得または作成し，空の URL で前面にタブを追加した．拡張機能による置き換えがなければ，TASK-294 の修正で既定の新しいタブのページが `about:blank` になる．プライベートの popup では，この経路もプライベートのプロファイルを使う．Stable 0.0.11／0.0.12 の報告がこの経路だったかは未確定である．
+
+TASK-332 では popup の New Tab を Ararat が処理する．通常のサイトが開いた popup にも Little Window が付くため，その窓のコマンドバーを開く．Little Window がない popup では Open Location と同様に項目を無効にし，別の窓に転送しない．
+
 ## 経路別の判定
 
 行番号は 0.0.13 候補に本修正を加えたソースと Chromium 159.0.8154.113 を指す．表中の Chromium の相対パスは `chrome/browser/` から始まる．H は `engine/ararat/ararat_window_host.mm`，B は同ディレクトリの `ararat_main.mm`，M は `macos/Sources/Ararat/main.swift`，A は `macos/Sources/AraratKit/EngineAdapter.swift` を指す．「到達」は修正前に新しいタブのページが指定される条件を示す．

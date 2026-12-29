@@ -278,47 +278,8 @@ func matrixDiagnosticsDescribeSnapshotWithoutMutatingStore() throws {
 }
 
 @Test @MainActor
-func popupNewTabRequiresAnAdoptedSelectedTabInTheExistingWindow() {
-    let oldTabs: [(live: String, item: String?)] = [("old-live", "old-item")]
-    let oldRows: Set<String> = ["old-item"]
-    let tabs: [(live: String, item: String?)] = [("old-live", "old-item"), ("new-live", "new-item")]
-    let rows: Set<String> = ["old-item", "new-item"]
-    let presentation: [String: Any] = ["compositor": "c1", "live": "new-live", "target": true, "host": true, "visible": true, "presented": true]
-    let mappings = ["old-item": "old-live", "new-item": "new-live"]
-    func check(_ actualTabs: [(live: String, item: String?)] = tabs, _ actualRows: Set<String> = rows,
-               selected: String? = "new-item", nativeActive: String? = "new-item",
-               actualPresentation: [String: Any] = presentation, actualMappings: [String: String] = mappings) -> Bool {
-        Runtime.checkPopupNewTabInExistingWindow(previousTabs: oldTabs, previousRows: oldRows, currentTabs: actualTabs,
-            currentRows: actualRows, selected: selected, nativeActive: nativeActive, compositor: "c1",
-            presentation: actualPresentation, storeMappings: actualMappings)
-    }
-    #expect(check())
-    #expect(!check(selected: "old-item"))
-    #expect(!check(nativeActive: "old-item"))
-    #expect(!check([("new-live", "new-item")]))
-    #expect(!check([("old-live", "new-item"), ("new-live", "new-item")]))
-    #expect(!check([("old-live", "changed-item"), ("new-live", "new-item")]))
-    #expect(!check([("old-live", "old-item"), ("new-live", nil)]))
-    #expect(!check(tabs, oldRows))
-    #expect(!check(tabs + [("other-live", "other-item")]))
-    #expect(!check(actualMappings: ["old-item": "different-live", "new-item": "new-live"]))
-    #expect(!check(actualMappings: ["old-item": "old-live"]))
-    #expect(!check(actualPresentation: ["compositor": "c1", "live": "old-live", "target": true, "host": true, "visible": true, "presented": true]))
-    #expect(!check(actualPresentation: ["compositor": "c1", "live": "new-live", "target": false, "host": true, "visible": true, "presented": true]))
-    var c2 = presentation
-    c2["compositor"] = "c2"
-    c2["window"] = true
-    c2["bounds"] = true
-    #expect(Runtime.checkPopupNewTabInExistingWindow(previousTabs: oldTabs, previousRows: oldRows, currentTabs: tabs,
-        currentRows: rows, selected: "new-item", nativeActive: "new-item", compositor: "c2", presentation: c2, storeMappings: mappings))
-    c2["bounds"] = false
-    #expect(!Runtime.checkPopupNewTabInExistingWindow(previousTabs: oldTabs, previousRows: oldRows, currentTabs: tabs,
-        currentRows: rows, selected: "new-item", nativeActive: "new-item", compositor: "c2", presentation: c2, storeMappings: mappings))
-}
-
-@Test @MainActor
-func popupDispatchReachesAdoptionAndRootlessDevTools() {
-    var phase = 20
+func popupDispatchReachesRegularChecksAndRootlessDevTools() {
+    var phase = 2
     var rootPresent = true
     var devtoolsPhases: [Int] = []
     func tick() {
@@ -327,13 +288,7 @@ func popupDispatchReachesAdoptionAndRootlessDevTools() {
             #expect(!rootPresent)
             phase += 1
         } regular: {
-            guard rootPresent, phase == 20 else { return }
-            let presentation: [String: Any] = ["compositor": "c1", "live": "new", "target": true,
-                                                "host": true, "visible": true, "presented": true]
-            if Runtime.checkPopupNewTabInExistingWindow(previousTabs: [("old", "old-item")], previousRows: ["old-item"],
-                currentTabs: [("old", "old-item"), ("new", "new-item")], currentRows: ["old-item", "new-item"],
-                selected: "new-item", nativeActive: "new-item", compositor: "c1", presentation: presentation,
-                storeMappings: ["old-item": "old", "new-item": "new"]) { phase = 21 }
+            if rootPresent, phase == 2 { phase = 21 }
         }
     }
     tick()
