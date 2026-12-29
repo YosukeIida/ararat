@@ -591,6 +591,27 @@ void ProtectedMediaStabilityTest::RepeatSkips(SkipMode mode) {
   EXPECT_TRUE(Wait(5, [&] { return !View() && Current() == Counts{}; }));
 }
 
+IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, ResumesReplacedTrack) {
+  StartTrack(Playlist(6));
+  ASSERT_TRUE(Wait(15, [&] { return Playing(0.4); }));
+  ASSERT_NO_FATAL_FAILURE(Seek(12));
+  ASSERT_TRUE(content::ExecJs(tab(), "window.firstTrack = element"));
+  StartTrack(Playlist(3));
+  ASSERT_TRUE(Wait(15, [&] { return Playing(0.4); }));
+  ASSERT_EQ(Run("return firstTrack.seen.join()"), "pause");
+  const double paused = Run("return firstTrack.currentTime").ExtractDouble();
+  ASSERT_NEAR(paused, 12, 2);
+  ASSERT_TRUE(content::ExecJs(tab(), R"(
+    window.secondTrack = element;
+    window.element = firstTrack;
+    element.play();
+  )"));
+  EXPECT_TRUE(Wait(5, [&] { return Playing(paused + 0.5); }));
+  EXPECT_NEAR(InPage("video.duration"), 6 * kSegmentSeconds, 0.1);
+  EXPECT_LE(Difference(), 1);
+  EXPECT_EQ(Run("return secondTrack.seen.join()"), "pause");
+}
+
 IN_PROC_BROWSER_TEST_F(ProtectedMediaStabilityTest, ReleasesReplacedTracks) {
   ASSERT_TRUE(content::ExecJs(tab(), "window.retired = []"));
   for (int i = 0; i < 3; ++i) {

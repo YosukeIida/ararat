@@ -71,7 +71,8 @@ class ProtectedMediaRendererTest : public testing::Test {
               key_requests_.emplace_back(
                   std::string(media::EmeInitDataTypeToString(type)) + ":" +
                   std::string(data.begin(), data.end()));
-            }));
+            }),
+        base::BindLambdaForTesting([this] { ++replacements_; }));
     demuxer_->Initialize(
         &host_, base::BindLambdaForTesting([this](media::PipelineStatus status) {
           demuxer_status_ = status;
@@ -97,6 +98,7 @@ class ProtectedMediaRendererTest : public testing::Test {
   Browser browser_;
   NiceMock<media::MockDemuxerHost> host_;
   NiceMock<media::MockRendererClient> client_;
+  int replacements_ = 0;
   std::vector<std::string> key_requests_;
   std::optional<media::PipelineStatus> demuxer_status_;
   std::unique_ptr<ProtectedMediaDemuxer> demuxer_;
@@ -121,6 +123,27 @@ TEST_F(ProtectedMediaRendererTest, ARefusedPlayerFailsToOpen) {
   Settle();
   ASSERT_TRUE(demuxer_status_);
   EXPECT_EQ(*demuxer_status_, media::DEMUXER_ERROR_COULD_NOT_OPEN);
+}
+
+TEST_F(ProtectedMediaRendererTest, ReplacementWhileWaitingForMetadata) {
+  browser_.client->OnReplaced();
+  browser_.client.reset();
+  Settle();
+  EXPECT_EQ(replacements_, 1);
+  EXPECT_FALSE(demuxer_status_);
+  demuxer_->Stop();
+  ASSERT_TRUE(demuxer_status_);
+  EXPECT_EQ(*demuxer_status_, media::PIPELINE_ERROR_ABORT);
+}
+
+TEST_F(ProtectedMediaRendererTest, ReplacementWhilePlayingIsNotAnError) {
+  Play();
+  EXPECT_CALL(host_, OnDemuxerError(_)).Times(0);
+  EXPECT_CALL(client_, OnEnded()).Times(0);
+  browser_.client->OnReplaced();
+  browser_.client.reset();
+  Settle();
+  EXPECT_EQ(replacements_, 1);
 }
 
 TEST_F(ProtectedMediaRendererTest, AnErrorIsReportedOnce) {

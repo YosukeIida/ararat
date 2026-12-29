@@ -86,6 +86,7 @@ class Player : public mojom::ProtectedMediaPlayerClient {
     states.push_back(std::move(state));
   }
   void OnEnded() override { ++ended; }
+  void OnReplaced() override { ++replaced; }
   void OnError() override { ++errors; }
   void OnKeyRequest(const std::vector<uint8_t>& init_data) override {
     const auto [number, request] = base::span(init_data).split_at<4>();
@@ -99,6 +100,7 @@ class Player : public mojom::ProtectedMediaPlayerClient {
   std::vector<uint32_t> numbers;
   std::vector<std::string> key_requests;
   int ended = 0;
+  int replaced = 0;
   int errors = 0;
 };
 
@@ -250,7 +252,8 @@ TEST_F(ProtectedMediaBrowserTest, ANewLoadEndsThePreviousOnesSessions) {
   const std::string session = cdm->Create(SessionData("skd://key-1")).second;
   auto second = Load();
 
-  EXPECT_EQ(first->errors, 1);
+  EXPECT_EQ(first->replaced, 1);
+  EXPECT_EQ(first->errors, 0);
   EXPECT_EQ(cdm->closed, std::vector<std::string>{session});
   EXPECT_EQ(second->key_requests, std::vector<std::string>{"skd://key-2"});
 
@@ -409,7 +412,7 @@ TEST_F(ProtectedMediaBrowserTest, ALostPlayerGivesItsWaitingRequestsBack) {
   EXPECT_TRUE(cdm->Create(SessionData("skd://key-1")).first->success);
 }
 
-TEST_F(ProtectedMediaBrowserTest, AReplacedPlayerHearsThatItsSeekFailed) {
+TEST_F(ProtectedMediaBrowserTest, ReplacementCancelsThePendingSeek) {
   pages_.silent = {"seek"};
   auto first = Load();
   std::vector<bool> answers;
@@ -418,8 +421,10 @@ TEST_F(ProtectedMediaBrowserTest, AReplacedPlayerHearsThatItsSeekFailed) {
                           [&](bool done) { answers.push_back(done); }));
   Settle();
   auto second = Load();
-  EXPECT_EQ(answers, std::vector<bool>{false});
-  EXPECT_EQ(first->errors, 1);
+  EXPECT_TRUE(answers.empty());
+  EXPECT_FALSE(first->remote.is_connected());
+  EXPECT_EQ(first->replaced, 1);
+  EXPECT_EQ(first->errors, 0);
 }
 
 TEST_F(ProtectedMediaBrowserTest, ACdmListensToItsFirstClientOnly) {
@@ -803,7 +808,8 @@ TEST_F(ProtectedMediaBrowserTest, ANewLoadHasDeadlinesOfItsOwn) {
   EXPECT_EQ(second->errors, 0);
   task_environment()->FastForwardBy(base::Seconds(6));
   EXPECT_EQ(second->errors, 1);
-  EXPECT_EQ(first->errors, 1);
+  EXPECT_EQ(first->replaced, 1);
+  EXPECT_EQ(first->errors, 0);
 }
 
 TEST_F(ProtectedMediaBrowserTest, APageThatIsNeverReadyIsAnError) {
@@ -842,6 +848,7 @@ TEST_F(ProtectedMediaBrowserTest, PlaylistsThatAreNotHlsDataOrTooLongAreRefused)
 TEST_F(ProtectedMediaBrowserTest, ABadRequestDoesNotReplaceThePlayer) {
   auto player = Load();
   Load("https://open.spotify.com/a.m3u8");
+  EXPECT_EQ(player->replaced, 0);
   EXPECT_EQ(player->errors, 0);
   EXPECT_EQ(pages_.Count("load"), 1);
 }

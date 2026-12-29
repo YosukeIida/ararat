@@ -14,6 +14,7 @@
 
 #include "ararat/core/ararat_protected_media.mojom.h"
 #include "ararat/core/ararat_protected_media_instances.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "media/base/demuxer.h"
@@ -39,7 +40,8 @@ class ProtectedMediaDemuxer : public media::Demuxer,
   ProtectedMediaDemuxer(
       mojo::PendingRemote<mojom::ProtectedMediaPlayer> player,
       mojo::PendingReceiver<mojom::ProtectedMediaPlayerClient> client,
-      EncryptedMediaInitDataCB encrypted_media_init_data_cb);
+      EncryptedMediaInitDataCB encrypted_media_init_data_cb,
+      base::OnceClosure on_replaced);
   ~ProtectedMediaDemuxer() override;
 
   base::WeakPtr<ProtectedMediaDemuxer> GetWeakPtr();
@@ -71,6 +73,7 @@ class ProtectedMediaDemuxer : public media::Demuxer,
 
   void OnState(mojom::ProtectedMediaStatePtr state) override;
   void OnEnded() override;
+  void OnReplaced() override;
   void OnError() override;
   void OnKeyRequest(const std::vector<uint8_t>& init_data) override;
 
@@ -84,6 +87,7 @@ class ProtectedMediaDemuxer : public media::Demuxer,
   mojo::Remote<mojom::ProtectedMediaPlayer> player_;
   mojo::Receiver<mojom::ProtectedMediaPlayerClient> client_{this};
   const EncryptedMediaInitDataCB encrypted_media_init_data_cb_;
+  base::OnceClosure on_replaced_;
   raw_ptr<Observer> observer_ = nullptr;
   raw_ptr<media::DemuxerHost> host_ = nullptr;
   media::PipelineStatusCallback init_cb_;

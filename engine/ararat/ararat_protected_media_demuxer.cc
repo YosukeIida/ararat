@@ -37,10 +37,12 @@ class ProtectedMediaDemuxer::Stream : public media::DemuxerStream {
 ProtectedMediaDemuxer::ProtectedMediaDemuxer(
     mojo::PendingRemote<mojom::ProtectedMediaPlayer> player,
     mojo::PendingReceiver<mojom::ProtectedMediaPlayerClient> client,
-    EncryptedMediaInitDataCB encrypted_media_init_data_cb)
+    EncryptedMediaInitDataCB encrypted_media_init_data_cb,
+    base::OnceClosure on_replaced)
     : pending_player_(std::move(player)),
       pending_client_(std::move(client)),
-      encrypted_media_init_data_cb_(std::move(encrypted_media_init_data_cb)) {}
+      encrypted_media_init_data_cb_(std::move(encrypted_media_init_data_cb)),
+      on_replaced_(std::move(on_replaced)) {}
 
 ProtectedMediaDemuxer::~ProtectedMediaDemuxer() = default;
 
@@ -145,6 +147,11 @@ void ProtectedMediaDemuxer::OnEnded() {
   if (observer_) {
     observer_->OnPlayerEnded();
   }
+}
+
+void ProtectedMediaDemuxer::OnReplaced() {
+  client_.reset();
+  std::move(on_replaced_).Run();
 }
 
 void ProtectedMediaDemuxer::OnError() {

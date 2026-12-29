@@ -105,7 +105,12 @@ void ProtectedMediaPlayer::End(std::string_view why) {
       document_->SetPlaybackStatus("network");
     if (why == "webkit-error") document_->SetPlaybackStatus("stopped");
   }
-  client_->OnError();
+  if (why == "replaced") {
+    receiver_.reset();
+    client_->OnReplaced();
+  } else {
+    client_->OnError();
+  }
   client_.reset();
   page_rate_ = 0;
   key_timers_.clear();

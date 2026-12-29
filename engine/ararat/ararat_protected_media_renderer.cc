@@ -375,6 +375,7 @@ std::unique_ptr<media::Demuxer> CreateDemuxer(
     const GURL& url,
     scoped_refptr<DemuxerSlot> slot,
     media::Demuxer::EncryptedMediaInitDataCB encrypted_media_init_data_cb,
+    base::OnceClosure on_replaced,
     base::SequenceBound<media::HlsDataSourceProvider> source) {
   if (!frame || !frame->Host()) {
     return nullptr;
@@ -384,7 +385,7 @@ std::unique_ptr<media::Demuxer> CreateDemuxer(
   auto player_receiver = player.InitWithNewPipeAndPassReceiver();
   auto demuxer = std::make_unique<ProtectedMediaDemuxer>(
       std::move(player), client.InitWithNewPipeAndPassReceiver(),
-      std::move(encrypted_media_init_data_cb));
+      std::move(encrypted_media_init_data_cb), std::move(on_replaced));
   slot->data = demuxer->GetWeakPtr();
   auto create = base::BindOnce(&CreatePlayer, frame, slot,
                                std::move(player_receiver), std::move(client));

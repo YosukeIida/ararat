@@ -27,6 +27,7 @@ interface ProtectedMediaPlayer {
 interface ProtectedMediaPlayerClient {
   OnState(ProtectedMediaState state);
   OnEnded();
+  OnReplaced();
   OnError();
   OnKeyRequest(array<uint8> numbered_init_data);
 };
