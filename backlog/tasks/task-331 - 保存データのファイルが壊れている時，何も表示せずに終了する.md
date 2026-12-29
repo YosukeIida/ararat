@@ -1,10 +1,10 @@
 ---
 id: TASK-331
 title: 保存データのファイルが壊れている時，何も表示せずに終了する
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-29T22:30:43Z'
-updated_date: '2026-12-29T22:30:44Z'
+updated_date: '2026-12-29T23:14:12Z'
 labels: []
 dependencies: []
 priority: medium
@@ -21,3 +21,9 @@ ordinal: 337000
 <!-- AC:BEGIN -->
 - [ ] #1 壊れた workspace.sqlite で起動すると，説明の画面が出て，選ぶと終了し，元のファイルが 1 byte も変わっていない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-30: batch-022 に入れた（21e960960，63aa53903）．起動の前に読み取り専用か写しで検査し，SQLite の破損か別の形式と分かった時だけ元のファイルを開かずに案内を出す．検査の道具の失敗は通常の起動に進む．起動時間の増加は 4,000 タブで最大 3.6 ms，15,000 タブで最大 14.8 ms（中央値，機械に負荷がある状態）．残り: Swift の試験と，実際のアプリで画面，Show in Finder，ファイルが変わらない事の確認（VM）
+<!-- SECTION:NOTES:END -->

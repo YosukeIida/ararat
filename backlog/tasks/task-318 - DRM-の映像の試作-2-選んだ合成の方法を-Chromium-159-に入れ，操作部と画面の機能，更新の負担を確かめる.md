@@ -1,10 +1,10 @@
 ---
 id: TASK-318
 title: 'DRM の映像の試作 2: 選んだ合成の方法を Chromium 159 に入れ，操作部と画面の機能，更新の負担を確かめる'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-28T21:28:13Z'
-updated_date: '2026-12-28T21:29:14Z'
+updated_date: '2026-12-29T23:13:38Z'
 labels: []
 dependencies:
   - TASK-317
@@ -36,10 +36,16 @@ ordinal: 324000
 - [ ] #4 isTypeSupported と decodingInfo の答えを Safari の答えと並べ，対象外のページの答えが変わらない事を試験で示す
 - [ ] #5 映像のために増えた Chromium の patch の数，ファイル数，行数と，別の版のソースに当てた時に当たらない数を示す
 - [ ] #6 続けるか，止めるかの勧めを記録に残す．その後は，配信サービスで試す前に owner に聞く
+- [ ] #7 負荷を測った表がある．browser，renderer，Chromium の GPU process，WebKit，WindowServer の CPU，GPU 時間，電力，メモリを，再生だけ，字幕と操作ボタンが動く時，ページの別の所が動き続ける時，スクロール中，全画面，一時停止中と隠れたタブで，同じ映像を Chromium だけで再生した時（できれば Safari も）と比べる
+- [ ] #8 保護された映像が無いページで，負荷が変わらない事を数字で示す
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-29: 317 の結論（A か B か，進めないか）を待つ．Spotify の段階 4 と 5 が済んだ code を土台にする
+
+2026-12-30: B（ページの下に WKWebView を置く）で着手（branch pstack/drm-embed/work，develop には入れない，build は chromium-build-drm）．最初の単位は，手元の暗号化なしの MSE の映像が 1 本ページの中で流れる所まで．patch の大きさと位置のずれを見てから次を決める．全画面で Space を行き来した時の見え方も，この task で見る
+
+2026-12-30: 負荷の条件を足した（owner の質問．t27t 経由）．特に見る点は，穴のために CA layer の経路を外れ，ページ全体を Skia で 1 枚に合成する見込みによる増え方（fable.md の 1 節の U の表）．317 の値は単体のアプリの物で，ページを描く分を含まない．最初の単位の後に測る
 <!-- SECTION:NOTES:END -->
