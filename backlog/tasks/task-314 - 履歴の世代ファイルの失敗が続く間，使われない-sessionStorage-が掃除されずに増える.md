@@ -1,9 +1,10 @@
 ---
 id: TASK-314
 title: 履歴の世代ファイルの失敗が続く間，使われない sessionStorage が掃除されずに増える
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-28T18:28:55Z'
+updated_date: '2026-12-29T03:35:28Z'
 labels: []
 dependencies: []
 priority: low
@@ -21,3 +22,9 @@ TASK-310 の再レビュー（reports/session-storage-review-2-final.txt の後�
 - [ ] #1 余分な履歴ファイルを消せないだけの時は，掃除と ID の保存が続く
 - [ ] #2 ID の一覧を読めない時は，復元の対象を消さない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-29: owner の「Low のものについても取り組み始めて良い」に基づき，Codex（history-cleanup，medium）に出した．0.0.18 の Preview には入れない
+<!-- SECTION:NOTES:END -->

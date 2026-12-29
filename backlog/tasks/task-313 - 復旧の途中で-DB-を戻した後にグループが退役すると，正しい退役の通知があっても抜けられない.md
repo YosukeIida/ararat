@@ -1,9 +1,10 @@
 ---
 id: TASK-313
 title: 復旧の途中で DB を戻した後にグループが退役すると，正しい退役の通知があっても抜けられない
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-28T17:34:20Z'
+updated_date: '2026-12-29T03:35:28Z'
 labels: []
 dependencies: []
 priority: low
@@ -21,3 +22,9 @@ TASK-304/311 の再レビュー（reports/recovery-last-review-2-final.txt の�
 - [ ] #1 検証済みの退役の通知があれば，この状態から取り消せる
 - [ ] #2 再試行で続けられる時に，報告を求める文を出さない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-29: owner の「Low のものについても取り組み始めて良い」に基づき，Codex（recovery-retired-restore，medium）に出した．0.0.18 の Preview には入れない
+<!-- SECTION:NOTES:END -->
