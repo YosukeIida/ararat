@@ -1,4 +1,5 @@
 import AppKit
+import AraratKit
 import AraratUI
 
 extension HarnessDelegate {
@@ -89,7 +90,11 @@ extension HarnessDelegate {
                 try input(CommandBarView(controller: command), "\(name)-\(mode)")
             }
 
-            let sidebar = SidebarView(snapshot: snapshot)
+            let space = SpaceSnapshot(pinnedCount: 0, todayCount: 0, profileKey: "default", pinnedId: "", todayId: "",
+                                      favoritesId: nil, archiveAfter: .hours12, profileName: "Default", profile: .default,
+                                      id: "work", title: "Work", icon: nil, look: nil, pinnedCollapsed: false,
+                                      favorites: [], pinned: [], today: [])
+            let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: space.id, selectedId: nil, spaces: [space]))
             let container = SidebarContainerView(sidebar: sidebar, page: NSView())
             container.frame = bounds
             backdrop.addSubview(container)
@@ -109,7 +114,24 @@ extension HarnessDelegate {
                 }
                 settle(backdrop)
                 let field = views(sidebar).compactMap { $0 as? NSTextField }.first { $0.placeholderAttributedString?.string == label }
-                try capture(backdrop, field, "\(name)-\(label.replacingOccurrences(of: " ", with: "-"))")
+                let id = label.replacingOccurrences(of: " ", with: "-")
+                try capture(backdrop, field, "\(name)-\(id)")
+                guard let search = field as? NSSearchField else { continue }
+                guard search.accessibilityLabel() == label else {
+                    throw CocoaError(.fileReadUnknown, userInfo: [NSLocalizedDescriptionKey: label])
+                }
+                for (tint, hue, red, green, blue) in [
+                    ("blue", 0.6, 0.175, 0.435, 0.825), ("red", 0.0, 0.825, 0.175, 0.175),
+                    ("yellow", 1.0 / 6, 0.825, 0.825, 0.175), ("green", 1.0 / 3, 0.175, 0.825, 0.175)
+                ] {
+                    let color = LookColor(red: red, green: green, blue: blue, x: hue, y: 0.5)
+                    let look = Look(colors: [color], opacity: 0.45, grain: 0, glass: false,
+                                    appearance: theme == .aqua ? .light : .dark)
+                    sidebar.previewLook(spaceID: space.id, look: look)
+                    settle(backdrop)
+                    try capture(backdrop, search, "\(name)-\(tint)-\(id)")
+                }
+                sidebar.previewLook(spaceID: space.id, look: nil, active: false)
             }
             container.removeFromSuperview()
         }
