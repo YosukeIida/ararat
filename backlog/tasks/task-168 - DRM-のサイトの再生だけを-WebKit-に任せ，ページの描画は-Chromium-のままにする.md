@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-29T03:34:16Z'
+updated_date: '2026-12-29T04:19:15Z'
 labels: []
 dependencies: []
 priority: medium
@@ -146,4 +146,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-29: 2 つの直しと 0.0.17 との合流のレビュー（reports/protected-media-review-6-final.txt）: Preview に入れてよい．止める指摘なし．段階 3 のやり直しは不要．残りの指摘（譲った要素の位置，消去の期限）→ protected-media-position（Codex xhigh）．**段階 6 で owner に確かめてもらう物に足す: 曲送り，自然に次の曲へ進む時，「前の曲」で先頭に戻る時**
 
 2026-12-29: **VM のやり直しが合格**（protected-media-vm-2，d889d0023 の候補）: 21 ケースを元の台本のまま 1 回で合格，画面からの Clear All 6 回と起動 22 回で落ちた事は 0 回，曲の区間はディスクに残らない，0.0.17 からの更新で失われた物は無し，無効のままなら WebKit の process は 0．検査の「準備で停止」は，異常終了の後に macOS が出す画面が原因（TASK-320）．その後に合流した消去の順番の直しは，0.0.18 の候補で確かめる
+
+2026-12-29: 0.0.18 の候補（e5e0a834d，engine 4C4C444F…A8）が合格（reports/upgrade-0018-final.txt）: 消去の 22 ケース，画面からの Clear All（続けて 3 回を含む），3 プロファイルの削除，0.0.16 と 0.0.17 からの更新で失われた物は無し，落ちた回数 0．次は VM の全検査（gate068）
 <!-- SECTION:NOTES:END -->
