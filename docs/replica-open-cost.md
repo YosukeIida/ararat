@@ -105,3 +105,14 @@ the time to open and drop the writer via `Store::with_replica`, and the deletion
 time in microseconds. It checks that the requested ID entered the queue.
 The open immediately before each deletion warms the cache. Each subsequent
 sample deletes a different tab, leaving earlier deletions queued.
+
+## Peak memory when a Mac joins
+
+Measured on 2026-12-30 (release build, one process per run, three runs each, local base, no network). The time covers decoding, decryption and verification.
+
+| Base | Encoded size | Peak resident memory | Time |
+| --- | --- | --- | --- |
+| 15,000 tabs | — | 182 MB | 0.51–0.54 s |
+| 100,000 items (the limit) | 257 MB | 1,173–1,176 MB | 2.24–2.25 s |
+
+`Download::open` in `core/ararat-core/src/sync/replica/base.rs` needs three things at once: the received ciphertext, the decoded rows and the state built from them. The ciphertext stays so an interrupted or repeated review need not download it again. Decoded rows are released one by one, but the whole body is decoded first because that step also checks the encoding. Decoding row by row should save up to about one copy of the body, but it would rewrite a check that rejects malformed data from the relay. Real groups are far below the limit, so the code stays as it is.
