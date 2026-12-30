@@ -4,7 +4,7 @@ title: 'DRM の映像の試作 2: 選んだ合成の方法を Chromium 159 に�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T21:28:13Z'
-updated_date: '2026-12-30T06:17:25Z'
+updated_date: '2026-12-30T09:14:45Z'
 labels: []
 dependencies:
   - TASK-317
@@ -31,10 +31,10 @@ ordinal: 324000
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 MSE の映像を WebKit に中継し，再生，一時停止，シーク，画質の切り替えがページの中でできる
-- [ ] #2 字幕と操作ボタンが映像の上に出て，スクロール，分割表示，タブの切り替え，全画面，ピクチャーインピクチャーで映像の位置が合う．ずれは frame 数で示す
-- [ ] #3 4K と HDR10，Dolby Vision，E-AC-3 の結果を，試作 1 の値と比べて示す
+- [x] #2 字幕と操作ボタンが映像の上に出て，スクロール，分割表示，タブの切り替え，全画面，ピクチャーインピクチャーで映像の位置が合う．ずれは frame 数で示す
+- [x] #3 4K と HDR10，Dolby Vision，E-AC-3 の結果を，試作 1 の値と比べて示す
 - [x] #4 isTypeSupported と decodingInfo の答えを Safari の答えと並べ，対象外のページの答えが変わらない事を試験で示す
-- [ ] #5 映像のために増えた Chromium の patch の数，ファイル数，行数と，別の版のソースに当てた時に当たらない数を示す
+- [x] #5 映像のために増えた Chromium の patch の数，ファイル数，行数と，別の版のソースに当てた時に当たらない数を示す
 - [ ] #6 続けるか，止めるかの勧めを記録に残す．その後は，配信サービスで試す前に owner に聞く
 - [ ] #7 負荷を測った表がある．browser，renderer，Chromium の GPU process，WebKit，WindowServer の CPU，GPU 時間，電力，メモリを，再生だけ，字幕と操作ボタンが動く時，ページの別の所が動き続ける時，スクロール中，全画面，一時停止中と隠れたタブで，同じ映像を Chromium だけで再生した時（できれば Safari も）と比べる
 - [ ] #8 保護された映像が無いページで，負荷が変わらない事を数字で示す
@@ -54,4 +54,8 @@ ordinal: 324000
 2026-12-30: 2 つ目の単位（pstack/drm-formats/work，1a1403f98．記録 docs/reviews/2026-12-30-drm-formats.ja.md）．4K の SDR，HDR10，Dolby Vision 5 が，WKWebView だけの窓と全画素で一致（HDR が入の OMEN，EDR 2.43．取り込んだ値）．E-AC-3 5.1 と AAC の音つき．isTypeSupported と decodingInfo は 31 行とも Safari のエンジンと同じ．画質の切り替えも動く．4K の HEVC の SDR から同じ大きさの HDR10 は WebKit 自身が失敗する．patch は合わせて 5 個，+371/-21．未確認: 4K の切り替え後の全画素の比較（画面のロック待ち），5.1 の振り分けと音の波形．次: drm-screens（画面の機能）と drm-load（負荷）
 
 2026-12-30 15:15: 4K の画質の切り替え（1080p → HDR10 → SDR → Dolby Vision 5）の後の画面も，WKWebView と全画素で一致（cbacfb21f）．途中の知らせ（drm-screens）: ピクチャーインピクチャーの窓に壁紙が映る．直す対象
+
+2026-12-30: 3 つ目の単位（pstack/drm-screens/work，8f741cb70．記録 docs/reviews/2026-12-30-drm-screens.ja.md）．VM で，タブの切り替え，分割表示，全画面，Space の行き来，Peek，Little Window などが動く．PiP の窓に壁紙が映る不具合を，作りから起きない形に直した．直せない: filter と混ぜ方，回転と 3D，角丸の映像を別の映像に重ねる．試験 unit 116，browser 125 合格．心配: 対象のページは映像が無くても WebKit の process を 1 つ持つ．最初の isTypeSupported が約 0.9 秒止める．負荷が高い時に位置が遅れる．全画面と Space の切り替わりで映像が最大 0.19 秒抜ける
+
+2026-12-30: 更新の負担（#5）: 映像の patch は 5 個，24 file，+493/-22．Chromium の main（162.0.8249，3 つ先の版）の同じ file に，ずれを許さずに当てると，82 か所のうち 11 か所が当たらない．うち 5 か所は Spotify の patch を先に当てていないためで，159 の元の file でも同じ．新しく当たらないのは多くて 6 か所，5 file（display.cc，media_source.cc，ca_layer_tree_coordinator.h と .mm，frame_data.h）．当たった所が正しく動くかと，build は確かめていない．道具: data/drm-port-check.py
 <!-- SECTION:NOTES:END -->
