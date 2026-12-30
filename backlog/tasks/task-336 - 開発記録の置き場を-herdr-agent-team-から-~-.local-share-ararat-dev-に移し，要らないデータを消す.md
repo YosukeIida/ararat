@@ -4,6 +4,7 @@ title: 開発記録の置き場を herdr-agent-team から ~/.local/share/ararat
 status: In Progress
 assignee: []
 created_date: '2026-12-30T19:11:34Z'
+updated_date: '2026-12-30T19:15:26Z'
 labels: []
 dependencies: []
 priority: medium
@@ -24,3 +25,9 @@ ordinal: 342000
 - [ ] #4 vm-unit.sh，webstore-check.py，今も使う docs，design の中のスクリプトが新しい場所を指す．過去の backlog の記録は書き換えない
 - [ ] #5 VM のテストと webstore-check が新しい場所で動き，~/.config/herdr-agent-team が無くなっている
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-31: 一覧を作った（reports/2026-12-31-records-inventory.md と .tsv．repo の外）．まだ何も消していない．消す候補は約 39.6 GB で，うち約 28 GB はアプリの写しと ZIP．本物の個人データは見つからなかった（試験用のログインと Cookie は VM の中の 127.0.0.1 の物だけ）．cctag，cctag.json，ararat.json の控えは，別のセッションが今日ゴミ箱へ移していて対象外．owner の確認待ち
+<!-- SECTION:NOTES:END -->
