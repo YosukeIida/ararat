@@ -4,7 +4,7 @@ title: 'DRM の映像の試作 2: 選んだ合成の方法を Chromium 159 に�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T21:28:13Z'
-updated_date: '2026-12-29T23:13:38Z'
+updated_date: '2026-12-30T01:09:00Z'
 labels: []
 dependencies:
   - TASK-317
@@ -48,4 +48,6 @@ ordinal: 324000
 2026-12-30: B（ページの下に WKWebView を置く）で着手（branch pstack/drm-embed/work，develop には入れない，build は chromium-build-drm）．最初の単位は，手元の暗号化なしの MSE の映像が 1 本ページの中で流れる所まで．patch の大きさと位置のずれを見てから次を決める．全画面で Space を行き来した時の見え方も，この task で見る
 
 2026-12-30: 負荷の条件を足した（owner の質問．t27t 経由）．特に見る点は，穴のために CA layer の経路を外れ，ページ全体を Skia で 1 枚に合成する見込みによる増え方（fable.md の 1 節の U の表）．317 の値は単体のアプリの物で，ページを描く分を含まない．最初の単位の後に測る
+
+2026-12-30: 最初の単位が通った（branch pstack/drm-embed/work，ac6fa07cc．記録 docs/reviews/2026-12-30-drm-embed.ja.md）．手元の 4K の MSE の映像がページの中で WebKit によって流れ，再生，一時停止，シークが動く．スクロールのずれは 8,285 frame 中 4 frame．patch は 3 個，16 file，+159/-7．対象外のページは今までどおり Chromium が再生．画質の切り替えは未対応なので，#1 の印はその単位の後に見直す．次は drm-formats（HDR，Dolby Vision，E-AC-3，型の答え，画質の切り替え）と，全検査の後に drm-load（負荷）
 <!-- SECTION:NOTES:END -->
