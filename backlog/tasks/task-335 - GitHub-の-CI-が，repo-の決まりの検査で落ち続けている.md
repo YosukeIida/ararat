@@ -1,7 +1,7 @@
 ---
 id: TASK-335
 title: GitHub の CI が，repo の決まりの検査で落ち続けている
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-30T16:45:58Z'
 labels: []
