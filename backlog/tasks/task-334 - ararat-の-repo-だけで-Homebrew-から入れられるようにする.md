@@ -1,10 +1,10 @@
 ---
 id: TASK-334
 title: ararat の repo だけで Homebrew から入れられるようにする
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-30T15:01:42Z'
-updated_date: '2026-12-30T16:45:58Z'
+updated_date: '2026-12-30T18:28:30Z'
 labels: []
 dependencies: []
 priority: medium
@@ -34,4 +34,6 @@ owner の決定（2026-12-31）: 新しい tap の repo は作らず，この re
 2026-12-31: 公開の手順の案（親が手元で合流だけ試し，衝突なし）: (1) 公開済みの 0.0.17 と 0.0.22-preview.1 の ZIP を update-feed に固定名で置く，(2) main から短い branch を作り cask と README（TASK-303）だけを入れて main へ，(3) main を develop へ合流，(4) 本物の URL で 2 行を確認，(5) casks-personal の 2 つの cask と bump を外し，tap_migrations.json を置く．Spotify を含む develop を main へ進めなくてよい
 
 2026-12-31: 公開した（main 1e0f79fcd，develop 70d5be49a．update-feed に Ararat.zip と Ararat-Preview.zip）．owner の了解「進めてok」（t27t で本人の入力を確認）．本物の URL で，2 行のまま 0.0.17 と 0.0.22-preview.1 が入る事を，独立した Homebrew の写しで確認（Apple の公証も accepted．起動は VM で確認済み）．残り: casks-personal から 2 つを外す．dotfiles-private の homebrew.nix がその 2 つを宣言しているので，同時に直す必要があり，owner に確認中
+
+2026-12-31: Mac Studio の入手元を切り替えた（dotfiles-private 8a89492，darwin-switch）．source.tap は 2 つとも yosukeiida/ararat，版は 0.0.17 と 0.0.22-preview.1 のまま，保存データ 6,917 file の hash は前後で一致．casks-personal から ararat，ararat-preview，nimbus と bump を外し，tap_migrations.json で移転先を伝える．MacBook Air の適用は未実施（owner の了承に含まれない）
 <!-- SECTION:NOTES:END -->
