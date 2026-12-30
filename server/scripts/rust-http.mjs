@@ -52,6 +52,7 @@ function cycleTests() {
     [random]: "Runs separately for each random seed.",
     [mixed]: "Replays a long edit sequence when ARARAT_SPLIT_SEED is set.",
     [largeTest]: "Runs under --large-cycle because the regular install check uses 260 tabs.",
+    "sync_actions::cycle_test::floor_test::page_load_test::load": "Measures daily budgets with PAGE_LOAD set.",
     "sync_check::tests::snapshot_with_three_thousand_waiting": "Times local snapshots with over 3000 archived tabs.",
   });
   if (process.env.ARARAT_SPLIT_SEED) tests.push(mixed);
