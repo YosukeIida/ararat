@@ -4,7 +4,7 @@ title: 'DRM の映像の試作 2: 選んだ合成の方法を Chromium 159 に�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T21:28:13Z'
-updated_date: '2026-12-30T09:14:45Z'
+updated_date: '2026-12-30T10:24:57Z'
 labels: []
 dependencies:
   - TASK-317
@@ -58,4 +58,8 @@ ordinal: 324000
 2026-12-30: 3 つ目の単位（pstack/drm-screens/work，8f741cb70．記録 docs/reviews/2026-12-30-drm-screens.ja.md）．VM で，タブの切り替え，分割表示，全画面，Space の行き来，Peek，Little Window などが動く．PiP の窓に壁紙が映る不具合を，作りから起きない形に直した．直せない: filter と混ぜ方，回転と 3D，角丸の映像を別の映像に重ねる．試験 unit 116，browser 125 合格．心配: 対象のページは映像が無くても WebKit の process を 1 つ持つ．最初の isTypeSupported が約 0.9 秒止める．負荷が高い時に位置が遅れる．全画面と Space の切り替わりで映像が最大 0.19 秒抜ける
 
 2026-12-30: 更新の負担（#5）: 映像の patch は 5 個，24 file，+493/-22．Chromium の main（162.0.8249，3 つ先の版）の同じ file に，ずれを許さずに当てると，82 か所のうち 11 か所が当たらない．うち 5 か所は Spotify の patch を先に当てていないためで，159 の元の file でも同じ．新しく当たらないのは多くて 6 か所，5 file（display.cc，media_source.cc，ca_layer_tree_coordinator.h と .mm，frame_data.h）．当たった所が正しく動くかと，build は確かめていない．道具: data/drm-port-check.py
+
+2026-12-30 19:24: 負荷の途中の値（pstack/drm-load/work，0f2689d7c．記録 docs/reviews/2026-12-30-drm-embed-load.ja.md．3 回のうち 1 回目の全場面と，再生だけの 2 回目まで）．再生だけと一時停止は CPU も GPU 時間も増えない．字幕と操作部やページが動く時は CPU +4〜5 ポイント，スクロール中 +12，隠れたタブ（音あり）+7．GPU 時間は 0 から約 10 %．落ちた frame は 0．映像の無いページは増えない．メモリは止めた映像や隠れたタブで約 220〜250 MiB 多い．減らす案（未実装）: 穴を CA layer の経路で扱う，byte のまま渡す，隠れている間は映像を止める．残りは画面のロックが解けたら自動で測る（12/31 4:50 頃まで）
+
+2026-12-30: 勧めの案: 続ける．理由: 画質が Safari のエンジンと一致，画面の機能が動く，patch 493 行で 3 つ先の版でも当たらないのは多くて 6 か所，見ているだけなら負荷が増えない．未確認で一番大きいのは，暗号化した映像が同じ経路で出るか．次は owner の了解が要る（配信サービス 1 つで，owner のアカウントで試す．最初の候補は Netflix．Disney+ は Compass の開発中にアカウントが一時的に止められた例がある）
 <!-- SECTION:NOTES:END -->
