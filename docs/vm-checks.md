@@ -134,7 +134,7 @@ booting the base.
    `machineIdentifier` in the host design directory.
 
    ```sh
-   identity="$HOME/.config/herdr-agent-team/ararat/design/ararat-base-machine-identifier.json"
+   identity="$HOME/.local/share/ararat-dev/design/ararat-base-machine-identifier.json"
    mkdir -p "${identity%/*}"
    jq -e '.machineIdentifier | select(type == "string" and length > 0)' \
      "$ARARAT_VM_STORAGE/ararat-base/config.json" > "$identity.new" &&
@@ -171,7 +171,7 @@ Host-side capture requires no Screen Recording permission. Run with
 `--self-test` to verify frame detection and failure reporting without a guest.
 
 The runners `guest-u16matrix.sh` and `guest-exitchecks.sh` are not in this
-repository; they live in `~/.config/herdr-agent-team/ararat/design/vm/`. Start
+repository; they live in `~/.local/share/ararat-dev/design/vm/`. Start
 each from SSH through `vm-run-in-console.sh`, staged beside
 `vm-local-network-setup.sh` because `osascript` and `open` under SSH can prompt
 for screen access on behalf of `sshd-session`. The gate selects the helper CLI
@@ -234,7 +234,7 @@ Run `bash macos/scripts/vm-local-network-setup.sh --self-test` on the host to
 check both CLIs with stubs, early completion evidence, and timeout reporting
 and failure export.
 
-The host runner `vm-u16matrix.sh` in `~/.config/herdr-agent-team/ararat/design/`
+The host runner `vm-u16matrix.sh` in `~/.local/share/ararat-dev/design/`
 uses `~/ararat-vm-share` for transfer. Give each run a unique ID. The runner
 extracts results into the requested host output directory. Its `EXIT` trap
 removes `<unit>.stage-<run>.tar`, `<unit>.res-<run>.tar`, and the temporary

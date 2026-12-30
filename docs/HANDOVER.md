@@ -17,10 +17,10 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - An inherited `CARGO_TARGET_DIR` could put the core outside the directory UniFFI reads.
   Spaces in the checkout path alone did not reproduce the error. Since 3f8525fc,
   `build-core.sh` sets the target directory to `core/target`.
-- Round 2 is merged into `develop`: Gate 3 (profile deletion, its resume race fix, Cancel Deletion, the Peek input-router wait) and `fix/folderrelease`. Results: `~/.config/herdr-agent-team/ararat/reports/round2-orchestrator-*.md`.
+- Round 2 is merged into `develop`: Gate 3 (profile deletion, its resume race fix, Cancel Deletion, the Peek input-router wait) and `fix/folderrelease`. Results: `~/.local/share/ararat-dev/reports/round2-orchestrator-*.md`.
 - The nine Round 3 assignments are complete. Arc measurements and verification
   with a real translation model remain open in the Round 3 record.
-  See `~/.config/herdr-agent-team/ararat/reports/round3-status.md`.
+  See `~/.local/share/ararat-dev/reports/round3-status.md`.
   `develop` includes `feat/pip` at `e63a8a29` and `feat/mediaplayer` at `f5ebbf15`.
 - `vm-unit.sh` starts lume with [`--audio-device null-output`](vm-checks.md#full-vm-gate-criteria).
   The audio and video checks for `pip` and `mediaplayer` (`variant=av`) passed on
@@ -96,7 +96,7 @@ system log, so we infer the same cause. Later runs of the same list did not prom
 copy with new bundle IDs and no saved decision, opened with `open -n`, was neither blocked nor
 asked in 27 launches.
 
-See `~/.config/herdr-agent-team/ararat/reports/` for `localnetwork-builds.md`, `localnetwork-chrome.md`,
+See `~/.local/share/ararat-dev/reports/` for `localnetwork-builds.md`, `localnetwork-chrome.md`,
 `localnetwork-variants.md`, `localnetwork-responsibility.md`, `localnetwork-13.md`, `localnetwork-14.md`,
 `localnetwork-15.md` and `normalpreview-11.md`.
 

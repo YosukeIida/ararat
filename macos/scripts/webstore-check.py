@@ -26,7 +26,7 @@ import zipfile
 EXTENSION_ID = "aapbdbdomjkkjkaonfhkkikfgjllcleb"
 LISTING_URL = "https://chromewebstore.google.com/detail/google-translate/" + EXTENSION_ID
 CRX_URL = "https://clients2.google.com/service/update2/crx"
-FIXTURE = Path.home() / ".config/herdr-agent-team/ararat/data/webstore-fixture"
+FIXTURE = Path.home() / ".local/share/ararat-dev/data/webstore-fixture"
 MAX_BYTES = 10 * 1024 * 1024
 INSTALL_CONDITIONS = {"store_registry", "settings_row", "extensions_menu",
                       "profile_isolation", "pinned_url_tile", "permission_prompt_on_source_window",

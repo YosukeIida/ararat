@@ -1,6 +1,6 @@
 # U20 モックとの照合
 
-原本はオーナーの [Ararat Phase 4 mock](https://claude.ai/artifact/JMh3V3otxr29ivxFFwn6hm) である．`~/.config/herdr-agent-team/ararat/reports/design-u20/u20mock/project` に 76 枚のボードと `canvas.json` の写しがある．`mock-decisions.md` と `ui-inventory.md` は原本に含まれず，所在は未確認である．図とオーナーの決定が異なる場合は決定を優先する．Batch A のリンク 7 件に対応するページも同名で収録されている．
+原本はオーナーの [Ararat Phase 4 mock](https://claude.ai/artifact/JMh3V3otxr29ivxFFwn6hm) である．`~/.local/share/ararat-dev/reports/design-u20/u20mock/project` に 76 枚のボードと `canvas.json` の写しがある．`mock-decisions.md` と `ui-inventory.md` は原本に含まれず，所在は未確認である．図とオーナーの決定が異なる場合は決定を優先する．Batch A のリンク 7 件に対応するページも同名で収録されている．
 
 ## トークンテストと構造検査
 
@@ -10,7 +10,7 @@ Swiftのテストは[照合表](research/mock-values.json)の値をアプリと�
 
 
 ```sh
-MOCK_PROJECT="$HOME/.config/herdr-agent-team/ararat/reports/design-u20/u20mock/project"
+MOCK_PROJECT="$HOME/.local/share/ararat-dev/reports/design-u20/u20mock/project"
 direnv exec . env -u DEVELOPER_DIR -u SDKROOT swift test --package-path macos --no-parallel --filter MockParityTests
 uv run --no-project python macos/scripts/mock-values/census.py "$MOCK_PROJECT"
 ```

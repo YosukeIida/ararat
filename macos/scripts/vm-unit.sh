@@ -87,7 +87,7 @@ for pending in "$storage"/.ararat-*.vm-unit; do
 done
 [[ ! -e $vm_dir && ! -L $vm_dir ]] || fail "$vm already exists without a vm-unit.sh lease."
 
-identity="$HOME/.config/herdr-agent-team/ararat/design/ararat-base-machine-identifier.json"
+identity="$HOME/.local/share/ararat-dev/design/ararat-base-machine-identifier.json"
 jq -e --slurpfile recorded "$identity" '
   $recorded == [.machineIdentifier] and (.machineIdentifier | type == "string" and length > 0)
 ' "$storage/ararat-base/config.json" >/dev/null || fail "Record the stopped base identity in $identity."

@@ -55,7 +55,7 @@
 3. ホストの別のシェルから`lume stop ararat-base --storage "$ARARAT_VM_STORAGE"`を実行する．停止後に`machineIdentifier`をホストのdesignディレクトリに記録する．
 
    ```sh
-   identity="$HOME/.config/herdr-agent-team/ararat/design/ararat-base-machine-identifier.json"
+   identity="$HOME/.local/share/ararat-dev/design/ararat-base-machine-identifier.json"
    mkdir -p "${identity%/*}"
    jq -e '.machineIdentifier | select(type == "string" and length > 0)' \
      "$ARARAT_VM_STORAGE/ararat-base/config.json" > "$identity.new" &&
@@ -77,7 +77,7 @@ uv run --script macos/scripts/vm-display-preflight.py \
 
 事前確認は指定したVMの起動時刻を記録し，`lume`がアクティブなコンソールにログインしていることを確認する．署名済みヘルパーは，コンソールの準備前と一時ウィンドウが赤から青に切り替わった後に，アラートを確認する．ホストはフレームを取得するたびにVNCに接続し，両方の色を順に検出する．SSHが応答していても，画面が更新されなければスイートを中止する．ホストからの取得に画面収録の許可は必要ない．`--self-test`でゲストを使わずにフレームの判定と失敗時の報告を検証できる．
 
-ランナーの`guest-u16matrix.sh`と`guest-exitchecks.sh`はこのrepoになく，`~/.config/herdr-agent-team/ararat/design/vm/`に置いている．各ランナーは，`vm-local-network-setup.sh`と同じディレクトリに配置した`vm-run-in-console.sh`を通してSSHから起動する．`osascript`や`open`をSSH配下で動かすと，`sshd-session`の画面アクセスを確認するダイアログが出ることがあるためである．ゲートがシステムのアラートで止まったときは，ゲストのコンソールでアラートを閉じてから再実行する．ヘルパーが実際のダイアログに応答した直後に，同じビルドでゲートを再実行する挙動は未確認である．
+ランナーの`guest-u16matrix.sh`と`guest-exitchecks.sh`はこのrepoになく，`~/.local/share/ararat-dev/design/vm/`に置いている．各ランナーは，`vm-local-network-setup.sh`と同じディレクトリに配置した`vm-run-in-console.sh`を通してSSHから起動する．`osascript`や`open`をSSH配下で動かすと，`sshd-session`の画面アクセスを確認するダイアログが出ることがあるためである．ゲートがシステムのアラートで止まったときは，ゲストのコンソールでアラートを閉じてから再実行する．ヘルパーが実際のダイアログに応答した直後に，同じビルドでゲートを再実行する挙動は未確認である．
 
 ゲートは署名を検証し，バンドルの`CFBundleVersion`からCLIを選ぶ．ベースイメージに導入済みの旧ヘルパー（バージョン1）はそのまま使える．後述の機能を使うには手順1に従ってバージョン2をビルドし，配置する．`16672b2b`からビルドしたバンドルはCLIがバージョン2，バンドル表記がバージョン1であるため，再ビルドが必要である．
 
@@ -95,7 +95,7 @@ uv run --script macos/scripts/vm-display-preflight.py \
 
 ゲストで`ARARAT_LOCAL_NETWORK_DIAGNOSTICS_DIR`を指定すると，診断ファイルをランナーの結果ディレクトリにコピーできる．診断の転送を設定したホストランナーは，失敗時も出力先の`local-network/`と`exit/local-network/`に診断を回収する．手動実行では，出力に示されたゲストのディレクトリをクローンの破棄前に回収する．ホストで`bash macos/scripts/vm-local-network-setup.sh --self-test`を実行すると，両方のCLIのスタブ，探索を早期終了するための証拠の判定，時間切れの報告と失敗時の診断の書き出しを確認できる．
 
-`~/.config/herdr-agent-team/ararat/design/`にあるホスト側の`vm-u16matrix.sh`は，`~/ararat-vm-share`を転送に使う．実行ごとに固有のIDを指定する．ランナーは結果を指定されたホスト側の出力先に展開する．転送や展開に失敗した場合も，`EXIT`トラップで`<unit>.stage-<run>.tar`，`<unit>.res-<run>.tar`，一時バンドル`.scratch/ararat-bundle.*`を削除する．トラップが動く前にランナーが停止すると，tarが共有フォルダに残ることがある．
+`~/.local/share/ararat-dev/design/`にあるホスト側の`vm-u16matrix.sh`は，`~/ararat-vm-share`を転送に使う．実行ごとに固有のIDを指定する．ランナーは結果を指定されたホスト側の出力先に展開する．転送や展開に失敗した場合も，`EXIT`トラップで`<unit>.stage-<run>.tar`，`<unit>.res-<run>.tar`，一時バンドル`.scratch/ararat-bundle.*`を削除する．トラップが動く前にランナーが停止すると，tarが共有フォルダに残ることがある．
 
 結果の回収後に`macos/scripts/vm-unit.sh stop <unit>`を実行する．このコマンドはクローンを停止・削除し，共有フォルダに残った`<unit>.`で始まるファイルを削除する．複製・起動・テストに失敗した場合も同じコマンドを使う．`stop`が後片付けを終えてリースを削除すると，次のクローンを作成できる．ゲスト側の展開先と一時ファイルはゲストのディスクに置く．
 

@@ -1,6 +1,6 @@
 # U20 mock parity
 
-The source is the owner's [Ararat Phase 4 mock](https://claude.ai/artifact/JMh3V3otxr29ivxFFwn6hm) artifact. `~/.config/herdr-agent-team/ararat/reports/design-u20/u20mock/project` holds a copy of its 76 boards and `canvas.json`. The artifact omits `mock-decisions.md` and `ui-inventory.md`, and neither file has been located. Owner decisions take precedence over drawings. The seven Batch A links use the same filenames as the project.
+The source is the owner's [Ararat Phase 4 mock](https://claude.ai/artifact/JMh3V3otxr29ivxFFwn6hm) artifact. `~/.local/share/ararat-dev/reports/design-u20/u20mock/project` holds a copy of its 76 boards and `canvas.json`. The artifact omits `mock-decisions.md` and `ui-inventory.md`, and neither file has been located. Owner decisions take precedence over drawings. The seven Batch A links use the same filenames as the project.
 
 ## Token and structure checks
 
@@ -9,7 +9,7 @@ The Swift suite compares the [reviewed token table](research/mock-values.json) w
 `census.py` below counts the CSS declarations across the pages that still need triage. Its count is an upper bound: candidates include stylesheet rules shared by many boards, board annotations, inline variants and unbuilt surfaces, and the number that needs a Swift mapping is still unknown.
 
 ```sh
-MOCK_PROJECT="$HOME/.config/herdr-agent-team/ararat/reports/design-u20/u20mock/project"
+MOCK_PROJECT="$HOME/.local/share/ararat-dev/reports/design-u20/u20mock/project"
 direnv exec . env -u DEVELOPER_DIR -u SDKROOT swift test --package-path macos --no-parallel --filter MockParityTests
 uv run --no-project python macos/scripts/mock-values/census.py "$MOCK_PROJECT"
 ```
