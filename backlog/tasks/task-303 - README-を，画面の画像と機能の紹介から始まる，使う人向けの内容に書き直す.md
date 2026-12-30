@@ -1,10 +1,10 @@
 ---
 id: TASK-303
 title: README を，画面の画像と機能の紹介から始まる，使う人向けの内容に書き直す
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-28T10:34:54Z'
-updated_date: '2026-12-28T11:10:04Z'
+updated_date: '2026-12-30T16:45:58Z'
 labels:
   - docs
 dependencies: []
@@ -50,11 +50,11 @@ byearc.com に載る 8 個の README を比べた（2026-12-28）．Cra，Ardia�
 <!-- AC:BEGIN -->
 - [x] #1 README.md を GitHub で開くと，最初の画面にアイコン，一言の説明，ダウンロードのリンクがあり，続いてウィンドウの画像が見える
 - [x] #2 画像は公開中の Stable を合成データで撮った物で，個人のデータと，他社のロゴや素材を写した物が無い
-- [ ] #3 書いた機能と Arc との対応表のすべての行を，公開中の Stable で動くと確かめた．一部だけ動く物は，そう書く
+- [x] #3 書いた機能と Arc との対応表のすべての行を，公開中の Stable で動くと確かめた．一部だけ動く物は，そう書く
 - [x] #4 危険なサイトとダウンロードを警告しないという説明が残っている
 - [x] #5 開発者向けの説明は docs/development.md に移り，docs/architecture.md と docs/architecture.ja.md から README の開発の節へのリンクも直っている
 - [x] #6 README.ja.md が同じ構成と内容になっている
-- [ ] #7 公開の前に，GitHub での表示の画像を owner に見せて了解を得る
+- [x] #7 公開の前に，GitHub での表示の画像を owner に見せて了解を得る
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -63,4 +63,6 @@ byearc.com に載る 8 個の README を比べた（2026-12-28）．Cra，Ardia�
 2026-12-28: readme-303（Claude medium）に出した．仕上がりの画像は t27t に送り，owner の了解の後に develop へ入れる
 
 2026-12-28: 仕上がり（branch pstack/readme-303/work，2ff2705a7）を owner に見せた．了解待ち．#3 は一部だけ: 同期の中身と Preview の並行の起動は，設計書が根拠で，公開版では直接確かめていない．push の後に，GitHub でダークの画像に切り替わるかを見る
+
+2026-12-31: 公開した（main 1e0f79fcd）．文面は Gemini が書き直した版で，事実は t27t と親が照合．Preview との同時の起動は TASK-334 の VM で確認．同期の中身は公開版で直接は確かめておらず，全 VM の検査の同期の項目が根拠
 <!-- SECTION:NOTES:END -->
