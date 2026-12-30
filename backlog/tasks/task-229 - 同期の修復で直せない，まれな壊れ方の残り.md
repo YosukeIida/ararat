@@ -1,10 +1,10 @@
 ---
 id: TASK-229
 title: 同期の修復で直せない，まれな壊れ方の残り
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-25T19:32:21Z'
-updated_date: '2026-12-30T03:46:42Z'
+updated_date: '2026-12-30T04:13:35Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,7 +19,7 @@ TASK-146 の設計とレビュー（reports/local-damage-repair-review-final.txt
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 それぞれ，画面の操作で戻れるか，戻れない理由と案内が画面に出る
+- [x] #1 それぞれ，画面の操作で戻れるか，戻れない理由と案内が画面に出る
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -30,4 +30,6 @@ TASK-146 の設計とレビュー（reports/local-damage-repair-review-final.txt
 2026-12-30: 3（Clear Archive）の直しと，1，2（同期の分），4，5 の案内を batch-022 に入れた（9593cf455，8d3413e6b）．修復を出す条件と，鍵や操作を消す条件は変えていない．残りは束の Swift の試験と全検査
 
 2026-12-30: 全検査（gate074）に合格し，develop に統合（e88effab6）．0.0.22 Preview で公開中
+
+2026-12-30: 0.0.22 Preview（v0.0.22-preview.1，e88effab6）で公開した
 <!-- SECTION:NOTES:END -->

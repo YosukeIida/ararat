@@ -1,10 +1,10 @@
 ---
 id: TASK-332
 title: Little Window で ⌘T を押すと，通常の窓に about:blank のタブが開く
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-29T23:22:39Z'
-updated_date: '2026-12-30T03:46:42Z'
+updated_date: '2026-12-30T04:13:35Z'
 labels:
   - little-window
 dependencies: []
@@ -54,4 +54,6 @@ owner の報告と承認（2026-12-30）: Little Window で ⌘T を押すと，
 2026-12-30: VM の実際のアプリで合格（upgrade-0022）．開いた元の窓を閉じると ⌘T と ⌘L で Return が効かない問題（⌘L は 0.0.17 から）も直した（a1b433d66）．残り: 全検査（gate073）
 
 2026-12-30: 全検査（gate074）に合格し，develop に統合（e88effab6）．0.0.22 Preview で公開中
+
+2026-12-30: 0.0.22 Preview（v0.0.22-preview.1，e88effab6）で公開した
 <!-- SECTION:NOTES:END -->

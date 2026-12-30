@@ -1,10 +1,10 @@
 ---
 id: TASK-331
 title: 保存データのファイルが壊れている時，何も表示せずに終了する
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-29T22:30:43Z'
-updated_date: '2026-12-30T03:46:42Z'
+updated_date: '2026-12-30T04:13:35Z'
 labels: []
 dependencies: []
 priority: medium
@@ -30,4 +30,6 @@ ordinal: 337000
 2026-12-30: VM の実際のアプリで合格（upgrade-0022）．途中で，フォルダを読めない時に Show in Finder を押すと，macOS が「damaged」と言って保存データのフォルダをゴミ箱に入れるよう勧める問題を見つけ，フォルダを開かずに選んで見せる形に直した（72aa36852）．直した後は 20 回とも警告なし．未確認: VoiceOver の読み上げ，mode 600 のフォルダ
 
 2026-12-30: 全検査（gate074）に合格し，develop に統合（e88effab6）．0.0.22 Preview で公開中
+
+2026-12-30: 0.0.22 Preview（v0.0.22-preview.1，e88effab6）で公開した
 <!-- SECTION:NOTES:END -->
