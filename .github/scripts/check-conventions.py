@@ -32,7 +32,7 @@ sync_pending sync_attempts sync_check_progress sync_writer_state sync_writer_pro
 sync_pins_available sync_initial_lease sync_clear_archive_preview confirm_sync_clear_archive discard_sync_edit
 open_sync_pins_fixture initial_backup_matches initial_preview initial_acquire initial_renew initial_release
 initial_cancel initial_begin initial_checkpoint initial_reapprove release_initial_id resume_initial
-device_status removal_candidates sync_credential_device sync_reset_proof begin_sync_reset
+device_status removal_candidates sync_reset_proof begin_sync_reset
 begin_candidate_reset pending_sync_reset finish_sync_reset sync_restored_writer fence_sync_restore
 prepare_sync_replacement replace_sync_writer reenrollment_preview begin_reenrollment start_sync_recovery
 check_recovery_candidate recovery_candidates recovery_devices recovery_streams verify_recovery_cut
@@ -72,6 +72,7 @@ LAYER_INCLUDE = re.compile(r'^\+\s*#\s*(?:include|import)\s+"(ararat/[^"]+)"')
 PUBLIC_HEADERS = {
     "ararat/core/ararat_hooks.h",
     "ararat/core/ararat_profile_access.h",
+    "ararat/core/ararat_protected_media_renderer.h",
     "ararat/core/ararat_update_hooks.h",
     "ararat/core/public/AraratEngine.h",
 }
