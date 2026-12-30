@@ -359,7 +359,7 @@ func peekDownloadFixtureHoldsAttachmentUntilReleased() async throws {
 }
 
 @MainActor
-@Test func peekPrintActivationTargetsHeadingWhenPreviewControlsAreReady() {
+@Test func peekPrintActivationWaitsForPreviewControlsAndInput() {
     let area = NSAccessibilityElement()
     let heading = NSAccessibilityElement()
     heading.setAccessibilityRole(NSAccessibility.Role(rawValue: "AXHeading"))
@@ -374,7 +374,13 @@ func peekDownloadFixtureHoldsAttachmentUntilReleased() async throws {
     pdfArea.setAccessibilityChildren([pdfButton])
     area.setAccessibilityChildren([heading, button, pdfArea])
 
-    #expect(PeekCheck.printPreviewHeading(in: area) == nil)
+    var router = ["widget_present": true, "active": true, "blocked": false, "ignoring": false, "context_menu_open": false]
+    #expect(PeekCheck.printPreviewHeading(in: area, router: router) == nil)
     button.setAccessibilityEnabled(true)
-    #expect(PeekCheck.printPreviewHeading(in: area) === heading)
+    for flag in ["active", "blocked", "ignoring"] {
+        router[flag]?.toggle()
+        #expect(PeekCheck.printPreviewHeading(in: area, router: router) == nil)
+        router[flag]?.toggle()
+    }
+    #expect(PeekCheck.printPreviewHeading(in: area, router: router) === heading)
 }

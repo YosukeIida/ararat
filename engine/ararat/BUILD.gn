@@ -516,6 +516,7 @@ source_set("entry") {
     "//chrome/browser/password_manager/factories",
     "//chrome/browser/media/webrtc",
     "//chrome/browser/picture_in_picture",
+    "//chrome/browser/printing",
     "//chrome/browser/devtools",
     "//chrome/browser/download",
     "//chrome/browser/download/bubble",

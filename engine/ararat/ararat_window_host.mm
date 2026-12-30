@@ -66,6 +66,7 @@
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "url/origin.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/printing/print_preview_dialog_controller.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -2089,6 +2090,14 @@ class PeekObserver : public content::WebContentsObserver {
 - (BOOL)canGoForward { return self.contents && self.contents->GetController().CanGoForward(); }
 - (BOOL)failed { return self.contents && self.contents->IsCrashed(); }
 - (NSDictionary*)checkMouseInputRouter { return AraratCheckMouseInputRouter(self.contents); }
+- (NSDictionary*)checkPrintPreviewInputRouter {
+  const auto* args = base::CommandLine::ForCurrentProcess();
+  if (args->GetSwitchValueASCII("ararat-screen") != "peek" && args->GetSwitchValueASCII("ararat-check") != "peek")
+    return AraratCheckMouseInputRouter(nullptr);
+  auto* controller = printing::PrintPreviewDialogController::GetInstance();
+  auto* contents = self.contents;
+  return AraratCheckMouseInputRouter(controller && contents ? controller->GetPrintPreviewForContents(contents) : nullptr);
+}
 - (BOOL)readyForFocus { return self.contents && self.contents->CompletedFirstVisuallyNonEmptyPaint(); }
 - (BOOL)hasModalDialog {
   auto* contents = self.contents;
