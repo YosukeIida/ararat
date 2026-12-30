@@ -1,64 +1,175 @@
-# Ararat
+<p align="center">
+  <img src="macos/Resources/AppIcon.svg" width="112" height="112" alt="">
+</p>
 
-A macOS browser on Chromium with an Arc-style workflow. Stable and Preview builds
-are available.
+<h1 align="center">Ararat</h1>
 
-The name comes from Mount Ararat, where Noah’s ark came to rest. “Ark” sounds
-like “Arc”, the browser whose workflow Ararat follows.
+<p align="center">
+  A Chromium-based Mac browser built around Arc’s workflow
+</p>
 
-Licensed under GPL-3.0 (`LICENSE`).
+<p align="center">
+  <a href="https://github.com/YosukeIida/ararat/releases/latest"><b>Download for Mac</b></a> ·
+  <a href="https://github.com/YosukeIida/ararat/releases">Release notes</a> ·
+  <a href="#migrating-from-arc">Migrating from Arc</a> ·
+  <a href="README.ja.md">日本語</a>
+</p>
 
-## Installing Ararat
+<p align="center">
+  <a href="https://github.com/YosukeIida/ararat/releases/latest"><img alt="Latest version" src="https://img.shields.io/github/v/release/YosukeIida/ararat?label=version"></a>
+  <img alt="macOS 15 or later, Apple silicon" src="https://img.shields.io/badge/macOS_15%2B-Apple_silicon-lightgrey">
+  <a href="LICENSE"><img alt="GPL-3.0 license" src="https://img.shields.io/badge/license-GPL--3.0-lightgrey"></a>
+</p>
 
-Stable and Preview require macOS 15 or later. Install either or both Homebrew casks.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/window-dark.webp">
+    <img src="docs/images/window-light.webp" width="860" alt="Ararat main window with favorites, a pinned folder, and Today tabs in the left sidebar next to an open article.">
+  </picture>
+</p>
+
+Ararat is a Mac browser that keeps your tabs organized in a sidebar. Tabs are grouped into spaces where pinned tabs stay put, while unused Today tabs move to the Archive automatically after 12 hours.
+
+It includes Split View, a command bar, Little Window, and Chrome extensions, and imports your Arc sidebar directly. Sync between Macs is end-to-end encrypted with no account required (using sync requires [running your own sync server](#sync)).
+
+## Features
+
+### Spaces and profiles
+
+Separate work, home, reading, and other contexts into dedicated spaces, each with its own colors, pinned tabs, and folders. Because every space belongs to a profile with its own favorites and cookies, you can stay signed into different accounts on the same site. Switch spaces with <kbd>⌃1</kbd>–<kbd>⌃9</kbd>.
+
+Today tabs left untouched for 12 hours move to the Archive automatically. Press <kbd>⇧⌘T</kbd> to bring back the most recently archived tab, or adjust the interval in Settings › Tabs.
+
+### Split View
+
+Drag a tab onto the page or press <kbd>⌃⇧=</kbd> to view pages side by side. When two panes aren’t enough, add more.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/split-view-dark.webp">
+    <img src="docs/images/split-view-light.webp" width="760" alt="Split View with a route map in the left pane and a chapter outline in the right pane, both tabs grouped into a single row in the sidebar.">
+  </picture>
+</p>
+
+### Command Bar
+
+Press <kbd>⌘T</kbd> to open the command bar. Start typing to jump to an open tab, search browsing history, search the web, or look up a command.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/command-bar-dark.webp">
+    <img src="docs/images/command-bar-light.webp" width="760" alt="Command Bar open over a page. Typing “tide” brings up a web search, two open tabs, and two pages from browsing history.">
+  </picture>
+</p>
+
+### Little Window and Air Traffic Control
+
+With Ararat set as your default browser, links opened from other apps can open in a Little Window. Close it when you’re done, or press <kbd>⌘O</kbd> to move the page into a space. Use Air Traffic Control to decide which sites open in which space.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/little-window-dark.webp">
+    <img src="docs/images/little-window-light.webp" width="640" alt="A Little Window displaying a tide table, with a profile menu, the address, and an “Open in Studio” button along the top bar.">
+  </picture>
+</p>
+
+### More features
+
+- **Peek**: <kbd>⇧</kbd>-click any link to view it on top of the current page.
+- **Video and audio**: Audio and video playing in another tab appear in the sidebar, and video can be moved into Picture in Picture.
+- **Hidden sidebar**: Press <kbd>⌘S</kbd> to hide the sidebar; move the pointer to the left edge of the window to reveal it temporarily.
+- **Custom shortcuts**: Change key bindings for Ararat’s commands in Settings › Shortcuts.
+- **Chrome extensions**: Install extensions per profile, with their buttons displayed in the address field.
+
+## Installation
+
+Requires a Mac with Apple silicon running macOS 15 or later. Ararat is signed with Developer ID and notarized by Apple.
 
 ```sh
-brew install --cask yosukeiida/casks-personal/ararat
-brew install --cask yosukeiida/casks-personal/ararat-preview
+brew tap yosukeiida/ararat https://github.com/YosukeIida/ararat
+brew install --cask yosukeiida/ararat/ararat
 ```
 
-Stable (`Ararat.app`) and Preview (`Ararat Preview.app`) can run side by
-side. Each keeps its own browser data and settings. To bring Arc data into
-Preview, import it from Preview's Settings.
+If you don’t use Homebrew, download the ZIP from the [latest release](https://github.com/YosukeIida/ararat/releases/latest), unzip it, and move `Ararat.app` to Applications.
 
-Download the Stable build marked **Latest**, or choose a **Pre-release** to try
-the Preview channel ahead of Stable. [GitHub Releases](https://github.com/YosukeIida/ararat/releases)
+### Preview
 
-Unzip the download and move the app to `/Applications`. Releases are signed
-with Developer ID and notarized by Apple, so they open without extra steps.
-Gatekeeper blocks older releases that are ad-hoc signed. For those, remove the
-quarantine attribute in Terminal.
+Install Preview if you want to try changes early. It runs alongside the standard release and keeps its own data and settings separately.
 
 ```sh
-xattr -dr com.apple.quarantine /Applications/Ararat.app           # Stable
-xattr -dr com.apple.quarantine "/Applications/Ararat Preview.app" # Preview
+brew tap yosukeiida/ararat https://github.com/YosukeIida/ararat
+brew install --cask yosukeiida/ararat/ararat-preview
 ```
 
-## Dangerous sites and downloads
+### Prompts and updates
 
-Ararat does not warn you about phishing or malware sites, and it does not check
-downloads against a list of known threats. Google Safe Browsing, which Chrome
-uses for this, is off, so Ararat sends no download details to it. macOS still
-checks downloaded apps when you first open them.
+- During installation, Homebrew asks whether to trust this source (`Do you want to proceed with the trust change? [y/n]`). This prompt appears once each for the standard release and Preview; enter `y` to continue.
+- Even when installed through Homebrew, macOS asks for confirmation on first launch. Choose “Open” to continue.
+- Updates happen inside the app, and a regular `brew upgrade` won’t update it. To update through Homebrew instead, run `brew upgrade --cask yosukeiida/ararat/ararat` (or end with `ararat-preview` for Preview).
+
+## Migrating from Arc
+
+While Arc is installed on your Mac, open **Settings › General › Import from Arc** to bring your existing setup over. macOS asks for permission before Ararat reads saved passwords.
+
+| Imported | Set up after import |
+| --- | --- |
+| Spaces (including colors) and profiles | Website sign-ins |
+| Favorites, pinned tabs, folders, and Today tabs | Extensions |
+| Air Traffic Control rules | Modified keyboard shortcuts |
+| Browsing history, saved passwords, and site icons | Archived tabs |
+
+### Arc feature comparison
+
+| Arc feature | Ararat |
+| --- | --- |
+| Spaces and profiles | Supported |
+| Favorites, pinned tabs, and folders | Supported |
+| Today tabs and auto-archive | Supported (12 hours by default) |
+| Split View | Supported |
+| Command Bar | Supported |
+| Little Arc | Supported (named Little Window) |
+| Peek | Supported |
+| Air Traffic Control | Supported |
+| Picture in Picture | Supported |
+| Space themes | Supported (named Look; up to three colors and grain) |
+| Library | Partial (Archive and Downloads) |
+| Boosts, Easels, Notes, live folders, and Arc Max | Not supported |
+
+Arc is a product of The Browser Company and is not affiliated with Ararat.
+
+## Sync
+
+Two or more Macs can share spaces, folders, tabs, and the Archive. Everything is end-to-end encrypted on each Mac before syncing, so the sync server cannot read your data. No account is required; pair your Macs with a link and an eight-digit code. Browsing history, cookies, and passwords are not synced.
+
+The default sync server is not open to the public, so using sync requires hosting your own server. See the [sync server README](server/README.md) for setup instructions.
+
+## Security and privacy
+
+> [!WARNING]
+> **No warnings for dangerous sites or downloads**
+>
+> Ararat turns off Google Safe Browsing, which Chrome uses for these warnings. Opening phishing or malware sites will not trigger a warning, downloaded files are not checked against known threat lists, and no download details are sent to Safe Browsing.
+>
+> macOS still checks downloaded apps when you open them for the first time.
+
+Search suggestions are on by default, which sends what you type in the command bar to your search engine. You can turn this off in Settings › General.
+
+Third-party cookies are blocked by default, and Ararat sends a signal asking sites not to sell or share your data.
+
+## Limitations
+
+There is no built-in ad blocker. If you want one, install an extension.
+
+Spotify does not play yet. Some protected video and music can play, though Ararat lacks the VMP signature that some streaming services require, so other services may not play either.
 
 ## Development
 
-The design is in `docs/architecture.md`. The dev shell (`nix/flake.nix`, loaded by direnv) provides the Rust toolchain, and Node.js, Ghidra and a JDK for REA (`~/workspace/github.com/morluto/rea`, after `npm ci && npm run build` there). It also points `DEVELOPER_DIR` at nix's apple-sdk, which hides Xcode's `swift` and `swiftc`, so Swift and REA run through the `xc` function below.
+Ararat is built with Swift and Rust on top of a patched Chromium. See [Develop Ararat](docs/development.md) for build and test instructions, and [Architecture](docs/architecture.md) for the design.
 
-```sh
-(cd core && cargo test)                 # core tests
-xc() { env -u SDKROOT DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer "$@"; }
-macos/scripts/build-core.sh             # build the core and regenerate the Swift bindings
-(cd macos && xc swift run AraratHarness) # sidebar harness on a synthetic Arc sidebar
-(cd macos && xc swift run AraratHarness --check path/to/StorableSidebar.json)
-mkdir -p .scratch
-(cd macos && xc swift run AraratHarness --db ../.scratch/ararat.sqlite)
-printf 'space 1\nselect tab-a\nstate\n' | (cd macos && xc swift run AraratHarness)   # drive the harness without the pointer
-xc node ~/workspace/github.com/morluto/rea/scripts/rea.mjs doctor   # REA with the devshell's Ghidra
-```
+## Origin of the name
 
-After `macos/scripts/build-core.sh`, run `xc /usr/bin/ruby macos/scripts/test-swift.rb .scratch/swift.log` from the repository root to run all Swift tests serially. The script overwrites the log with the output and exit status. It checks Swift Testing and XCTest separately against `swift test list` from the same build. Swift Testing counts explicit skips in its total. Missing tests or summaries fail the check even if Swift exits with status 0. Run `/usr/bin/ruby macos/scripts/test-swift.rb --self-test` to check the log parser alone.
+Mount Ararat is where Noah’s ark came to rest, and “ark” is pronounced the same as “Arc”.
 
-The harness reads `space <index>`, `select <row id>`, `state`, `width`, `reset-width`, `sidebar`, `toggle-sidebar`, `close <row id>`, `create-space <name>`, `archive-search <text>`, `archive-delete <id>`, `library [close]`, `restore <id>` and `quit` on stdin and answers each on stdout; a rejected `select` or `close` answers with an error line. End of input does not quit. `--headless` runs the stdin protocol with no window, menu or activation (used by the tests). ⌘W closes the selected Today tab or split; with `--db` the close is saved. Without `--db` the harness uses a database in `TMPDIR` and deletes it on quit, SIGINT or SIGTERM. `width` reports the current sidebar width in points as `ok <width>`; `reset-width` restores 173 pt and replies `ok 173`. Drag the sidebar's right edge to resize it between 164 and 500 pt, or use View → Reset Sidebar Width to restore 173 pt. Dragging the pointer left of 81 pt hides the sidebar and leaves its width at 164 pt. Width is kept per window in memory only. `sidebar` reports `ok docked`, `ok hidden` or `ok floating`; `toggle-sidebar` switches between docked and hidden and reports the resulting state. View → Toggle Sidebar (⌘S) does the same. While hidden, dwelling at the window's left edge reveals a floating sidebar. Before any row is selected, the floating sidebar stays shown; selecting a row enables the pointer and deactivation hiding rules. Sidebar state is not persisted. Main-thread stalls over 100 ms are written to stderr as `hitch <ms> ms`.
+## License
 
-`--db <path>` names the SQLite workspace the harness works in. If it has no spaces, the harness imports the bundled synthetic fixture, or a sidebar file supplied as an additional argument, and flushes it to disk. Later runs load the stored workspace without importing again. The harness flushes on quit and reports errors to stderr. Without `--db` the harness works in a temporary database in `TMPDIR` and deletes it on quit. Edits go through `WorkspaceAdapter` to that database, so with `--db` they survive a later run.
+Ararat is licensed under [GPL-3.0](LICENSE).
