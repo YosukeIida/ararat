@@ -4,7 +4,7 @@ title: 復旧の途中の別の記録か，新しい pin が残る DB でも，C
 status: Review
 assignee: []
 created_date: '2026-12-29T18:27:12Z'
-updated_date: '2026-12-29T22:50:45Z'
+updated_date: '2026-12-30T03:46:42Z'
 labels: []
 dependencies: []
 priority: low
@@ -28,4 +28,6 @@ TASK-321 のレビュー（reports/cancel-recovery-review-final.txt の「task �
 直した（67b890948，試験 c7fe23469，branch pstack/cancel-recovery-journal-review/work）．レビュー（reports/cancel-recovery-journal-review-final.txt）合格，中継の復旧の試験 177 件と Swift の同期・復旧の試験 284 件合格．画面の文 2 点を直してから統合する
 
 2026-12-30: 文の 2 点も直した（3026c0294）．一時的な読み取りの失敗を鍵の不一致と言わず，除外の確認の後の Resume でも案内を出す．Rust 1,658 件合格．0.0.22 の束（batch-022）に入れた
+
+2026-12-30: 全検査（gate074）に合格し，develop に統合（e88effab6）．0.0.22 Preview で公開中
 <!-- SECTION:NOTES:END -->

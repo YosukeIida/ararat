@@ -4,7 +4,7 @@ title: Little Window で ⌘T を押すと，通常の窓に about:blank のタ�
 status: Review
 assignee: []
 created_date: '2026-12-29T23:22:39Z'
-updated_date: '2026-12-30T01:01:40Z'
+updated_date: '2026-12-30T03:46:42Z'
 labels:
   - little-window
 dependencies: []
@@ -52,4 +52,6 @@ owner の報告と承認（2026-12-30）: Little Window で ⌘T を押すと，
 2026-12-30: 87175dbfc を batch-022（c0ff75bae）に入れた．原因は Chromium の IDC_NEW_TAB が popup からタブ付きの窓へ転送されていた事．coreMenuCommand は通らない．プライベートと拡張機能の popup では New Tab を無効にした（コマンドバーが無く，別の窓に開くとプライベートの操作が漏れるため）．Swift 1,696 件，Rust 1,666 件合格．残り: VM の画面の確認（upgrade-0022）と全検査
 
 2026-12-30: VM の実際のアプリで合格（upgrade-0022）．開いた元の窓を閉じると ⌘T と ⌘L で Return が効かない問題（⌘L は 0.0.17 から）も直した（a1b433d66）．残り: 全検査（gate073）
+
+2026-12-30: 全検査（gate074）に合格し，develop に統合（e88effab6）．0.0.22 Preview で公開中
 <!-- SECTION:NOTES:END -->

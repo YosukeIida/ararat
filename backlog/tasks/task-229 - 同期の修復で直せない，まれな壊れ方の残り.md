@@ -4,7 +4,7 @@ title: 同期の修復で直せない，まれな壊れ方の残り
 status: Review
 assignee: []
 created_date: '2026-12-25T19:32:21Z'
-updated_date: '2026-12-29T23:13:38Z'
+updated_date: '2026-12-30T03:46:42Z'
 labels: []
 dependencies: []
 priority: low
@@ -28,4 +28,6 @@ TASK-146 の設計とレビュー（reports/local-damage-repair-review-final.txt
 2026-12-30: 調査（reports/repair-leftovers-final.txt）．5 件とも条件つきで残っている．3（Clear Archive の待ちと image の破損）は診断の結果を失う所だけを直す（worker repair-clear-archive）．2 のうち起動できない場合は別の task にした．1 と 5 は，鍵か未送信の操作を消す修復を出す条件が増えるので，直す時は別の系統のレビューを通す．4 は案内だけで足りる（読めない計画を強制で取り消すと，登録済みの鍵を失いうる）．起きる頻度は分かっていない
 
 2026-12-30: 3（Clear Archive）の直しと，1，2（同期の分），4，5 の案内を batch-022 に入れた（9593cf455，8d3413e6b）．修復を出す条件と，鍵や操作を消す条件は変えていない．残りは束の Swift の試験と全検査
+
+2026-12-30: 全検査（gate074）に合格し，develop に統合（e88effab6）．0.0.22 Preview で公開中
 <!-- SECTION:NOTES:END -->
