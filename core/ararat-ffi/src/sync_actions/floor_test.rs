@@ -656,3 +656,6 @@ fn resume_rejects_a_history_other_than_the_saved_one() {
         assert!(seats[1].w.store.with_replica(|r| Ok(r.rotation_conflict())).unwrap());
     }
 }
+
+#[path = "page_load_test.rs"]
+mod page_load_test;

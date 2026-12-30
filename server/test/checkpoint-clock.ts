@@ -43,6 +43,11 @@ export class Relay extends BaseRelay {
       const reports = db.query("SELECT device FROM writer JOIN meta ON n=7+2*slot");
       return new Response(encode([BigInt(writers.length), BigInt(reports.length), tuple(db.meta(metaSlot.boundary), 2)[0]]));
     }
+    if (path === "/budgets") {
+      const db = new RelayStorage(this.ctx.storage);
+      const pages = db.get<{ requests: number }>("SELECT requests FROM page_budget WHERE slot=1");
+      return new Response(encode([BigInt(pages?.requests ?? 0), BigInt(db.budget().ordinary)]));
+    }
     if (path === "/rotate-roster") {
       const db = this.ctx.storage.sql;
       const [entry, hash, read, device, box, removed] = tuple(decode(new Uint8Array(await request.arrayBuffer())), 6);
@@ -120,7 +125,7 @@ export class Relay extends BaseRelay {
 export default {
   async fetch(request: Request, env: Env) {
     setClock(request);
-    if (["/rotation-status", "/seed-state", "/rotate-roster", "/admit-state", "/rotate-state", "/replace-state"].includes(new URL(request.url).pathname)) {
+    if (["/budgets", "/rotation-status", "/seed-state", "/rotate-roster", "/admit-state", "/rotate-state", "/replace-state"].includes(new URL(request.url).pathname)) {
       return env.RELAY.getByName("v2/" + env.DEPLOYMENT_GENERATION).fetch(request);
     }
     if (request.headers.has("X-Test-New-Generation")) env = { ...env, DEPLOYMENT_GENERATION: nextGeneration };
