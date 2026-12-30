@@ -166,10 +166,6 @@ Spotifyは現時点で再生できません。保護された動画や音楽の�
 
 AraratはSwiftとRustで書かれており、パッチを当てたChromium上で動作します。ビルドとテストの手順は[Araratの開発](docs/development.ja.md)、設計は[アーキテクチャ](docs/architecture.ja.md)にまとめています。
 
-## 名前の由来
-
-Ararat（アララト山）は、ノアの箱舟（Ark）が流れ着いた山です。「Ark」と「Arc」が同じ発音であることにちなんでいます。
-
 ## ライセンス
 
 Araratは[GPL-3.0](LICENSE)ライセンスのもとで公開されています。
