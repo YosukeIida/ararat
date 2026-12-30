@@ -61,7 +61,7 @@ case "$*" in
     mkdir "$scratch/created" ;;
   'release download update-feed --repo YosukeIida/ararat --pattern '*.xml' --dir '*)
     cp "$scratch/live/$7" "$9/" ;;
-  'release upload update-feed '*'.xml --repo YosukeIida/ararat --clobber')
+  'release upload update-feed '*' --repo YosukeIida/ararat --clobber')
     [[ $# == 7 && -d "$scratch/created" ]]
     target="$scratch/live/${4##*/}"
     rm -f "$target"
@@ -77,6 +77,7 @@ set -eu
 echo "$*" >> "$scratch/calls"
 [[ "$7" == "https://github.com/YosukeIida/ararat/releases/download/$VERSION/${6##*/}" ]]
 [[ "$VERSION" != v1.2.3 || -e "$scratch/published" ]] || { echo 'ZIP requested before publication' >&2; exit 1; }
+[[ ! -e "$scratch/no-zip" ]] || exit 22
 cp "$scratch/archive.zip" "$6"
 STUB
 cat > "$scratch/bin/nix" <<'STUB'
@@ -199,6 +200,9 @@ rm "$scratch/change-latest" "$scratch/wrong-latest"
 grep -Fq 'url="https://github.com/YosukeIida/ararat/releases/download/v1.2.3/Ararat-1.2.3.zip"' "$stable"
 grep -q 'sparkle:edSignature=' "$stable"
 grep -q '^edSignature: ' "$stable"
+cmp "$scratch/live/Ararat.zip" "$scratch/archive.zip"
+[[ ! -e "$scratch/live/Ararat-Preview.zip" ]]
+cp "$scratch/live/Ararat.zip" "$scratch/saved.zip"
 if grep -q '<sparkle:channel>' "$stable"; then exit 1; fi
 cp "$stable" "$scratch/saved"
 fixture v1.2.4-preview.2 300
@@ -206,19 +210,31 @@ fixture v1.2.4-preview.2 300
 grep -Fq 'url="https://github.com/YosukeIida/ararat/releases/download/v1.2.4-preview.2/Ararat-Preview-1.2.4-preview.2.zip"' "$preview"
 grep -Fq '<sparkle:channel>preview</sparkle:channel>' "$preview"
 grep -q '^edSignature: ' "$preview"
+preview_zip="$scratch/live/Ararat-Preview.zip"
+cmp "$preview_zip" "$scratch/archive.zip"
 cp "$preview" "$scratch/before"
+cp "$preview_zip" "$scratch/before.zip"
 fixture v1.2.4-preview.1 100
 expect_failure "$publish" "$VERSION"
 cmp "$preview" "$scratch/before"
+cmp "$preview_zip" "$scratch/before.zip"
 fixture v1.2.4-preview.3 400
+touch "$scratch/no-zip"
+expect_failure "$publish" "$VERSION"
+cmp "$preview" "$scratch/before"
+cmp "$preview_zip" "$scratch/before.zip"
+rm "$scratch/no-zip"
 touch "$scratch/fail"
 expect_failure "$publish" "$VERSION"
-[[ ! -e "$preview" ]]
+[[ ! -e "$preview_zip" ]]
+cmp "$preview" "$scratch/before"
 rm "$scratch/fail"
 touch "$preview"
 "$publish" "$VERSION" >> "$scratch/log" 2>&1
 "$publish" "$VERSION" >> "$scratch/log" 2>&1
 grep -Fq '<sparkle:version>400</sparkle:version>' "$preview"
+cmp "$preview_zip" "$scratch/archive.zip"
 cmp "$stable" "$scratch/saved"
+cmp "$scratch/live/Ararat.zip" "$scratch/saved.zip"
 [[ ! -e "$scratch/unexpected" ]]
 if grep -Fq -f "$scratch/key" -f "$scratch/other" "$scratch/log" "$scratch/calls"; then exit 1; fi
