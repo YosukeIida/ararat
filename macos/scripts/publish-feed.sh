@@ -63,5 +63,8 @@ items.each do |item|
 end
 RUBY
 fi
+cask_zip="$work/${archive_name/-$release_version/}"
+mv -- "$zip" "$cask_zip"
+gh release upload update-feed "$cask_zip" --repo "$release_repo" --clobber
 gh release upload update-feed "$work/feed/$file" --repo "$release_repo" --clobber
 check_latest
