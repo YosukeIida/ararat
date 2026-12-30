@@ -4,7 +4,7 @@ title: 'DRM の映像の試作 2: 選んだ合成の方法を Chromium 159 に�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T21:28:13Z'
-updated_date: '2026-12-30T05:27:06Z'
+updated_date: '2026-12-30T06:17:25Z'
 labels: []
 dependencies:
   - TASK-317
@@ -52,4 +52,6 @@ ordinal: 324000
 2026-12-30: 最初の単位が通った（branch pstack/drm-embed/work，ac6fa07cc．記録 docs/reviews/2026-12-30-drm-embed.ja.md）．手元の 4K の MSE の映像がページの中で WebKit によって流れ，再生，一時停止，シークが動く．スクロールのずれは 8,285 frame 中 4 frame．patch は 3 個，16 file，+159/-7．対象外のページは今までどおり Chromium が再生．画質の切り替えは未対応なので，#1 の印はその単位の後に見直す．次は drm-formats（HDR，Dolby Vision，E-AC-3，型の答え，画質の切り替え）と，全検査の後に drm-load（負荷）
 
 2026-12-30: 2 つ目の単位（pstack/drm-formats/work，1a1403f98．記録 docs/reviews/2026-12-30-drm-formats.ja.md）．4K の SDR，HDR10，Dolby Vision 5 が，WKWebView だけの窓と全画素で一致（HDR が入の OMEN，EDR 2.43．取り込んだ値）．E-AC-3 5.1 と AAC の音つき．isTypeSupported と decodingInfo は 31 行とも Safari のエンジンと同じ．画質の切り替えも動く．4K の HEVC の SDR から同じ大きさの HDR10 は WebKit 自身が失敗する．patch は合わせて 5 個，+371/-21．未確認: 4K の切り替え後の全画素の比較（画面のロック待ち），5.1 の振り分けと音の波形．次: drm-screens（画面の機能）と drm-load（負荷）
+
+2026-12-30 15:15: 4K の画質の切り替え（1080p → HDR10 → SDR → Dolby Vision 5）の後の画面も，WKWebView と全画素で一致（cbacfb21f）．途中の知らせ（drm-screens）: ピクチャーインピクチャーの窓に壁紙が映る．直す対象
 <!-- SECTION:NOTES:END -->
