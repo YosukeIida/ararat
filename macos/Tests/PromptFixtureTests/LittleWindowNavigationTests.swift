@@ -315,6 +315,15 @@ func littleWindowCommandBarSubmitsToItsPopupHost() async throws {
     controller.checkCommitCommandBar()
     for _ in 0..<100 where host.navigated.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
     #expect(host.navigated == ["https://example.test/", "https://search.test/results"])
+    origin.workspace = nil
+    for mode in [CommandBarMode.newTab, .editURL] {
+        let count = host.navigated.count
+        controller.openCommandBar(mode)
+        controller.checkTypeCommandBar("https://example.test/closed")
+        controller.checkCommitCommandBar()
+        for _ in 0..<100 where host.navigated.count == count { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(host.navigated.dropFirst(count) == ["https://example.test/closed"])
+    }
     #expect(host.opened.isEmpty)
     let rows: [[String: Any]] = [["live_id": page.liveId, "canGoBack": true, "canGoForward": true]]
     controller.updateHistory(active: page.liveId, tabs: rows)

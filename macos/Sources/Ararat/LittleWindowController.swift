@@ -694,7 +694,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate, NSMenuDelegate 
         self.presenter = presenter
         checkActions["command_bar", default: 0] += 1
         presenter.open(mode: mode, prefill: mode == .editURL ? pageTab?.url : nil)
-        guard let adapter = origin?.workspace else { return }
+        guard let adapter = origin?.workspace ?? archiveWorkspace else { return }
         adapter.commandBarSession { [weak self, weak presenter] result in
             guard let self, let presenter, self.presenter === presenter else { return }
             switch result {
