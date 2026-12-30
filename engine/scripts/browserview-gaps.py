@@ -18,7 +18,8 @@ use = re.compile(
 def sites(root):
     hits = defaultdict(list)
     files = subprocess.run(
-        ["rg", "-l", "-g", "*.{cc,mm,h}", "-g", "!*test*", "-g", "!**/{test,ash,android,chromeos}/**",
+        ["grep", "-rlE", "--include=*.cc", "--include=*.mm", "--include=*.h", "--exclude=*test*",
+         *(f"--exclude-dir={name}" for name in ("*test*", "ash", "android", "chromeos")),
          lookup, "chrome/browser"], cwd=root, capture_output=True, text=True)
     if files.returncode not in (0, 1):
         sys.exit(files.stderr)
