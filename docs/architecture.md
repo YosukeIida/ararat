@@ -67,7 +67,7 @@ The harness is a permanent development tool, not a stand-in for the app, so UI w
 
 ### 4.3 Hooks
 
-Browser hooks are declared in `engine/ararat/ararat_hooks.h`, profile access hooks in `engine/ararat/ararat_profile_access.h`, and extension update hooks in `engine/ararat/ararat_update_hooks.h`.
+Browser hooks are declared in `engine/ararat/ararat_hooks.h`, profile access hooks in `engine/ararat/ararat_profile_access.h`, and extension update hooks in `engine/ararat/ararat_update_hooks.h`. Protected media hooks for the renderer are declared in `engine/ararat/ararat_protected_media_renderer.h`.
 
 ### 4.4 Engine ↔ app API
 
@@ -201,6 +201,7 @@ LastSelected stays local. Sync v1 shares its activity time at minute resolution 
 ### 6.3 Bindings
 
 - `ararat-ffi` exposes the core to Swift through UniFFI. The C ABI for Windows and Linux and the sync worker are planned (phases 8–10).
+- Swift app sources must avoid retired sync APIs. The replica still uses `syncCredentialDevice(bytes:)` to derive the device ID from saved credentials.
 
 ## 7. macOS UI
 

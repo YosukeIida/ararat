@@ -1,66 +1,44 @@
-# TASK-301 復旧中の退役
+# TASK-301. Retirement during recovery
 
-対象は候補の資格情報を保存する前に限る．[同期規約 §8](sync-protocol.md#deployment-retirement-and-replacement) では，運用者は最終版を退避して旧グループを恒久的に閉鎖し，新グループには新しい鍵を使う．保存した運用者鍵で署名を検証し，退役操作，接続先，世代，グループがすべて一致した場合だけ，旧グループへの参加の成否にかかわらず候補鍵の用途がなくなる．403 や世代変更だけでは判断できない．
+Before candidate credentials are saved, cancellation is safe once the Mac verifies the operator's retirement notice. Under [§8 of the sync protocol](sync-protocol.md#deployment-retirement-and-replacement), the operator archives the final state, closes the group permanently and uses fresh keys for its successor. Verify the signature with the saved operator key and match the operation, endpoint, deployment generation and group. A 403 or a generation change alone proves nothing.
 
-| 復旧記録 | lost なしの候補鍵 | lost ありの候補鍵 | この Mac の未送信の編集 |
-| --- | --- | --- | --- |
-| なし | 参加済みの可能性もある．退役確認後に取消可能 | 同左．端末除外の成否も不明 | 保持 |
-| Upload | 送信前のほか，429・507の後やDB復元後にも残る．退役確認後に取消可能 | 新しい世代鍵で作ったチャンクの送信中．退役後に取消可能 | 保持 |
-| Check | 追加が確定した可能性がある．退役確認後に取消可能 | 切替が確定した可能性がある．退役確認後に取消可能 | 保持 |
-| Freeze | 通常は生成しない．退役確認後に取消可能 | 切替前の凍結要求．退役確認後に取消可能 | 保持 |
-| Writing | 通常は生成しない．退役確認後に取消可能 | 切替前のチャンク保存中．退役確認後に取消可能 | 保持 |
-| Committed | 参加済み．退役確認後に取消可能 | 切替済み．退役確認後に取消可能 | 保持 |
+The candidate key then has no further use, even if admission or rotation succeeded. This holds with or without lost devices and for every SQLite recovery state, including a missing record, Upload, Check, Freeze, Writing and Committed. Upload can survive a 429, a 507 or a database restore. Check can survive a successful commit.
 
-記録の有無は SQLite の復旧記録を指す．候補鍵は復旧計画に残り，取消完了時に計画とともに破棄する．Record::clear は sync_rotation の該当する記録とチャンクだけを消す．既存の同期データがあれば slot < -1，なければ slot >= -1 を使う．ワークスペース，未送信の編集，既存の pin は変更しない．資格情報の保存後はインストールが中断している可能性があるため，次節の条件も確認する．
-この Mac にまだ届いていない共有の内容が残るかどうかは，運用者が退役前にその内容を退避したかどうかで決まる．
+`Record::clear` removes only the matching `sync_rotation` record and chunks (slot below −1 with existing sync data, otherwise −1 or above). Cancellation discards the plan and candidate key together. The workspace, unsent edits and existing pin survive. Shared changes that never reached this Mac depend on the operator's archive.
 
-## TASK-306 マージの再承認待ち
+## TASK-306. Waiting for merge approval
 
-| 保存先 | NeedsApproval で保存済みの内容 | 退役確認後 |
+At NeedsApproval, Keychain's `replicaRecovery` holds the plan, candidate keys, admitted credentials and previous group copy. Neither `recoveryInstall` nor `install_as` has run. Keep the group credentials, pin and initial backup. Clear only the signed Committed record and chunks matching the plan, then remove only credentials for that candidate device and group from the plan. Cancel Recovery clears the plan.
+
+After interruption, verify retirement again while credentials remain. Updates and cancellation require the saved plan to match. If installation already succeeded, finish saving the keys. Keep unrelated records and direct the user to back up and report the problem.
+
+For TASK-313, an older database on a previously synced Mac can identify another device and lack an independent pin, a `sync_retirement` row and a recovery record. Resume Recovery verifies retirement and removes candidate credentials from the plan without adding database rows. Cancel Recovery verifies the notice again. Keep the plan and keys if verification fails, the pin returns or another record remains.
+
+## TASK-304 and TASK-311. Active groups
+
+Before discarding a candidate, Cancel Recovery checks a signed directory against the plan's version and hash and any newer matching pin. The candidate must have no admission history. Require a later directory version unless Upload matches the plan and the lost list is empty. If necessary, add or remove a device on another Mac and retry. Recheck the pin at cancellation. Keep existing credentials, the pin and unsent edits for Review Replacement….
+
+| Recovery state without `removed` | Before credentials are saved, with a newer pin | After credentials are saved and only the database is restored |
 | --- | --- | --- |
-| Keychain の replicaRecovery | 計画，候補の端末鍵，参加確定後の資格情報，従来の group の写し | DB の復旧記録を消した後，候補と同じグループ・端末の資格情報だけを計画から外す．Cancel Recovery で計画を消す |
-| Keychain の group | 未設定または従来の資格情報．recoveryInstall はまだ呼ばれていない | 保持 |
-| pin | 未設定または従来の pin．マージの再承認前には install_as に進まない | 保持 |
-| SQLite | 参加確定の Committed とチャンク | 署名と計画が一致する復旧記録だけを従来の Record::clear で消す |
-| 以前から同期していたMacで，資格情報の保存後にDBだけを復旧前に戻した場合（TASK-313） | DBの端末は候補と異なる．独立したpin，`sync_retirement`の行，復旧記録がない | Resume Recoveryで退役通知を検証し，計画から資格情報を外す．DBに行を追加せず，Cancel Recoveryで通知を再検証する．再検証できなければ計画と候補鍵を保持する |
-| 同じ復元後にpinが戻った場合や，別の復旧記録が残る場合 | 復元前の状態と照合できない | 退役通知だけでは取り消さず，計画と鍵を保持 |
-| バックアップとワークスペース | 初回確認用のバックアップと，この Mac の未送信の編集 | 両方保持 |
+| No record | Require a later directory, even after clearing Upload | Reconfirm admission and rebuild Committed |
+| Matching Upload without lost devices | The same version can suffice | Reconfirm admission |
+| Freeze, Writing, Upload with removals, Renew, Abort, RejectedAdd or Check | Verify the plan and non-admission, waiting for any freeze to expire | Reconfirm admission without replaying old requests |
+| Pin advances during the check | Keep the plan and retry | Stop without overwriting the pin |
+| Committed | Stop with the record intact | Reconfirm admission or process signed removal |
+| Installed | Cannot cancel | Check device and group and finish saving credentials |
+| Restored before recovery, no retirement row or recovery record | Stop and keep the plan | Without a pin, rebuild the retirement row and Committed together after verification |
+| Missing retirement row with another record, or a different plan's record | Cannot cancel | Keep records, keys and credentials even if cancellation started |
 
-DB の記録を消した直後に停止した場合も，資格情報が計画に残る間は退役通知を再検証する．計画の更新と取消には保存済みの計画との一致を要求する．インストール済みなら従来どおり鍵の保存を完了する．別の鍵や古い計画の記録は通知だけでは対応を確認できないため保持し，バックアップと報告先を案内する．
+A lost add response followed by a 429 or 507 can return Check to Upload. Restoring an earlier Upload has the same risk. A delayed add might succeed after cancellation discarded the key. This has not been reproduced.
 
-## TASK-304・311 退役していないグループでの復旧
+Resume Recovery checks phrase admission at the next directory version, continued membership and a key generation at least as recent as the saved one. Verify the keys opened by the candidate before rebuilding the record. A changed merge needs fresh approval. A stale directory requires a retry even if Enter New Phrase… appears. A retirement 404 does not establish membership.
 
-新しいpinが戻った場合は，Cancel Recoveryで候補の未参加を確認する．DBだけが復旧前に戻り，候補の資格情報が残っている場合は，Resume Recoveryで参加を再確認する．どちらも確認が済むまで候補鍵と未送信の編集を保持する．
+If the TASK-313 database above lacks both credentials for the candidate and `removed`, both actions need verified retirement. A 404 or outage leaves the plan and keys intact without marking cancellation. Restore the database with the original record to resume membership checks. Retry Cancel Recovery after an interrupted cancellation.
 
-**DBだけを復旧前に戻し，資格情報も`removed`も未保存の場合（TASK-313）**　以前から同期していたMacで，DBの端末が候補と異なり，独立したpin，`sync_retirement`の行，復旧記録がいずれもない場合も，Cancel Recoveryが表示される．グループが退役していなければ，Resume RecoveryとCancel Recoveryのどちらを押しても退役を確認できず停止する．退役通知が404の場合も通信不能の場合も，取消中とは記録せず，復旧計画，候補鍵，未送信の編集を保持する．元の復旧記録があるDBに戻せば，Resume Recoveryで参加の確認を続けられる．退役後に取消が中断した場合は，Cancel Recoveryを押し直すと通知を再検証する．
+### TASK-321 and TASK-328. Removal already verified
 
-**候補の除外を確認し，`removed`を保存した直後に停止した場合（TASK-321）**　署名済みの名簿で計画の候補が参加後に除外されたことを確認すると，復旧記録のハッシュを同じ計画の`removed`に保存する．一度登録した端末は同じグループに再登録できない．上記と同じ状態にDBだけを戻した場合，消す復旧記録はない．候補鍵から求めた端末ID，グループ，デプロイ世代が計画と一致すれば，Cancel RecoveryとResume Recoveryのどちらでも退役通知を取得せずに取消を完了し，Reviewに進む．保存済みの計画が読み取り時と一致する場合だけ，計画と候補鍵を消す．削除が中断しても再試行でき，未送信の編集は残る．
+A signed directory proving admission followed by removal allows the plan to store the recovery record hash in `removed`. A device cannot rejoin the same group. With the TASK-313 database and no pin, either action can finish cancellation without fetching retirement if the candidate key yields the expected device ID and the group and deployment generation match. Delete the plan and key only if the stored plan is unchanged. Interrupted deletion can be retried.
 
-**除外の確認後にDBを復旧途中の状態に戻した場合（TASK-328）**　復旧記録のハッシュが`removed`と異なる場合は，候補鍵で記録の署名を検証する．名簿の版とハッシュ，承認内容，候補の公開鍵，除外・保持・確認済みの端末一覧を計画と照合する．さらに，凍結要求か署名済みマニフェストから復旧の基点を確認する．すべて一致すれば，Cancel RecoveryまたはResume Recoveryでその復旧記録とチャンクを削除し，計画の取消を完了する．基点を確認できない記録や別の計画の記録は計画とともに保持し，バックアップと報告先を案内する．
+If a restored record has another hash, verify its signature with the candidate key. Match the directory version and hash, approval, public key and lost, retained and confirmed device lists. Verify the recovery base from the freeze request or signed manifest. Only then clear the record and chunks and finish cancellation. Recheck a matching newer pin in the same transaction. With the original credentials, Cancel Recovery can lead to Review Replacement….
 
-同じ端末・グループ・デプロイ世代の新しいpinが残る場合は，復旧記録を削除するトランザクションでpinを再照合する．元の資格情報が戻っていれば，Cancel RecoveryからReview Replacement…に進める．pin，従来の資格情報，未送信の編集は保持する．
-
-以下の表は`removed`が未保存の場合を示す．
-
-| DBの復旧記録 | 新しいpin・資格情報の保存前 | DBだけを復元・資格情報の保存後 |
-| --- | --- | --- |
-| なし | 計画より新しい名簿で未参加を確認すれば取消可能．Uploadの削除直後に停止した場合も同じ | 参加を確認し，Committedを再作成してマージを続ける |
-| 計画と一致するUploadでlostが空 | 計画と同じ版の署名済みの名簿でも，参加履歴がなければ取消可能 | 参加を確認すればCommittedに進む |
-| 追加の応答を失い，再送が429か507で拒否されてCheckからUploadに戻った場合や，DBを古いUploadに戻した場合 | 上と同じ．最初の要求が遅れて取消後に確定すると，候補鍵はすでに破棄されている．未送信の編集とpinは残る（未再現） | 参加を再確認する |
-| 未参加の確認中に同じ端末のpinが進んだ場合 | 記録と計画を保持する．Cancel Recoveryを再試行し，新しいpinで照合する | 新しいpinを上書きせず停止 |
-| Freeze・Writing・除外を伴うUpload・Renew・Abort・RejectedAdd | 計画に一致し，未参加を確認すれば取消可能．凍結が残る場合は期限切れを待つ | 計画に一致し，参加を確認すればCommittedに進む．古い要求を再送しない |
-| Check | 追加や切替の応答を失った可能性がある．未参加を確認した場合だけ取消可能 | 参加を確認してCommittedに進む |
-| Committed | 取消不可．新しいpin以降の状態を取得したことを確認できないため，復旧も停止する | 参加を再確認してマージを続ける．署名済みの除外記録があれば従来の除外処理に進む |
-| インストール済み | 候補がインストール済みなら取消不可 | 保存済みの端末とグループを検査して資格情報の保存を完了する |
-| 同期済みのDBを復旧開始前に戻し，sync_retirementも復旧記録もない | 新しいpinがあれば復旧計画を保持して停止 | pinがなければ，参加確認後に署名済みの名簿からsync_retirementとCommittedを同じトランザクションで作成する |
-| sync_retirementがなく，別の復旧記録が残る | 取消不可 | 既存の記録を保持して停止 |
-| 取消中に参加が確定し，DBだけを別の計画の記録に戻した | 計画と記録が一致しないため取消不可 | cancellingが残っていても候補鍵と資格情報を保持する．計画と記録が一致しない限り再開できない |
-| 復元後に名簿が保存済みの鍵の世代に達しない | 参加履歴があれば取消不可 | 参加を再確認できるまで待つ．Enter New Phrase…が表示されても，保留中の復旧があるため再入力では解消しない |
-
-**未参加の確認**には，DBと同じ端末・グループ・デプロイ世代の新しいpinを使う．署名済みの名簿に計画の版とハッシュがあり，候補の参加履歴がないことを確認する．同じグループへの復旧ではpinの名簿も照合する．計画と一致し，lostが空のUploadを除き，次の版で参加が確定した可能性を排除するため，計画より新しい版を要求する．名簿が進まない場合は，別のMacで端末を追加するか紛失した端末を削除してから，Cancel Recoveryを再試行する．取消時はpinを再照合し，復旧記録とそのチャンク，復旧計画だけを消す．pinと既存の資格情報を保持したままReview Replacement…に進む．
-
-**参加の再確認**では，計画の次の版でフレーズによる参加が成立し，現在も候補が有効で，名簿の鍵の世代が保存済みの世代以上であることを確認する．候補鍵で開いた鍵の検証後に復旧記録を再作成する．マージ内容が変われば再承認を求める．退役通知の404だけでは参加を判断しない．
-
-**残る行き止まり**は，`removed`が未保存で新しいpinと参加履歴が同時にある場合，pinの端末が異なる場合，復旧計画と署名済みの記録が食い違う場合，DBを戻した後に候補の参加を確認できず有効な退役通知もない場合である．通信不能や古い名簿では記録を保持し，再試行を待つ．新しいpinと資格情報が両方ある場合も，pinを上書きして復旧を進めることはできない．
-
-`removed`を保存した後にDBを復旧開始前に戻し，`sync_retirement`の行がなく新しいpinがある場合は，復旧も取消もできない．Cancel Recoveryは表示されない．Resume Recoveryを押すと，このMacのバックアップを取って問題を報告するよう案内する．復旧計画とpin，未送信の編集は残る．
+Keep the plan if the base or plan cannot be verified. A newer pin without a retirement row after restoring the pre-recovery database blocks both actions even with `removed`. Cancel Recovery is hidden and Resume Recovery advises backup and reporting. A conflicting device pin, conflicting signed record, or admission history with a newer pin and no `removed` can also prevent progress.

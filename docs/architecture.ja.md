@@ -69,7 +69,7 @@ harness はアプリの代替ではなく恒久的な開発ツールであり，
 
 ### 4.3 Hook
 
-ブラウザのhookは`engine/ararat/ararat_hooks.h`で，プロファイルへのアクセスを制御するhookは`engine/ararat/ararat_profile_access.h`で，拡張機能の更新に使うhookは`engine/ararat/ararat_update_hooks.h`で宣言する．
+ブラウザのhookは`engine/ararat/ararat_hooks.h`で，プロファイルへのアクセスを制御するhookは`engine/ararat/ararat_profile_access.h`で，拡張機能の更新に使うhookは`engine/ararat/ararat_update_hooks.h`で宣言する．保護されたメディアの再生に使うレンダラーのhookは`engine/ararat/ararat_protected_media_renderer.h`で宣言する．
 
 ### 4.4 エンジン ↔ アプリの API
 
@@ -201,6 +201,7 @@ LastSelected は端末内に保持し，同期 v1 では利用時刻を分単位
 ### 6.3 バインディング
 
 - `ararat-ffi` は UniFFI を介して Swift にコアを公開する．Windows と Linux 向けの C ABI と同期のワーカーは予定である（phase 8〜10）．
+- アプリのSwiftコードでは廃止した同期APIを使わない．レプリカでは引き続き`syncCredentialDevice(bytes:)`で保存済みの資格情報から端末IDを求める．
 
 ## 7. macOS の UI
 
