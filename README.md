@@ -166,10 +166,6 @@ Spotify does not play yet. Some protected video and music can play, though Arara
 
 Ararat is built with Swift and Rust on top of a patched Chromium. See [Develop Ararat](docs/development.md) for build and test instructions, and [Architecture](docs/architecture.md) for the design.
 
-## Origin of the name
-
-Mount Ararat is where Noah’s ark came to rest, and “ark” is pronounced the same as “Arc”.
-
 ## License
 
 Ararat is licensed under [GPL-3.0](LICENSE).
