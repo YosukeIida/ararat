@@ -208,7 +208,7 @@ func quitForWorkspace(_ error: Error, path: String) -> Never {
   let app = NSApplication.shared
   app.activate()
   if workspaceAlert(error).runModal() == .alertSecondButtonReturn {
-    NSWorkspace.shared.open(URL(fileURLWithPath: path).deletingLastPathComponent())
+    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path).deletingLastPathComponent()])
   }
   exit(1)
 }
