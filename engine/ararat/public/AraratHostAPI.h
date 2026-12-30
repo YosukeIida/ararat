@@ -258,6 +258,7 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 @property(nonatomic, readonly) BOOL readyForFocus;
 @property(nonatomic, readonly) BOOL hasModalDialog;
 @property(nonatomic, readonly) BOOL showsOpenAsTabHint;
+- (NSDictionary<NSString*, id>*)checkPrintPreviewInputRouter;
 - (void)setPresented:(BOOL)presented;
 - (void)focus;
 - (BOOL)focusPageReverse:(BOOL)reverse NS_SWIFT_NAME(focusPage(reverse:));
