@@ -4,7 +4,7 @@ title: 開発記録の置き場を herdr-agent-team から ~/.local/share/ararat
 status: In Progress
 assignee: []
 created_date: '2026-12-30T19:11:34Z'
-updated_date: '2026-12-30T19:15:26Z'
+updated_date: '2026-12-30T23:01:05Z'
 labels: []
 dependencies: []
 priority: medium
@@ -30,4 +30,6 @@ ordinal: 342000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-31: 一覧を作った（reports/2026-12-31-records-inventory.md と .tsv．repo の外）．まだ何も消していない．消す候補は約 39.6 GB で，うち約 28 GB はアプリの写しと ZIP．本物の個人データは見つからなかった（試験用のログインと Cookie は VM の中の 127.0.0.1 の物だけ）．cctag，cctag.json，ararat.json の控えは，別のセッションが今日ゴミ箱へ移していて対象外．owner の確認待ち
+
+2026-12-31: owner が一覧の判断を了承した（「その判断でok すでに消えていれば、無視してok」）．消す 1,213 件（reports の 167 個を含めて実際のパスは 1,381 個，約 37 GB）と data/stable-upgrade，ararat.json を，ゴミ箱の ararat-dev-old-records-2026-12-31 に元のフォルダ構成のまま移した．残り約 3.9 GB を ~/.local/share/ararat-dev に移した（以前の ararat/ の中身をそのまま直下に置く）．design の script 209 個，指示書のひな形，docs と macos/scripts の参照を直した（fa4338926）．過去の backlog と指示書，報告の中の古いパスは記録なので直していない．残り: 短い VM の検査と webstore-check．
 <!-- SECTION:NOTES:END -->

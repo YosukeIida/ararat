@@ -4,7 +4,7 @@ title: 次の Preview の前の画面の確認を 1 回の VM で済ませる
 status: To Do
 assignee: []
 created_date: '2026-12-24T19:38:20Z'
-updated_date: '2026-12-27T12:15:52Z'
+updated_date: '2026-12-30T23:01:05Z'
 labels:
   - unit:preview-screens
 dependencies:
@@ -48,4 +48,6 @@ ordinal: 201000
 2026-12-25: 全 VM（26.4 は合格．27 は 3 項目を新しい VM で流し直して 2 回とも合格）の後，0.0.11-preview.2 を公開した
 
 2026-12-27 保留: 残りは #3（翻訳の実行．VM が外につながらない）と #1 の件数の通知だけ．急がないので Low にした．#3 は実機で見る
+
+2026-12-31: 根拠の記録 ~/.local/share/ararat-dev/data/gate027-hand は，この task が終わったら消す．
 <!-- SECTION:NOTES:END -->

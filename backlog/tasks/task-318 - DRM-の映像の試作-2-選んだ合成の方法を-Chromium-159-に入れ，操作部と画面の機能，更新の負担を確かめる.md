@@ -4,7 +4,7 @@ title: 'DRM の映像の試作 2: 選んだ合成の方法を Chromium 159 に�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T21:28:13Z'
-updated_date: '2026-12-30T14:55:15Z'
+updated_date: '2026-12-30T23:01:05Z'
 labels: []
 dependencies:
   - TASK-317
@@ -66,4 +66,6 @@ ordinal: 324000
 2026-12-30 23:55: 負荷の最終の値（pstack/drm-load/work，16d45025d．記録 docs/reviews/2026-12-30-drm-embed-load.ja.md．3 回の中央値．親が生の記録から計算し直して 6 場面の一致を確認）．19:24 の途中の値のうち，CPU の増え方と「落ちた frame は 0」の根拠は取り消す（CPU % は core の clock で変わり，B のページ側の frame の数は実際より少なく出る）．見ているだけ: GPU 時間 0 のまま，CPU の電力 +0.04 W．字幕と操作部やページが動く時とスクロール中: GPU 時間 0 → 約 12 %，CPU と GPU の電力 +0.35〜0.49 W（ノートの動画再生を約 3 W とした目安で 12〜16 %）．隠れたタブ（音あり）: CPU 7 → 21 %．止めた映像と隠れたタブ: メモリ +210〜250 MiB．映像の無いページは増えない（#8）．欠けた frame は，窓の画素から番号を読んで 3 場面 11 回で 0．#7 は全画面が未測定なので印を付けない（owner の画面を使うため）．電池の実測，HDR の負荷も未測定．気付いた事: 再生開始から 1 秒で止めると WebKit の時刻が約 0.14 秒前（4 回とも．絵は見ていない）
 
 2026-12-30: 勧め（#6）: 続ける．負荷が増えるのはページが動く間だけで，主な原因の GPU の経路には減らす案がある（未実装，効果は未確認）．配信サービスで試す前に owner に聞く（返事待ち）
+
+2026-12-31: drm-compose，drm-embed，drm-formats，drm-screens，drm-load の worktree の vm-unit.sh と webstore-check.py は，まだ古い置き場（~/.config/herdr-agent-team）を指す．次に使う時は develop の fa4338926 を取り込む．
 <!-- SECTION:NOTES:END -->

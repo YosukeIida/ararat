@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-29T06:33:08Z'
+updated_date: '2026-12-30T23:01:04Z'
 labels: []
 dependencies: []
 priority: medium
@@ -150,4 +150,10 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-29: 0.0.18 の候補（e5e0a834d，engine 4C4C444F…A8）が合格（reports/upgrade-0018-final.txt）: 消去の 22 ケース，画面からの Clear All（続けて 3 回を含む），3 プロファイルの削除，0.0.16 と 0.0.17 からの更新で失われた物は無し，落ちた回数 0．次は VM の全検査（gate068）
 
 2026-12-29: VM の全検査 gate068 が全項目合格し，**0.0.18-preview.1 を公開した**（9d54f58ae，engine 4C4C444F…A8，既定は無効）．Stable は 0.0.17 のまま．残り: 段階 6（owner に Preview で確かめてもらう．行う時を聞いている）
+
+2026-12-31: owner が「Spotifyを1時間テストするっていうにはいったんskipで」と決めた．段階 6（1 時間の再生，10 曲の曲送り，再起動の後，クラッシュからの復帰）は保留．合格の扱いにはしない．owner から言われるまで時間を聞き直さない．この task は開いておく．
+
+2026-12-31: 「Stable は段階 6 の後」の決まりを owner が取り下げた（「Spotifyをオフのまま試験的な機能として含め，次のStableの準備を始める」に「頼んでok」）．条件: 「Play Spotify with the macOS player」は既定でオフ．0.0.17 から更新した人もオフで，オフの時の再生と消去が今までと変わらない事を公開前の検査で確かめる．リリースノートに experimental と，長時間の再生は未確認である事を書く．README の「再生できません」は変えない．公開の前に，版，主な変更，検査の結果を owner に見せて聞く．
+
+2026-12-31: data/protected-vm（~/.local/share/ararat-dev/）は，この task が終わったら消す．
 <!-- SECTION:NOTES:END -->
