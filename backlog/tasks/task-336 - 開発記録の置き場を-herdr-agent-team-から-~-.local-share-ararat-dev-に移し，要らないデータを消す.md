@@ -4,7 +4,7 @@ title: 開発記録の置き場を herdr-agent-team から ~/.local/share/ararat
 status: Done
 assignee: []
 created_date: '2026-12-30T19:11:34Z'
-updated_date: '2026-12-30T23:08:24Z'
+updated_date: '2026-12-30T23:10:49Z'
 labels: []
 dependencies: []
 priority: medium
@@ -34,4 +34,6 @@ ordinal: 342000
 2026-12-31: owner が一覧の判断を了承した（「その判断でok すでに消えていれば、無視してok」）．消す 1,213 件（reports の 167 個を含めて実際のパスは 1,381 個，約 37 GB）と data/stable-upgrade，ararat.json を，ゴミ箱の ararat-dev-old-records-2026-12-31 に元のフォルダ構成のまま移した．残り約 3.9 GB を ~/.local/share/ararat-dev に移した（以前の ararat/ の中身をそのまま直下に置く）．design の script 209 個，指示書のひな形，docs と macos/scripts の参照を直した（fa4338926）．過去の backlog と指示書，報告の中の古いパスは記録なので直していない．残り: 短い VM の検査と webstore-check．
 
 2026-12-31: 新しい置き場から，使い捨ての macOS 27 の VM で終了の検査 22 項目と webstore-fixture を流し，23 項目とも合格（data/records-check-vm-27-exit）．vm-unit.sh の識別子の読み取り，design の script，webstore-check.py の fixture を通る．空の ~/.config/herdr-agent-team を消した．symlink は残していない．ゴミ箱を空にするのは owner．
+
+2026-12-31: 一覧の漏れが見つかった．「記録済み」を名前の一致だけで判断したため，消したブランチの唯一の控え（data/branches の bundle）や handoffs.md，repo に無い patch まで「消す」に入れていた．bundle は design がコピーで戻した．ゴミ箱の patch，文書，スクリプト，試験コードを中身（git の blob と追加行）で repo と比べ，同じ内容が repo に無い 2,381 個（17 MB）を元の位置へコピーで戻した（一覧: reports/2026-12-31-restored-from-trash.txt）．ばらの script 38 個を呼ぶ現役の script と手順は無かった．中身で見ていない物: log，json，txt，画像などの生の出力（data/logs を含む）．ゴミ箱の物はそのまま．
 <!-- SECTION:NOTES:END -->
