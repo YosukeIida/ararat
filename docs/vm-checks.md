@@ -773,10 +773,15 @@ and card dismissal includes the downloads-list URLs and the current Peek's
 live ID and URL.
 
 `print_trace` identifies the print preview among the parent window's new
-children by a web area with scheme `chrome` and host `print`. When the
-visible preview exposes an enabled button, the check sends one HID click
-at the print heading to activate the dialog. It sends Esc once the dialog
-is key and the first responder is the renderer or one of its descendants.
+children by a web area with scheme `chrome` and host `print`. Chromium can
+discard input after navigation until the first paint, even when the preview
+has focus. Before clicking the print heading once via HID, the check waits
+for an enabled button in the visible preview and for the preview's input
+router to report `active=true`, `blocked=false` and `ignoring=false`.
+It checks the router again when the dialog is key and the first responder
+is the renderer or one of its descendants. It records the state in
+`print_trace.at_escape.input_router` immediately before sending Esc once.
+If the router stays inactive until the timeout, the check fails.
 The trace records the click target,
 the resulting focus, and the renderer accessibility child counts, roles and
 URLs for new windows. It also records the parent, dialog and key window

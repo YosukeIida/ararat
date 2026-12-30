@@ -31,16 +31,18 @@ final class ProfileDeletion: ObservableObject {
         return (guarded ? options : arguments).first { $0.hasPrefix("--ararat-db=") }.map { String($0.dropFirst(12)) }
     }
 
+    static func workspacePath(userData: String, arguments: [String]) -> String {
+        requestedPath(arguments) ?? URL(fileURLWithPath: userData).appendingPathComponent("Ararat/workspace.sqlite").path
+    }
+
     init(engine: any ARProfileDeletionAPI, userData: String, arguments: [String],
          checkScenario: ProfileDeleteFixture.Scenario?) throws {
         self.engine = engine
         self.userData = URL(fileURLWithPath: userData, isDirectory: true)
         session = WorkspaceSession(userData: self.userData)
         self.checkScenario = checkScenario
-        let requested = Self.requestedPath(arguments)
-        usesDefaultPath = requested == nil
-        path = requested
-            ?? URL(fileURLWithPath: userData).appendingPathComponent("Ararat/workspace.sqlite").path
+        usesDefaultPath = Self.requestedPath(arguments) == nil
+        path = Self.workspacePath(userData: userData, arguments: arguments)
         var blocked: [String] = []
         var fallback: String?
         var info = stat()

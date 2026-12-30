@@ -295,6 +295,40 @@ private func repairStaysOutOfRecoveryAndPairing(_ item: SyncCredentialItem, dama
     #expect(try mac.platform.pinRead() == pin)
 }
 
+@Test(arguments: ["recovery", "plan", "pairing", "signing"]) @MainActor
+private func unreadableSyncRecordsShowBackupInstructions(_ record: String) async throws {
+    let mac = try RepairMac(record == "pairing" ? .database : nil) { mac in
+        switch record {
+        case "pairing":
+            try mac.slot.remove(.group)
+            try mac.slot.save(Data([9]), as: .pairing)
+        case "plan": try mac.slot.recoverySave(expected: nil, next: Data([9]))
+        case "recovery": try mac.slot.save(Data([9]), as: .replicaRecovery)
+        default:
+            let saved = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: group)
+            var keys = try #require(JSONSerialization.jsonObject(with: saved.credentials) as? [String: Any])
+            keys["signing"] = [44] + Array(repeating: 45, count: 31)
+            let changed = WorkspaceSync.SavedGroup(credentials: try JSONSerialization.data(withJSONObject: keys),
+                                                   backup: "", creator: false, replica: true)
+            try mac.slot.save(JSONEncoder().encode(changed))
+        }
+    }
+    defer { mac.model.detach() }
+    let pin = try mac.platform.pinRead()
+    let items: [SyncCredentialItem] = [.group, .replicaRecovery, .pairing]
+    let saved = try items.map { try mac.slot.read($0) }
+    await mac.tick()
+    let message = try #require(mac.shown("sync-error"))
+    #expect(message.contains("sync data") && message.contains("spaces and tabs"))
+    #expect(message.contains("backup of this Mac") && message.contains("github.com/YosukeIida/ararat/issues"))
+    #expect(message.contains("Don’t include your recovery phrase."))
+    #expect(mac.shown("sync-repair") == nil && mac.log.events.isEmpty)
+    #expect(try mac.platform.pinRead() == pin)
+    let after = try items.map { try mac.slot.read($0) }
+    #expect(after == saved)
+    #expect(mac.store.snapshot(windowId: "w").spaces.map(\.id) == mac.tabs)
+}
+
 @Test(arguments: ["keys", "group", "pin"], [Break.pin, .keys, .image, .database]) @MainActor
 private func lockedKeychainOffersNoRepair(_ locked: String, damage: Break) async throws {
     func lock(_ mac: RepairMac, _ error: CoreError?) {
@@ -309,6 +343,8 @@ private func lockedKeychainOffersNoRepair(_ locked: String, damage: Break) async
     defer { mac.model.detach() }
     lock(mac, lockedKeychain)
     for _ in 0..<2 { await mac.tick() }
+    if locked == "pin", damage == .pin { #expect(mac.shown("sync-error")?.contains("sync data in Keychain") == true) }
+    #expect(mac.shown("sync-error")?.contains("backup of this Mac") != true)
     #expect(mac.model.status.damage == nil && mac.shown("sync-repair") == nil)
     lock(mac, nil)
     await mac.tick()
@@ -333,6 +369,7 @@ private func networkFailuresSkipTheCheck(_ error: CoreError) async throws {
     mac.store.pollError = error
     await mac.tick()
     #expect(mac.model.status.error == error.storeMessage)
+    #expect(mac.shown("sync-error")?.contains("backup of this Mac") != true)
     #expect(mac.store.checks == 0 && mac.model.status.damage == nil)
 }
 

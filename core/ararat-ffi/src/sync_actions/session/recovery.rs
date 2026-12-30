@@ -22,6 +22,16 @@ struct Pending {
 }
 
 impl Pending {
+    fn cancellation(&self, store: &WorkspaceStore) -> Result<Cancellation, CoreError> {
+        if let Some(expected) = self.removed {
+            return Ok(self.plan.check_removal(&store.store, &self.keys(), expected)?);
+        }
+        if self.credentials.is_none() && let Ok(status) = self.plan.check_cancel(&store.store, &self.keys()) {
+            return Ok(status);
+        }
+        Err(invalid("Confirm recovery status before cancelling"))
+    }
+
     fn keys(&self) -> DeviceKeys {
         DeviceKeys {
             signing: Zeroizing::new(self.candidate.signing),
@@ -30,8 +40,13 @@ impl Pending {
     }
 }
 
-fn decode(bytes: &[u8]) -> Result<Pending, CoreError> {
-    serde_json::from_slice(bytes).map_err(|_| invalid("Invalid recovery plan."))
+#[uniffi::export]
+pub fn unreadable_sync_message() -> String {
+    StoreError::unreadable_sync().0
+}
+
+fn decode(bytes: &[u8]) -> Result<Pending, StoreError> {
+    serde_json::from_slice(bytes).map_err(|_| StoreError::unreadable_sync())
 }
 
 fn encode(value: &impl serde::Serialize) -> Result<Vec<u8>, CoreError> {
@@ -41,7 +56,7 @@ fn encode(value: &impl serde::Serialize) -> Result<Vec<u8>, CoreError> {
 fn update(
     bytes: &[u8], platform: &dyn SyncPlatform, edit: impl FnOnce(&mut Pending),
 ) -> Result<Zeroizing<Vec<u8>>, StoreError> {
-    let mut saved = decode(bytes).map_err(|_| StoreError::new("Invalid recovery plan.".into()))?;
+    let mut saved = decode(bytes)?;
     edit(&mut saved);
     let next = Zeroizing::new(encode(&saved).map_err(|_| StoreError::new("Invalid recovery plan.".into()))?);
     platform.recovery_save(Some(bytes.to_vec()), next.to_vec())
@@ -326,15 +341,18 @@ impl WorkspaceStore {
         self.admit(true)?;
         let Some(bytes) = platform.recovery_read()?.map(Zeroizing::new) else { return Ok(None) };
         let Ok(p) = decode(&bytes) else { return Ok(None) };
-        if p.credentials.is_some() { return Ok(None); }
-        Ok(p.plan.newer_writer(&self.store, &p.keys()).map(|id| id.to_vec()))
+        match p.cancellation(self) {
+            Ok(Cancellation::Newer(id)) => Ok(Some(id.to_vec())),
+            Err(e) if p.removed.is_some() => Err(e),
+            _ => Ok(None),
+        }
     }
 
     pub fn can_cancel_replica_recovery(&self, platform: Arc<dyn SyncPlatform>) -> Result<bool, CoreError> {
         self.admit(true)?;
         let Some(bytes) = platform.recovery_read()?.map(Zeroizing::new) else { return Ok(false) };
         let p = decode(&bytes)?;
-        Ok(p.credentials.is_none() && p.plan.can_cancel(&self.store, &p.keys()))
+        Ok(matches!(p.cancellation(self), Ok(Cancellation::Active | Cancellation::Refreshable | Cancellation::Newer(_) | Cancellation::Restored)))
     }
 
     pub fn retry_replica_recovery(&self, platform: Arc<dyn SyncPlatform>) -> Result<SyncReplicaRecoveryStep, CoreError> {
@@ -374,20 +392,16 @@ impl WorkspaceStore {
                 .ok_or_else(|| invalid("Missing recovery plan."))?,
         );
         let mut p = decode(&bytes)?;
-        if cancel {
-            if p.credentials.is_some() {
-                return Err(invalid("Confirm recovery status before cancelling"));
-            }
-            match p.plan.check_cancel(&self.store, &p.keys()) {
-                Err(_) => return Err(invalid("Confirm recovery status before cancelling")),
-                Ok(Cancellation::Review) => return Ok(SyncReplicaRecoveryStep::Review),
-                Ok(Cancellation::Restored) => (),
-                Ok(Cancellation::Newer(writer)) => {
+        if cancel || p.removed.is_some() {
+            match p.cancellation(self)? {
+                Cancellation::Review => return Ok(SyncReplicaRecoveryStep::Review),
+                Cancellation::Restored => (),
+                Cancellation::Newer(writer) => {
                     if let Some(raw) = &previous && sync_credential_device(raw.clone())? != writer {
                         return Err(invalid("Sync credentials changed."));
                     }
                 }
-                Ok(Cancellation::Active | Cancellation::Refreshable) => {
+                Cancellation::Active | Cancellation::Refreshable => {
                     if !p.cancelling {
                         bytes = update(&bytes, platform.as_ref(), |saved| saved.cancelling = true)?;
                         p.cancelling = true;
@@ -418,9 +432,9 @@ impl WorkspaceStore {
                 keys.signing.clone(),
             )?;
             if let Some(expected) = p.removed {
-                p.plan.finish_removal(&self.store, &client, &keys, expected)?;
+                let newer = p.plan.finish_removal(&self.store, &client, &keys, expected)?;
                 platform.recovery_clear(bytes.to_vec())?;
-                return Ok(SyncReplicaRecoveryStep::Review);
+                return Ok(if newer { SyncReplicaRecoveryStep::Cancelled } else { SyncReplicaRecoveryStep::Review });
             }
             let cancelling = p.credentials.is_none() && (cancel || p.cancelling);
             let mut discard = cancelling;

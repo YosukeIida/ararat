@@ -1,6 +1,6 @@
 package enum SyncIssue: Equatable {
     case membership, retry, rotationReview, devices, pairing, invitation, recovery, server, reconnect, verification
-    case removed, replaced, restored, fenced, rejected, changingPhrase, changedCopy, invalidCopy
+    case removed, replaced, restored, fenced, rejected, changingPhrase, changedCopy, invalidCopy, keychain
 
     package init?(_ reason: String) {
         switch reason {
@@ -38,6 +38,8 @@ package enum SyncIssue: Equatable {
              "Stale sync journal", "Stale writer", "The relay returned an older epoch.",
              "Bootstrap does not end at the verified roster.", "Membership changes require an active verified writer.",
              "No restored writer to replace.", "Restored writer identities changed.", "Restored writer changed": self = .retry
+        case "Independent pins unavailable", _ where reason.hasPrefix("Could not read independent sync pins (")
+            || reason.hasPrefix("Could not update independent sync pins ("): self = .keychain
         default:
             let words = reason.replacing(#/“[^”]*”/#, with: "")
             guard words.contains(#/(?i)\b(pins?|pinned|fence[ds]?|incarnations?|writers?|rosters?|epochs?|checkpoints?|manifests?|journals?|handoffs?|anchors?|lineages?)\b/#) else { return nil }
@@ -70,6 +72,7 @@ package enum SyncIssue: Equatable {
             "This Mac was replaced by a restored copy. Its workspace and unsent edits stay on this Mac. To sync again, pair it from another Mac."
         case .rejected:
             "Ararat couldn’t send this Mac’s edits. They’re still on this Mac. Click Retry to check again."
+        case .keychain: "Ararat couldn’t access this Mac’s sync data in Keychain. Your edits stay on this Mac. Unlock this Mac, then try again."
         case .verification, .invalidCopy, .changingPhrase, .pairing:
             "Ararat couldn’t verify the sync data. Keep a backup of this Mac and report the problem at github.com/YosukeIida/ararat/issues. Don’t include your recovery phrase."
         }

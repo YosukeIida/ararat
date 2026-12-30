@@ -93,7 +93,7 @@ fn inspect(db: &Connection, saved: Option<&[u8]>, credential: Option<Device>, ve
 
 impl Store {
     pub fn replica_damage(&self, credential: Option<Device>) -> Result<Option<LocalDamage>> {
-        self.with_replica_connection(|db, pins| {
+        self.with_locked_replica(|db, pins| {
             Ok(inspect(db, pins.read()?.as_deref(), credential, &self.replica.verified)?.map(|found| found.damage))
         })
     }

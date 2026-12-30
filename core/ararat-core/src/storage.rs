@@ -90,6 +90,7 @@ pub enum StoreFailure {
     Http(u16, Option<u64>),
     DatabaseBusy,
     SyncDatabaseBusy,
+    DatabaseCorrupt,
     LocalStorage,
     SyncReview,
     GroupKeyChanged,
@@ -106,6 +107,19 @@ pub enum StoreFailure {
 pub struct StoreError(pub String, pub StoreFailure);
 
 impl StoreError {
+    const BACKUP: &'static str = "Keep a backup of this Mac and report the problem at github.com/YosukeIida/ararat/issues. Don’t include your recovery phrase.";
+
+    pub fn unreadable_sync() -> Self {
+        Self::new(format!("Ararat can’t read or verify this Mac’s saved sync data. Your spaces and tabs stay on this Mac. {}", Self::BACKUP))
+    }
+
+    fn sync_guidance(mut self) -> Self {
+        if self.1 == StoreFailure::DatabaseCorrupt {
+            self.0 = format!("Ararat can’t read this Mac’s workspace database, including its sync data. {}", Self::BACKUP);
+        }
+        self
+    }
+
     pub fn new(message: String) -> Self {
         Self(message, StoreFailure::Other)
     }
@@ -153,9 +167,10 @@ impl StoreError {
 
 impl From<rusqlite::Error> for StoreError {
     fn from(e: rusqlite::Error) -> Self {
-        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseCorrupt, DatabaseLocked, NotADatabase};
         let kind = match e.sqlite_error_code() {
             Some(DatabaseBusy | DatabaseLocked) => StoreFailure::DatabaseBusy,
+            Some(DatabaseCorrupt | NotADatabase) => StoreFailure::DatabaseCorrupt,
             Some(_) => StoreFailure::LocalStorage,
             None => StoreFailure::Other,
         };
@@ -194,30 +209,67 @@ fn check_version(conn: &Connection) -> Result<i64, OpenError> {
 }
 
 pub fn has_newer_data(path: &Path) -> bool {
-    matches!(probe_version(path), Err(OpenError::NewerData))
+    matches!(probe_workspace(path, false), Some(OpenError::NewerData))
 }
 
-fn probe_version(path: &Path) -> Result<(), OpenError> {
+fn probe_workspace(path: &Path, browser: bool) -> Option<OpenError> {
+    use rusqlite::{ErrorCode, OpenFlags};
     use std::fs;
-    use rusqlite::OpenFlags;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
-    if !path.try_exists()? { return Ok(()); }
-    let path = path.canonicalize()?;
+    let path = path.canonicalize().ok()?;
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
-    if Path::new(&wal).try_exists()? && fs::metadata(&wal)?.len() > 0 {
-        let dir = tempfile::tempdir()?;
+    let wal = Path::new(&wal);
+    let stamp = |file: &Path| {
+        let m = file.metadata().ok()?;
+        Some((m.ino(), m.len(), m.modified().ok()?))
+    };
+    let files = || Some((stamp(&path)?, if wal.try_exists().ok()? { Some(stamp(wal)?) } else { None }));
+    let (database, journal) = files()?;
+    let dir;
+    let conn = if journal.is_some_and(|(_, len, _)| len > 0) {
+        dir = tempfile::tempdir().ok()?;
         let copy = dir.path().join("workspace.sqlite");
-        fs::copy(path, &copy)?;
-        fs::copy(wal, dir.path().join("workspace.sqlite-wal"))?;
-        check_version(&Connection::open(copy)?)?;
+        if browser {
+            let mut out = fs::File::options().write(true).create_new(true).mode(0o600).open(&copy).ok()?;
+            let copied = std::io::copy(&mut fs::File::open(&path).ok()?, &mut out).ok()?;
+            if copied != database.1 { return None; }
+        } else {
+            fs::copy(&path, &copy).ok()?;
+        }
+        fs::copy(wal, dir.path().join("workspace.sqlite-wal")).ok()?;
+        Connection::open(copy).ok()?
     } else {
-        let mut uri = url::Url::from_file_path(path).map_err(|_| StoreError::new("Invalid workspace path".into()))?;
+        let mut uri = url::Url::from_file_path(&path).ok()?;
         uri.set_query(Some("immutable=1"));
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
-        check_version(&Connection::open_with_flags(uri.as_str(), flags)?)?;
-    }
-    Ok(())
+        Connection::open_with_flags(uri.as_str(), flags).ok()?
+    };
+    let check = || -> rusqlite::Result<i64> {
+        let version = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if browser && version <= SCHEMA_VERSION {
+            for (table, sql) in [
+                ("records", "SELECT kind, id, body FROM records"),
+                ("profile_deletion_revision", "SELECT MAX(revision) FROM profile_deletion_revision"),
+                ("legacy_sync_cleanup", "SELECT backup FROM legacy_sync_cleanup"),
+                ("sync_replica", "SELECT 1 FROM sync_replica LIMIT 1"),
+            ] {
+                if conn.table_exists(None, table)? {
+                    let mut stmt = conn.prepare(sql)?;
+                    let mut rows = stmt.query([])?;
+                    while rows.next()?.is_some() {}
+                }
+            }
+        }
+        Ok(version)
+    };
+    let error = match check() {
+        Ok(version) if version > SCHEMA_VERSION => OpenError::NewerData,
+        Err(e) if browser && matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)) => e.into(),
+        _ => return None,
+    };
+    (files()? == (database, journal)).then_some(error)
 }
 
 type SyncJob = Box<dyn FnOnce(Result<&mut Connection, StoreError>) + Send>;
@@ -309,17 +361,23 @@ impl Store {
     }
 
     pub(crate) fn with_replica_connection<T>(&self, run: impl FnOnce(&Connection, &dyn PinStorage) -> Result<T, StoreError>) -> Result<T, StoreError> {
+        self.with_locked_replica(|db, pins| {
+            let result = run(db, pins);
+            if !self.waiting_clear().is_empty() {
+                let refreshed = self.refresh_replica_clear();
+                if result.is_ok() { refreshed?; }
+            }
+            result
+        })
+    }
+
+    pub(crate) fn with_locked_replica<T>(&self, run: impl FnOnce(&Connection, &dyn PinStorage) -> Result<T, StoreError>) -> Result<T, StoreError> {
         let connection = self.replica_db.lock().unwrap();
         let (Some(db), Some(pins)) = (connection.as_ref(), self.pins.as_deref()) else {
             return Err(StoreError::new("Independent sync pins are required".into()));
         };
         self.flush()?;
-        let result = run(db, pins);
-        if !self.waiting_clear().is_empty() {
-            let refreshed = self.refresh_replica_clear();
-            if result.is_ok() { refreshed?; }
-        }
-        result
+        run(db, pins).map_err(StoreError::sync_guidance)
     }
 
     fn refresh_replica_clear(&self) -> Result<(), StoreError> {
@@ -360,7 +418,7 @@ impl Store {
     }
 
     fn open_workspace(path: &Path, browser_shortcut: Option<bool>, pins: Option<Arc<dyn PinStorage>>) -> Result<(Store, Workspace), OpenError> {
-        if has_newer_data(path) { return Err(OpenError::NewerData); }
+        if let Some(error) = probe_workspace(path, browser_shortcut.is_some()) { return Err(error); }
         let mut conn = Connection::open(path)?;
         let version = check_version(&conn)?;
         let existing: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'records')", [], |row| row.get(0))?;
@@ -526,7 +584,7 @@ impl Store {
         if error.1 == StoreFailure::DatabaseBusy && self.replica_active() {
             error.1 = StoreFailure::SyncDatabaseBusy;
         }
-        error
+        error.sync_guidance()
     }
 
     pub(crate) fn sync_transaction<T: Send + 'static>(&self,

@@ -1708,6 +1708,26 @@ fn resume_recovery_after_verified_removal_and_database_rollback() {
 }
 
 #[test]
+fn resume_recovery_reports_unavailable_pins_after_removal() {
+    restored_recovery("unavailable");
+}
+
+#[test]
+fn cancel_recovery_reports_unavailable_anchor_after_removal() {
+    restored_recovery("anchor");
+}
+
+#[test]
+fn resume_recovery_explains_a_newer_pin_before_retirement_after_removal() {
+    restored_recovery("before_retirement");
+}
+
+#[test]
+fn cancel_recovery_after_verified_removal_keeps_the_newer_writer_and_unsent_edits() {
+    restored_recovery("newer");
+}
+
+#[test]
 fn cancel_recovery_after_database_rollback_without_removal_requires_verified_retirement() {
     restored_recovery("unverified");
 }
@@ -1721,7 +1741,7 @@ fn restored_recovery(case: &str) {
     store.store.flush().unwrap();
     drop(store);
     WorkspaceStore::open_replica_fixture(path.display().to_string(), mac.clone()).unwrap();
-    mac.pins.lock().unwrap().take();
+    let pin = mac.pins.lock().unwrap().take().unwrap();
     let group = [7; 16];
     let mut plan = recovery_approval(loopback(), group);
     plan["credentials"] = json!(null);
@@ -1736,8 +1756,59 @@ fn restored_recovery(case: &str) {
     let cancel = || reopen().cancel_replica_recovery(None, mac.clone());
     assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
     *mac.reply.lock().unwrap() = Some(Box::new(|_| (404, Value::Null)));
+    let resume = || reopen().advance_replica_recovery(None, mac.clone());
+    if matches!(case, "unavailable" | "anchor") {
+        let restored = reopen();
+        for read in 1..=2 {
+            mac.fail_pin_read.store(read, SeqCst);
+            let result = if case == "anchor" {
+                restored.cancel_replica_recovery(None, mac.clone())
+            } else {
+                restored.advance_replica_recovery(None, mac.clone())
+            };
+            assert!(matches!(&result, Err(CoreError::Store { message }) if message == "Independent pins unavailable"), "{:?}", result.err());
+            assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
+        }
+        assert!(matches!(resume().unwrap(), SyncReplicaRecoveryStep::Review));
+        return;
+    }
+    if matches!(case, "newer" | "before_retirement") {
+        let mut newer = damage_pin_value(&pin);
+        let generation = damage_pin_field(&mut newer, "generation");
+        *generation = uint(u64::try_from(generation.as_integer().unwrap()).unwrap() + 1);
+        let newer = Some(damage_pin_bytes(&newer));
+        if case == "before_retirement" {
+            *mac.pins.lock().unwrap() = newer.clone();
+            assert!(!reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
+            let result = resume();
+            assert!(matches!(&result, Err(CoreError::Store { message })
+                if message == ararat_core::sync::replica::RecoveryPlan::KEY_MISMATCH), "{:?}", result.err());
+            assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
+            assert_eq!(*mac.pins.lock().unwrap(), newer);
+            assert_eq!(tabs(&reopen()), edits);
+            return;
+        }
+        let g = ararat_core::sync::membership::Genesis::generate(loopback().into(), GENERATION).unwrap();
+        let writer = reopen().missing_key_writer().unwrap();
+        reopen().store.remember_missing_keys(g.epoch().unwrap().roster(), &[g.roster]).unwrap();
+        *mac.pins.lock().unwrap() = newer.clone();
+        assert!(writer.is_some());
+        assert_eq!(reopen().newer_recovery_writer(mac.clone()).unwrap(), writer);
+        assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
+        for finish in [&cancel as &dyn Fn() -> _, &resume] {
+            *mac.recovery.lock().unwrap() = Some(saved.clone());
+            mac.refuse_clear.store(true, SeqCst);
+            assert!(matches!(finish(), Err(CoreError::Store { message }) if message == "Clear interrupted"));
+            assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
+            assert!(matches!(finish().unwrap(), SyncReplicaRecoveryStep::Cancelled));
+            assert!(mac.recovery_read().unwrap().is_none());
+            assert_eq!(*mac.pins.lock().unwrap(), newer);
+            assert_eq!(tabs(&reopen()), edits);
+        }
+        return;
+    }
     if case != "unverified" {
-        let finish = || if case == "cancel" { cancel() } else { reopen().advance_replica_recovery(None, mac.clone()) };
+        let finish = || if case == "cancel" { cancel() } else { resume() };
         for field in ["group", "signing"] {
             let mut changed = plan.clone();
             changed["candidate"][field][0] = json!(plan["candidate"][field][0].as_u64().unwrap() ^ 1);
@@ -1753,7 +1824,8 @@ fn restored_recovery(case: &str) {
         mac.pins.lock().unwrap().take();
         let db = rusqlite::Connection::open(&path).unwrap();
         db.execute("INSERT INTO sync_rotation VALUES(-2, x'01')", []).unwrap();
-        assert!(finish().is_err());
+        assert!(matches!(finish(), Err(CoreError::Store { message })
+            if message.contains("can’t match the saved recovery record") && message.contains("Keep a backup")));
         assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
         assert_eq!(db.execute("DELETE FROM sync_rotation WHERE slot=-2", []).unwrap(), 1);
         drop(db);
@@ -1887,6 +1959,84 @@ fn fixture_credentials() -> Vec<u8> {
         "genesis": key, "operator": key, "signing": ([45; 32]), "sealing": ([45; 32]),
         "content": ([44; 32]), "recovery": ([44; 32]), "epoch": 1
     })).unwrap()
+}
+
+fn expect_sync_guidance(error: CoreError) {
+    let message = error.to_string();
+    assert!(message.contains("sync data") && message.contains("spaces and tabs")
+        && message.contains("backup of this Mac") && message.contains("github.com/YosukeIida/ararat/issues")
+        && message.contains("Don’t include your recovery phrase."), "{message}");
+}
+
+#[test]
+fn interrupted_save_with_unreadable_edits_keeps_the_pending_save() {
+    let (_dir, path, mac, _) = interrupted_install(false, true);
+    let store = open(&path, mac.clone());
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute("INSERT INTO sync_outbox(intent,status) VALUES (x'ff','state')", []).unwrap();
+    let version = || db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)).unwrap();
+    let before = version();
+    assert_eq!(store.replica_damage(Some(fixture_credentials())).unwrap(), None);
+    expect_sync_guidance(store.replica_rotation_status(fixture_credentials()).err().unwrap());
+    assert!(mac.pins.lock().unwrap().is_none());
+    assert_eq!(version(), before);
+}
+
+fn mismatched_signing_key(bytes: Vec<u8>) -> Vec<u8> {
+    let mut credentials: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let first = &mut credentials["signing"][0];
+    *first = (first.as_u64().unwrap() ^ 1).into();
+    serde_json::to_vec(&credentials).unwrap()
+}
+
+#[test]
+#[ignore]
+fn mismatched_signing_key_during_sync_shows_backup_instructions() {
+    let (store, mac, _, group) = creator();
+    let bytes = mismatched_signing_key(group.credential_bytes().unwrap());
+    let pin = mac.pins.lock().unwrap().clone();
+    expect_sync_guidance(store.run_replica_sync(bytes, mac.clone(), true, false).err().unwrap());
+    assert_eq!(*mac.pins.lock().unwrap(), pin);
+}
+
+#[test]
+fn only_sqlite_corruption_during_sync_recommends_a_backup_without_promising_tabs_are_safe() {
+    use rusqlite::ffi::{Error, SQLITE_BUSY, SQLITE_CORRUPT, SQLITE_IOERR, SQLITE_LOCKED, SQLITE_NOTADB};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.sqlite");
+    let mac = Arc::new(Mac::default());
+    let store = WorkspaceStore::open_replica_fixture(path.display().to_string(), mac.clone()).unwrap();
+    let pin = mac.pins.lock().unwrap().clone();
+    for code in [SQLITE_CORRUPT, SQLITE_NOTADB, SQLITE_BUSY, SQLITE_LOCKED, SQLITE_IOERR] {
+        let error = store.store.with_replica::<()>(|_| Err(rusqlite::Error::SqliteFailure(Error::new(code), None).into())).unwrap_err();
+        let message = CoreError::from(error).to_string();
+        let corrupt = matches!(code, SQLITE_CORRUPT | SQLITE_NOTADB);
+        assert_eq!(message.contains("backup of this Mac"), corrupt, "{message}");
+        assert_eq!(message.contains("github.com/YosukeIida/ararat/issues"), corrupt);
+        assert_eq!(message.contains("Don’t include your recovery phrase."), corrupt);
+        assert!(!message.contains("tabs"));
+    }
+    assert_eq!(*mac.pins.lock().unwrap(), pin);
+}
+
+#[test]
+fn unreadable_plan_and_mismatched_signing_key_keep_local_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.sqlite");
+    let mac = Arc::new(Mac::default());
+    let store = WorkspaceStore::open_replica_fixture(path.display().to_string(), mac.clone()).unwrap();
+    let db = rusqlite::Connection::open(path).unwrap();
+    let version = || db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)).unwrap();
+    let before = version();
+    let pin = mac.pins.lock().unwrap().clone();
+    let bytes = mismatched_signing_key(fixture_credentials());
+    assert_eq!(store.replica_damage(Some(bytes.clone())).unwrap(), None);
+    expect_sync_guidance(store.replica_rotation_status(bytes).err().unwrap());
+    *mac.recovery.lock().unwrap() = Some(vec![9]);
+    expect_sync_guidance(store.retry_replica_recovery(mac.clone()).err().unwrap());
+    assert_eq!(*mac.recovery.lock().unwrap(), Some(vec![9]));
+    assert_eq!(*mac.pins.lock().unwrap(), pin);
+    assert_eq!(version(), before);
 }
 
 fn interrupted_install(pinned: bool, pairing: bool) -> (tempfile::TempDir, PathBuf, Arc<Mac>, Vec<u8>) {
@@ -10718,7 +10868,7 @@ fn retired_approval_after_add() { finish_after_corrupt(false, true); }
 #[ignore]
 fn retired_approval_after_rotation() { finish_after_corrupt(true, true); }
 
-enum ApprovalDb { Corrupt, Restored, PreviousMember, RetiredMember, RemovedMember }
+enum ApprovalDb { Corrupt, Restored, PreviousMember, RetiredMember, RemovedMember, RemovedUpload }
 
 fn finish_reopen_after_rewrite_case(rotate: bool, db: ApprovalDb) {
     let restore = !matches!(db, ApprovalDb::Corrupt);
@@ -10736,7 +10886,7 @@ fn finish_reopen_after_rewrite_case(rotate: bool, db: ApprovalDb) {
     };
     let (b, mac) = second(&dir, "recover");
     let path = dir.join("recover.sqlite");
-    let (b, mac) = if matches!(db, ApprovalDb::PreviousMember | ApprovalDb::RetiredMember | ApprovalDb::RemovedMember) {
+    let (b, mac) = if matches!(db, ApprovalDb::PreviousMember | ApprovalDb::RetiredMember | ApprovalDb::RemovedMember | ApprovalDb::RemovedUpload) {
         let peer = admit(&a, &owner, &group, &b, &mac, dir.join("original").display().to_string());
         install(&peer, &mac).unwrap();
         settle_copy(&b, &mac, &mut peer.1.credential_bytes().unwrap());
@@ -10750,14 +10900,14 @@ fn finish_reopen_after_rewrite_case(rotate: bool, db: ApprovalDb) {
     let created = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
     b.store.flush().unwrap();
     let backup_db = dir.join("before-recovery.sqlite");
-    if restore {
-        rusqlite::Connection::open(&path).unwrap()
-            .execute("VACUUM INTO ?1", [backup_db.to_str().unwrap()]).unwrap();
-    }
+    let backup = || rusqlite::Connection::open(&path).unwrap()
+        .execute("VACUUM INTO ?1", [backup_db.to_str().unwrap()]).unwrap();
+    if restore && !matches!(db, ApprovalDb::RemovedUpload) { backup(); }
     let current = restore_replica_group(ka.clone(), owner.clone()).unwrap();
     advance(61_000);
     stage_recovery(&b, &mac, &current, dir.join("first").display().to_string(), lost).unwrap();
     drop(b);
+    if matches!(db, ApprovalDb::RemovedUpload) { backup(); }
     let route = if rotate { "/switch" } else { "/devices" };
     let next = || open(&path, mac.clone()).advance_replica_recovery(None, mac.clone());
     for _ in 0..40 {
@@ -10770,7 +10920,7 @@ fn finish_reopen_after_rewrite_case(rotate: bool, db: ApprovalDb) {
     a.create_tab("w".into(), "https://reopen-other.test".into()).unwrap();
     let other = tabs(&a).into_iter().find(|id| !before_other.contains(id)).unwrap();
     settle_copy(&a, &owner, &mut ka);
-    if matches!(db, ApprovalDb::RemovedMember) {
+    if matches!(db, ApprovalDb::RemovedMember | ApprovalDb::RemovedUpload) {
         let plan = || serde_json::from_slice::<serde_json::Value>(&mac.recovery_read().unwrap().unwrap()).unwrap();
         let candidate: Device = serde_json::from_value(plan()["plan"]["device"].clone()).unwrap();
         let current = restore_replica_group(ka, owner.clone()).unwrap();
@@ -10877,6 +11027,10 @@ fn retired_approval_on_restored_member() { finish_reopen_after_rewrite_case(fals
 #[test]
 #[ignore]
 fn cancel_removed_recovery_on_restored_member() { finish_reopen_after_rewrite_case(false, ApprovalDb::RemovedMember); }
+
+#[test]
+#[ignore]
+fn cancel_removed_recovery_after_restoring_upload() { finish_reopen_after_rewrite_case(false, ApprovalDb::RemovedUpload); }
 
 #[test]
 #[ignore]

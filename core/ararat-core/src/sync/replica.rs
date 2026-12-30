@@ -309,8 +309,11 @@ fn pack(v: &impl Serialize) -> Result<Vec<u8>> {
     ciborium::into_writer(v, &mut raw).map_err(|_| invalid("Cannot encode sync state"))?;
     Ok(raw)
 }
+fn invalid_saved_state() -> super::Error {
+    invalid("Invalid saved sync state")
+}
 fn unpack<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Result<T> {
-    ciborium::from_reader(raw).map_err(|_| invalid("Invalid saved sync state"))
+    ciborium::from_reader(raw).map_err(|_| invalid_saved_state())
 }
 
 pub(crate) fn installed(db: &Connection) -> Result<bool> {
@@ -593,7 +596,10 @@ fn activate_locked(
             [image.imported],
         )?;
         if !matches!(refresh, journal::Refresh::None) {
-            let incoming = captured(&tx, image.imported)?;
+            let incoming = match captured(&tx, image.imported) {
+                Err(error) if error == invalid_saved_state() => return Err(super::Error::unreadable_sync()),
+                result => result?,
+            };
             let (mut pending, private) = pending_keys(&tx, image, &incoming)?;
             let mut collected = BTreeSet::new();
             for (id, windows) in image.removed_pages.iter().flatten() {
@@ -1659,7 +1665,7 @@ pub(super) fn capture(
                     || matches!((old.archived_at, new.archived_at), (Some(a), Some(b)) if a != b)
             };
             let waiting = match waiting_clear(db) {
-                Err(error) if error == invalid("Invalid saved sync state") =>
+                Err(error) if error == invalid_saved_state() =>
                     intent.ops.iter().filter(|op| op.key.kind == "item").map(|op| op.key.id.clone()).collect(),
                 waiting => waiting?,
             };

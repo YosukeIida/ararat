@@ -1030,6 +1030,7 @@ final class PeekCheck {
                          }] as [String: Any]
                     },
                     "preview_visible": previewVisible as Any? ?? NSNull(),
+                    "input_router": printing.checkPrintPreviewInputRouter(),
                     "input_ready": inputReady as Any? ?? NSNull(), "app_is_active": NSApp.isActive,
                     "modal": printing.hasModalDialog, "requesting_peek_live": liveID, "requesting_peek_title": printing.title,
                     "presented_peek_live": presented?.liveId as Any? ?? NSNull(),
@@ -1053,7 +1054,8 @@ final class PeekCheck {
                 guard let (view, webArea) = printPreview(in: candidate) else { continue }
                 dialog = candidate
                 dialogNumber = candidate.windowNumber
-                guard candidate.isVisible, let heading = Self.printPreviewHeading(in: webArea) else { continue }
+                guard candidate.isVisible,
+                      let heading = Self.printPreviewHeading(in: webArea, router: printing.checkPrintPreviewInputRouter()) else { continue }
                 let frame = heading.accessibilityFrame()
                 let point = NSPoint(x: frame.midX, y: frame.midY)
                 let hitWindow = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
@@ -1089,7 +1091,8 @@ final class PeekCheck {
             guard runtime.peek.checkPresented?.liveId == liveID, printing.hasModalDialog, dialog.isVisible,
                   NSApp.keyWindow === dialog, dialog.isKeyWindow, let renderer, renderer.acceptsFirstResponder,
                   let responder = dialog.firstResponder as? NSView,
-                  responder === renderer || responder.isDescendant(of: renderer) else { return false }
+                  responder === renderer || responder.isDescendant(of: renderer),
+                  Self.mouseRouterReady(printing.checkPrintPreviewInputRouter()) else { return false }
             inputReady = true
             return true
         }
@@ -1148,7 +1151,8 @@ final class PeekCheck {
 
     private static let printHeadingRole = NSAccessibility.Role(rawValue: "AXHeading")
 
-    static func printPreviewHeading(in webArea: any NSAccessibilityProtocol) -> (any NSAccessibilityProtocol)? {
+    static func printPreviewHeading(in webArea: any NSAccessibilityProtocol, router: [String: Any]) -> (any NSAccessibilityProtocol)? {
+        guard mouseRouterReady(router) else { return nil }
         var heading: (any NSAccessibilityProtocol)?
         var hasEnabledButton = false
         var elements = webArea.accessibilityChildren() ?? []

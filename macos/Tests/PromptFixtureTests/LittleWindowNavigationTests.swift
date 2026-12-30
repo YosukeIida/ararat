@@ -306,11 +306,24 @@ func littleWindowCommandBarSubmitsToItsPopupHost() async throws {
     try await waitUntil(interval: .milliseconds(10)) { !host.navigated.isEmpty }
     #expect(host.navigated == ["https://example.test/"])
     #expect(controller.checkCommandBar?.controller.storeReadyAtSubmission == false)
-    controller.openCommandBar()
+    let api = try #require(popup.host)
+    popup.windowHost(api, performWorkspaceCommand: "new_tab")
+    #expect(controller.checkCommandBarOpen)
+    #expect(controller.checkCommandBarFieldText == "")
+    #expect(controller.checkCommandBar?.controller.mode == .newTab)
     controller.checkTypeCommandBar("little window test")
     controller.checkCommitCommandBar()
     for _ in 0..<100 where host.navigated.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
     #expect(host.navigated == ["https://example.test/", "https://search.test/results"])
+    origin.workspace = nil
+    for mode in [CommandBarMode.newTab, .editURL] {
+        let count = host.navigated.count
+        controller.openCommandBar(mode)
+        controller.checkTypeCommandBar("https://example.test/closed")
+        controller.checkCommitCommandBar()
+        for _ in 0..<100 where host.navigated.count == count { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(host.navigated.dropFirst(count) == ["https://example.test/closed"])
+    }
     #expect(host.opened.isEmpty)
     let rows: [[String: Any]] = [["live_id": page.liveId, "canGoBack": true, "canGoForward": true]]
     controller.updateHistory(active: page.liveId, tabs: rows)

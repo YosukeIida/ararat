@@ -66,6 +66,7 @@
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "url/origin.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/printing/print_preview_dialog_controller.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -635,6 +636,13 @@ class HostNativeWidgetMac : public views::NativeWidgetMac {
   void ValidateUserInterfaceItem(int32_t command, remote_cocoa::mojom::ValidateUserInterfaceItemResult* result) override {
     auto* window = host_->window();
     auto* browser = window ? window->browser() : nullptr;
+    if (host_->popup() && command == IDC_NEW_TAB) {
+      ARWindowHost* owner = (__bridge ARWindowHost*)host_->owner();
+      id<ARWindowHostDelegate> delegate = owner.delegate;
+      result->enable = [delegate respondsToSelector:@selector(isLittleWindowForWindowHost:)] &&
+                       [delegate isLittleWindowForWindowHost:owner];
+      return;
+    }
     if (host_->popup() && (command == IDC_FOCUS_LOCATION || command == IDC_FOCUS_SEARCH)) { result->enable = false; return; }
     if (!host_->popup() && !host_->closing() && !host_->closed() &&
         (command == IDC_NEW_TAB || command == IDC_FOCUS_LOCATION || command == IDC_FOCUS_SEARCH || command == IDC_OPTIONS)) { result->enable = true; return; }
@@ -2082,6 +2090,14 @@ class PeekObserver : public content::WebContentsObserver {
 - (BOOL)canGoForward { return self.contents && self.contents->GetController().CanGoForward(); }
 - (BOOL)failed { return self.contents && self.contents->IsCrashed(); }
 - (NSDictionary*)checkMouseInputRouter { return AraratCheckMouseInputRouter(self.contents); }
+- (NSDictionary*)checkPrintPreviewInputRouter {
+  const auto* args = base::CommandLine::ForCurrentProcess();
+  if (args->GetSwitchValueASCII("ararat-screen") != "peek" && args->GetSwitchValueASCII("ararat-check") != "peek")
+    return AraratCheckMouseInputRouter(nullptr);
+  auto* controller = printing::PrintPreviewDialogController::GetInstance();
+  auto* contents = self.contents;
+  return AraratCheckMouseInputRouter(controller && contents ? controller->GetPrintPreviewForContents(contents) : nullptr);
+}
 - (BOOL)readyForFocus { return self.contents && self.contents->CompletedFirstVisuallyNonEmptyPaint(); }
 - (BOOL)hasModalDialog {
   auto* contents = self.contents;
@@ -2561,12 +2577,12 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 }
 
 - (BOOL)dispatchWorkspaceCommand:(NSInteger)command keyEvent:(NSEvent*)event {
-  if (core_->popup()) return command == IDC_FOCUS_LOCATION || command == IDC_FOCUS_SEARCH;
+  if (core_->popup() && command != IDC_NEW_TAB) return command == IDC_FOCUS_LOCATION || command == IDC_FOCUS_SEARCH;
   if (command == IDC_CLOSE_WINDOW && !core_->private_window()) {
     if (!closing_all_) [self.window performClose:nil];
     return YES;
   }
-  if (core_->closing() || core_->closed() || closing_all_ || closing_window_) return NO;
+  if (core_->closing() || core_->closed() || closing_all_ || closing_window_) return core_->popup();
   NSString* name = WorkspaceKeyCommandName(command);
   if (name && event.type == NSEventTypeKeyDown && !MatchesWorkspaceKeyCommand(name, event)) return YES;
   if ([self dispatchPageCommand:command]) return YES;

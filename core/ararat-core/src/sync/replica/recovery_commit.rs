@@ -1,5 +1,5 @@
 use super::*;
-use crate::storage::Store;
+use crate::storage::{Store, StoreFailure};
 use crate::sync::{
     initial::{Choices, Preview},
     membership::{AdmissionTarget, RecoveryOffer},
@@ -565,22 +565,68 @@ impl RecoveryPlan {
         current.stage(self, store, keys, &offer, backup, choices)
     }
 
-    pub fn finish_removal(&self, store: &Store, client: &Client<'_>, keys: &DeviceKeys, expected: Digest) -> Result<()> {
+    fn removal_record(&self, pending: &Pending<'_>, keys: &DeviceKeys, expected: Digest) -> Result<(Record, Option<(Device, Digest)>)> {
+        let &Pending(db, pins, retirement) = pending;
+        schema(db)?;
+        let candidate = keys.candidate()?;
+        if candidate.id != self.device { return Err(invalid(Self::KEY_MISMATCH)); }
+        let mismatch = || invalid("Ararat can’t match the saved recovery record to this plan. Your edits stay on this Mac. Keep a backup of this Mac and report the problem at github.com/YosukeIida/ararat/issues. Don’t include your recovery phrase.");
+        let (rejoin, newer) = match creator::admission_prior(db, pins, retirement, true) {
+            Err(e) if e.1 != StoreFailure::Other => return Err(e),
+            Ok(prior) => {
+                if prior.as_ref().is_some_and(|image| image.pin.stored.local == self.device) {
+                    return Err(invalid(Self::KEY_MISMATCH));
+                }
+                (prior.is_some(), None)
+            }
+            Err(e) if e.0 == "Missing signed retirement" => {
+                let (image, pin) = creator::newer_recovery_pin(db, pins)?.ok_or_else(|| invalid(Self::KEY_MISMATCH))?;
+                if image.pin.stored.local == self.device { return Err(invalid(Self::KEY_MISMATCH)); }
+                (true, Some((image.pin.stored.local, pin)))
+            }
+            Err(e) if self.restored_anchor(db, pins, &e)
+                .map_err(|e| if e.1 == StoreFailure::Other { mismatch() } else { e })?.is_some() => (true, None),
+            Err(_) => return Err(invalid(Self::KEY_MISMATCH)),
+        };
+        let record = Record::recovery(db, rejoin)?;
+        if record.fingerprint().is_some_and(|current| current != expected) {
+            let job = record.job(&candidate.sign).map_err(|_| mismatch())?;
+            let parent = match job.shape() {
+                Ok(JobBody::Short) => fixed::<32>(&tuple::<2>(&job.body)?[0]).ok(),
+                Ok(JobBody::Full([_, _, _, _, _, head, _])) =>
+                    Manifest::from_signed(&candidate.sign, &encode(head)).ok().and_then(|m| m.parent),
+                _ => None,
+            };
+            if parent != Some(self.parent) || !self.matches_confirmation(&job, candidate.seal).unwrap_or(false) {
+                return Err(mismatch());
+            }
+        }
+        Ok((record, newer))
+    }
+
+    pub fn check_removal(&self, store: &Store, keys: &DeviceKeys, expected: Digest) -> Result<Cancellation> {
+        store.with_replica_connection(|db, pins| {
+            let (_, newer) = self.removal_record(&Pending(db, pins, store.retirement()), keys, expected)?;
+            Ok(match newer {
+                Some((writer, _)) => Cancellation::Newer(writer),
+                None => Cancellation::Restored,
+            })
+        })
+    }
+
+    pub fn finish_removal(&self, store: &Store, client: &Client<'_>, keys: &DeviceKeys, expected: Digest) -> Result<bool> {
         self.check(client, keys)?;
         store.with_replica_connection(|db, pins| {
-            schema(db)?;
-            let prior = match creator::admission_prior(db, pins, store.retirement(), true) {
-                Err(e) if self.restored_anchor(db, pins, &e)?.is_some() => return Ok(()),
-                other => other?,
-            };
-            let record = Record::recovery(db, prior.is_some())?;
-            if let Some(current) = record.fingerprint() {
-                if current != expected {
-                    return Err(invalid("Recovery confirmation changed"));
+            let pending = Pending(db, pins, store.retirement());
+            let (record, newer) = self.removal_record(&pending, keys, expected)?;
+            if record.pending() {
+                if let Some((_, pin)) = newer {
+                    record.clear(&CancelWithPin(db, pins, pin), RotationStep::Review)?;
+                } else {
+                    record.clear(&pending, RotationStep::Review)?;
                 }
-                record.clear(&Pending(db, pins, store.retirement()), RotationStep::Review)?;
             }
-            Ok(())
+            Ok(newer.is_some())
         })
     }
 
@@ -622,13 +668,6 @@ impl RecoveryPlan {
             unsent = self.lost.is_empty() && job.phase == Phase::Upload;
         }
         Ok((record, unsent))
-    }
-
-    pub fn newer_writer(&self, store: &Store, keys: &DeviceKeys) -> Option<Device> {
-        match self.check_cancel(store, keys) {
-            Ok(Cancellation::Newer(id)) => Some(id),
-            _ => None,
-        }
     }
 
     fn restored_anchor(&self, db: &Connection, pins: &dyn PinStorage, error: &StoreError) -> Result<Option<Vec<u8>>> {
@@ -1211,6 +1250,16 @@ fn replaced_upload_cannot_cancel_join() -> Result<()> {
 }
 
 #[test]
+fn verified_removal_finishes_after_restoring_an_earlier_upload() -> Result<()> {
+    recovery_restart("removed_upload")
+}
+
+#[test]
+fn verified_removal_finishes_without_overwriting_a_newer_pin() -> Result<()> {
+    recovery_restart("newer_removed")
+}
+
+#[test]
 fn newer_pin_preserves_recovery_and_explains_how_to_get_help() -> Result<()> {
     recovery_restart("newer")
 }
@@ -1421,6 +1470,56 @@ fn recovery_restart(case: &str) -> Result<()> {
         if case == "restored_retired" { return ack_test::install(db, &Pins::default()); }
         Record::recovery(db, returned)?.save(&Pending(db, pins, None), &keys.signing, &job, true)
     })?;
+    if matches!(case, "removed_upload" | "newer_removed") {
+        let store = open().unwrap().0;
+        job.approval = Some(plan.approval);
+        let tip = digest(&proposal.roster);
+        let head = Manifest {
+            scope: array([uint(2), bytes(generation), bytes(epoch.group()), uint(1), uint(2), bytes(tip)]),
+            revision: 2, positions: array([]), root: [3; 32], transition: tip,
+            parent: Some(plan.parent), signer: candidate.id,
+        }.sign(&keys.signing)?;
+        job.body = array([bytes(&proposal.roster), proposal.handoffs(), Value::Null, Value::Null,
+            Value::Null, head, Value::Null]);
+        let save = |job: &Job, signing: &Digest| store.with_replica_connection(|db, pins| {
+            let mut record = Record::recovery(db, returned)?;
+            record.save(&Pending(db, pins, None), signing, job, true)?;
+            Ok(record.fingerprint().unwrap())
+        });
+        let removed = save(&job, &keys.signing)?;
+        if returned {
+            let later = Connection::open_in_memory()?;
+            ack_test::install_in_group(&later, &pins, prior_group)?;
+            Replica::open(&later, &*pins)?.save()?;
+            assert!(matches!(plan.check_cancel(&store, &keys)?, Cancellation::Newer(_)));
+        } else {
+            job.phase = Phase::Upload;
+            let foreign = save(&job, &g.keys.signing)?;
+            assert!(plan.finish_removal(&store, &client, &keys, removed).is_err());
+            let current = || store.with_replica_connection(|db, _| Ok(Record::recovery(db, false)?.fingerprint()));
+            assert_eq!(current()?, Some(foreign));
+            let upload = save(&job, &keys.signing)?;
+            assert_ne!(upload, removed);
+            plan.parent[0] ^= 1;
+            assert!(plan.finish_removal(&store, &client, &keys, removed).is_err());
+            plan.parent[0] ^= 1;
+            plan.approval[0] ^= 1;
+            assert!(plan.finish_removal(&store, &client, &keys, removed).is_err());
+            plan.approval[0] ^= 1;
+            assert_eq!(current()?, Some(upload));
+            assert!(plan.can_cancel(&store, &keys));
+        }
+        let before = pins.read()?;
+        for _ in 0..2 {
+            assert_eq!(plan.finish_removal(&store, &client, &keys, removed)?, returned);
+            assert_eq!(pins.read()?, before);
+            store.with_replica_connection(|db, _| {
+                assert!(!Record::recovery(db, returned)?.pending());
+                Ok(())
+            })?;
+        }
+        return Ok(());
+    }
     if case == "newer" {
         let later = Connection::open_in_memory()?;
         ack_test::install(&later, &*pins)?;

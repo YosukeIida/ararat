@@ -414,7 +414,7 @@ impl Record {
     fn status(&self, replica: &Replica<'_>, keys: &DeviceKeys) -> Result<Option<RotationStatus>> {
         let candidate = keys.candidate()?;
         if candidate.id != replica.image.pin.stored.local {
-            return Err(invalid("Rotation device changed"));
+            return Err(crate::sync::Error::unreadable_sync());
         }
         if self.0.is_none() {
             let hash = replica

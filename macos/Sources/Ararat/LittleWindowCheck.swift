@@ -13,6 +13,8 @@ final class LittleWindowCheckState {
                         "lights_centered", "lights_after_resize", "lights_after_title",
                         "open_disabled", "profile_menu", "space_menu", "space_search",
                         "default_destination", "command_bar_key", "command_bar_width",
+                        "edit_url_selected", "new_tab_empty", "new_tab_escape", "new_tab_menu", "new_tab_remapped",
+                        "new_tab_navigates", "new_tab_back", "origin_tabs_unchanged",
                         "command_bar_navigates", "origin_unchanged", "open_enabled", "copy_link", "extensions_button",
                         "frame_saved", "frame_remembered", "close_archived", "placeholder_not_archived", "open_key", "open_in", "handoff_live",
                         "handoff_no_reload", "window_closed", "menu_destination", "menu_handoff",
@@ -34,6 +36,8 @@ final class LittleWindowCheckState {
     var phaseStart = 0
     var lastPhase = -1
     var seedItem = ""
+    var originTabCount = 0
+    var newTabLive = ""
     var originURL = ""
     var originNavigation: UInt = 0
     var pageURL = ""
@@ -224,6 +228,12 @@ final class LittleWindowCheckState {
 
 @MainActor
 extension Runtime {
+    var checkNewTabMenuItem: NSMenuItem? {
+        let file = NSApp.mainMenu?.item(withTag: 57326)?.submenu
+        file?.update()
+        return file?.item(withTag: 34014)
+    }
+
     func littleWindowCheckDiagnostics(screen: Bool) -> [String: Any] {
         (littleWindowCheck ?? LittleWindowCheckState()).diagnostics(screen: screen)
     }
@@ -267,8 +277,8 @@ extension Runtime {
             finishBrowserCheck(ok: (result["failed_conditions"] as? [String] ?? ["invalid"]).isEmpty,
                                values: result, keyWindowTimedOut: timedOut && CheckWindowWait.isWaitingForKeyWindow)
         }
-        func key(_ code: UInt16, chars: String, flags: NSEvent.ModifierFlags) {
-            guard let window = popupWindow(),
+        func key(_ code: UInt16, chars: String, flags: NSEvent.ModifierFlags, target: NSWindow? = nil) {
+            guard let window = target ?? popupWindow(),
                   let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
                                                timestamp: ProcessInfo.processInfo.systemUptime,
                                                windowNumber: window.windowNumber, context: nil,
@@ -299,6 +309,7 @@ extension Runtime {
                 wait("seed page"); return
             }
             check.seedItem = row.id
+            check.originTabCount = host.tabs().count
             check.originURL = tab.url
             check.originNavigation = tab.navigationCount
             check.mark("seed")
@@ -433,6 +444,63 @@ extension Runtime {
                     return
                 }
             }
+            check.newTabLive = tab.liveId
+            key(37, chars: "l", flags: .command)
+            browserCheckPhase = 41
+        case 41:
+            guard let presenter = controller()?.checkCommandBar, presenter.panel.isKeyWindow,
+                  let editor = presenter.view.field.currentEditor() as? NSTextView else { wait("URL selection"); return }
+            check.mark("edit_url_selected", editor.string == check.pageURL &&
+                       editor.selectedRange() == NSRange(location: 0, length: check.pageURL.utf16.count))
+            key(53, chars: "\u{1b}", flags: [], target: presenter.panel)
+            browserCheckPhase = 42
+        case 42, 44, 46:
+            guard let controller = controller(), popupWindow()?.isKeyWindow == true, !controller.checkCommandBarOpen,
+                  let item = checkNewTabMenuItem, let file = item.menu else { wait("New Tab menu"); return }
+            if browserCheckPhase == 42 {
+                key(17, chars: "t", flags: .command)
+            } else if browserCheckPhase == 44 {
+                check.mark("new_tab_escape", popupTab()?.url == check.pageURL && popupTab()?.liveId == check.newTabLive)
+                guard item.isEnabled else { finish(); return }
+                file.performActionForItem(at: file.index(of: item))
+            } else {
+                let oldKey = item.keyEquivalent
+                let oldFlags = item.keyEquivalentModifierMask
+                defer { item.keyEquivalent = oldKey; item.keyEquivalentModifierMask = oldFlags }
+                let shortcut = KeyCombination(key: "j", command: true, control: true, option: true, shift: false)
+                KeyBindingsModel.setCoreMenuShortcut(shortcut, on: item)
+                key(38, chars: "j", flags: [.command, .control, .option])
+            }
+            browserCheckPhase += 1
+        case 43, 45, 47:
+            guard let controller = controller(), let presenter = controller.checkCommandBar, presenter.panel.isKeyWindow,
+                  controller.checkCommandBarOpen else { wait("New Tab command bar"); return }
+            let name = switch browserCheckPhase {
+            case 43: "new_tab_empty"
+            case 45: "new_tab_menu"
+            default: "new_tab_remapped"
+            }
+            check.mark("origin_tabs_unchanged", check.conditions["origin_tabs_unchanged"] != false &&
+                       host.tabs().count == check.originTabCount && host.activeItemId() == check.seedItem &&
+                       snapshot.selectedId == check.seedItem)
+            check.mark(name, controller.checkCommandBarFieldText == "" && presenter.panel.parent === controller.window &&
+                       abs(presenter.panel.frame.width - LittleWindowMetrics.commandBarWidth) <= 0.5)
+            if browserCheckPhase == 47 {
+                controller.checkTypeCommandBar(check.pageURL + "&second")
+                controller.checkCommitCommandBar()
+            } else {
+                key(53, chars: "\u{1b}", flags: [], target: presenter.panel)
+            }
+            browserCheckPhase += 1
+        case 48:
+            guard let tab = popupTab(), !tab.isLoading, tab.url == check.pageURL + "&second", tab.canGoBack,
+                  popupWindow()?.isKeyWindow == true else { wait("New Tab navigation"); return }
+            check.mark("new_tab_navigates", tab.liveId == check.newTabLive)
+            key(33, chars: "[", flags: .command)
+            browserCheckPhase = 49
+        case 49:
+            guard let tab = popupTab(), !tab.isLoading, tab.url == check.pageURL else { wait("New Tab back"); return }
+            check.mark("new_tab_back", tab.liveId == check.newTabLive)
             browserCheckPhase = 28
         case 28:
             guard let controller = controller(), let popup = popupWindow(), CheckWindowWait.keyWindowReady(popup.isKeyWindow) else {
