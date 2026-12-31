@@ -52,6 +52,11 @@ public final class URLFieldBackgroundButton: NSButton {
 
     public override var acceptsFirstResponder: Bool { true }
 
+    public override func accessibilityChildren() -> [Any]? {
+        let actions = subviews.filter { !$0.isHidden && ($0 is NSButton || $0 is ExtensionActionsStrip) }
+        return (super.accessibilityChildren() ?? []) + NSAccessibility.unignoredChildren(from: actions)
+    }
+
     public override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
         if accepted { showsFocusRing = true }
