@@ -4,7 +4,9 @@ title: '同期: 30 日以上離れていた Mac が変更を送った直後に�
 status: To Do
 assignee: []
 created_date: '2026-12-31T11:25:54Z'
-labels: []
+updated_date: '2026-12-31T11:53:29Z'
+labels:
+  - hold:gate
 dependencies: []
 priority: low
 ordinal: 348000
@@ -28,4 +30,6 @@ ordinal: 348000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-31: replica_pairing_after_collection が 12/31 の 9:53 から必ず失敗するようになって見つかった．試験の時計が実際より遅れると，中継の整理のタイマー（書き込みの 60 秒後）がすぐ動くため．試験の時計を直した（relay-test-clock）．本番では 60 秒空くので，切断が重なった時だけの見込み（code を読んだ判断で，本番の順番では未確認）．データが消える道は見つけていない．場所: receive.rs の rejected_page，server/src/collection.ts の advance
+
+保留: VM の全検査（gate076）の間は host で重い build と試験を流せないので，その後に出す
 <!-- SECTION:NOTES:END -->
