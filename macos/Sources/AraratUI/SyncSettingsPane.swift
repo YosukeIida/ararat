@@ -157,6 +157,7 @@ final class SyncSettingsModel: ObservableObject {
         didSet { if preview == nil { reviewNotice = nil } }
     }
     private(set) var reviewNotice: String?
+    private static let fieldRefocusDelay = 0.5
     lazy var announceReview: @MainActor (String) -> Void = { [weak self] in
         ToastPresentation.announce($0, from: self?.windowAnchor)
     }
@@ -322,7 +323,12 @@ final class SyncSettingsModel: ObservableObject {
         if status.operationMessage == WorkspaceSyncStatus.devicesChanged,
            SyncIssue(message) == .rotationReview { return }
         self.error = message
-        if message != status.error { announceOperation(operationMessage(message), .high) }
+        guard message != status.error else { return }
+        let announcement = operationMessage(message)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.fieldRefocusDelay) { [weak self] in
+            guard let self, self.error == message else { return }
+            self.announceOperation(announcement, .high)
+        }
     }
 
     func operationMessage(_ message: String) -> String {

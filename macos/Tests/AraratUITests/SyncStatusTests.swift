@@ -952,7 +952,7 @@ func earlierRecoveryShowsAndAnnouncesDevice() async throws {
         try await waitUntil { !model.busy }
         #expect((SyncSettingsPane.earlierRecovery(model.error) != nil) == (message == raw))
     }
-    #expect(notices.last == reason)
+    try await waitUntil { notices.last == reason }
     #expect(SyncSettingsPane.statusMessage(raw, pairing: true) == reason)
     model.reviewLater(restartWithPhrase: true)
     try await waitUntil { !model.busy }
@@ -3490,14 +3490,14 @@ func pendingRecoveryErrorWithoutJoinedNoticeIsPresented(message: String) async t
     try await waitUntil { !model.busy }
     let wait = "Another change to the sync group is still in progress. Your edits stay on this Mac. Try again in a few minutes. It can take up to 30 minutes."
     #expect(model.error == message)
-    #expect(announced == [wait])
+    try await waitUntil { announced == [wait] }
     #expect(model.operationMessage(message) == wait)
     announced.removeAll()
     model.run { _ -> Void in throw CoreError.Sync(message: message, kind: .groupBusy(retryAfter: 120)) }
     try await waitUntil { !model.busy }
     let shown = try #require(model.error)
     #expect(shown.hasPrefix("Another change to the sync group is still in progress. Your edits stay on this Mac. Try again after "))
-    #expect(announced == [shown])
+    try await waitUntil { announced == [shown] }
 }
 
 @Test @MainActor
@@ -4207,7 +4207,7 @@ func newPhraseFromRecoveryCard(outcome: String) async throws {
         }
         try await waitUntil { !model.busy }
         #expect(model.rootMode == .newPhrase)
-        #expect(announcements == [expected])
+        try await waitUntil { announcements == [expected] }
         #expect(model.status.operationMessage == message)
         host.frame = NSRect(x: 0, y: 0, width: 700, height: 1600)
         host.layoutSubtreeIfNeeded()
@@ -4363,7 +4363,8 @@ func rosterChangeOnlyAppearsOnceDuringRemoval(reason: String) async throws {
     let fallback = WorkspaceSyncStatus.devicesChanged
     model.run { _ in throw CoreError.Store(message: reason) }
     try await waitUntil { !model.busy }
-    #expect(model.error == reason && spoken == [fallback])
+    #expect(model.error == reason)
+    try await waitUntil { spoken == [fallback] }
     #expect(model.operationMessage(reason) == fallback)
     let lost = [Data([1])]
     let review = try sync.reviewRotation(lost: lost)
@@ -4834,7 +4835,7 @@ func groupConflictDuringReplacementOrInvitationAsksToWait() async throws {
     model.run { _ -> Void in throw CoreError.Store(message: raw) }
     try await waitUntil { model.error != nil }
     #expect(model.operationMessage(raw) == wait)
-    #expect(announced.filter { $0 == wait }.count == 1)
+    try await waitUntil { announced.filter { $0 == wait }.count == 1 }
     announced.removeAll()
     store.pollError = .Store(message: "Restored sync writer")
     sync.tick(force: true)
@@ -4847,7 +4848,7 @@ func groupConflictDuringReplacementOrInvitationAsksToWait() async throws {
     try await waitUntil { !model.busy && model.status.error == raw && model.error != nil }
     #expect(model.status.replacing)
     #expect(SyncSettingsPane.statusMessage(raw, groupChange: model.status.changingGroup) == wait)
-    #expect(announced.filter { $0 == wait }.count == 1)
+    try await waitUntil { announced.filter { $0 == wait }.count == 1 }
 }
 
 private final class FullSyncGroup: SyncGroupAction, @unchecked Sendable {
@@ -4985,14 +4986,18 @@ func recoveryPhraseStaysOnlyToCorrectIt(_ outcome: String) async throws {
     }
     var spoken: [String] = []
     var priorities: [NSAccessibilityPriorityLevel] = []
+    var fieldEnabled: [Bool] = []
     model.announceOperation = { text, priority in
         spoken.append(text)
         priorities.append(priority)
+        fieldEnabled.append(input.isEnabled)
     }
     let message = outcome == "failed" ? "Relay request failed" : "Recovery phrase rejected"
     model.run { _ in throw CoreError.Store(message: message) }
     try await waitUntil { !model.busy }
+    try await waitUntil { !spoken.isEmpty }
     #expect(priorities == [.high])
+    if outcome != "failed" { #expect(fieldEnabled == [true]) }
     #expect(spoken == [SyncSettingsPane.statusMessage(message)])
     #expect(!spoken.contains { $0.contains("not a phrase") })
     if outcome == "focused" {
