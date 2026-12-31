@@ -4,7 +4,7 @@ title: '同期: 別の Mac で削除されたタブの「戻る」「進む」�
 status: Review
 assignee: []
 created_date: '2026-12-24T04:04:32Z'
-updated_date: '2026-12-27T06:35:55Z'
+updated_date: '2026-12-31T05:03:38Z'
 labels:
   - unit:remote-history-purge
 dependencies: []
@@ -45,4 +45,6 @@ ordinal: 187000
 2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．#3 は満たさない: 旧版が残したファイルは，正しい削除か復旧で欠けただけかを見分けられず，起動時に消さない（sync-protocol.md:269）．消せる方法があるかは TASK-212 の #1 と一緒に決める
 
 2026-12-27: 残りは #3 だけで，TASK-212 と一緒に扱う．根拠: reports/board-triage-final.txt
+
+2026-12-31: 残りは #3 だけ．修正前の版が残した，持ち主のタブが無い履歴ファイルの扱い．案A（勧め）: 今のまま．90 日で整理され，閲覧データの消去でも消える（engine/ararat/ararat_history_files.cc の Clear がフォルダごと空にする）．使っていないプロファイルの分は 90 日を過ぎても，次に使うまで残る．案B: 起動時に持ち主の無いファイルを全部消す．復旧で一時的に欠けたタブの履歴まで失う恐れがある．案C: 設定に消すボタンを足す．owner の判断待ち（design に送った）
 <!-- SECTION:NOTES:END -->

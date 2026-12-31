@@ -1,10 +1,10 @@
 ---
 id: TASK-169
 title: どのページでも，利用者が選んで WebKit で開き直せるようにする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:50Z'
-updated_date: '2026-12-24T02:03:43Z'
+updated_date: '2026-12-31T05:03:11Z'
 labels: []
 dependencies:
   - TASK-168
@@ -33,4 +33,6 @@ DRM のサイトだけを WebKit で開く対応の後に，一覧に無いペ�
 2026-12-24: TASK-168 が描画を Chromium のままにする方式に変わった．この task はページごと WebKit で描画する別の仕組みになるので，168 の結果を見て，必要かどうかから決める．
 
 2026-12-24（owner の決定）: ロードマップの一番最後に回す．
+
+2026-12-31: 画面の案だけを webkit-reopen-mock（Claude Opus，medium）に出した．owner が見るまで実装しない
 <!-- SECTION:NOTES:END -->

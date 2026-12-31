@@ -1,9 +1,10 @@
 ---
 id: TASK-050
 title: ほかの Mac で削除されたプロファイルを，手元のデータを残したまま新しい共有プロファイルとして同期できるようにする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T17:32:41Z'
+updated_date: '2026-12-31T05:03:10Z'
 labels: []
 dependencies:
   - TASK-045
@@ -24,3 +25,9 @@ ordinal: 56000
 - [ ] #2 削除された共有プロファイルは復活せず，その削除の記録と共有側のアーカイブは残る
 - [ ] #3 承認の途中で止まっても，再試行で同じ新しい ID が使われる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-31: kept-profile-sync（Codex，medium）に出した．規約や schema を変えないとできない時は止まる．同期に関わるので別の系統がレビューする
+<!-- SECTION:NOTES:END -->

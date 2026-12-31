@@ -1,10 +1,10 @@
 ---
 id: TASK-308
 title: 保護された音を鳴らしている WebContents を直接破棄すると，browser が異常終了する
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-28T15:33:47Z'
-updated_date: '2026-12-28T21:57:05Z'
+updated_date: '2026-12-31T05:03:11Z'
 labels: []
 dependencies: []
 priority: medium
@@ -31,3 +31,9 @@ TASK-168 の unit test で見つかった．製品のタブを閉じる操作で
 
 2026-12-29: 鳴らしたまま閉じる試験を含むエンジンの試験が合格（unit 91，browser の既存と新しい物）
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+鳴らしたままタブ，窓，プロファイルを閉じても異常終了しない．8e1fc8267 が 0.0.22 に入った．エンジンの試験と VM の全検査が合格
+<!-- SECTION:FINAL_SUMMARY:END -->
