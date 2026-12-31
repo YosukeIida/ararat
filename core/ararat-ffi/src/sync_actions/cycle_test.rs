@@ -16,7 +16,12 @@ use ararat_core::sync::{
     wire::*,
 };
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
-pub static NOW: AtomicU64 = AtomicU64::new(1_796_000_000_000);
+pub static NOW: std::sync::LazyLock<AtomicU64> = std::sync::LazyLock::new(|| {
+    const START: u64 = 1_796_000_000_000;
+    const DAY: u64 = 86_400_000;
+    let real = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    AtomicU64::new(START + (real.saturating_sub(START) / DAY).saturating_sub(1) * DAY)
+});
 pub static REQS: AtomicUsize = AtomicUsize::new(0);
 pub fn advance(ms: u64) {
     NOW.fetch_add(ms, SeqCst);
