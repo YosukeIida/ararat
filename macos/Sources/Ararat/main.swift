@@ -755,6 +755,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
 
   func confirmQuit(poweringOff: Bool, shortcut: Bool, repeatKey: Bool,
                    continueQuit: @escaping () -> Void) -> Bool {
+    (root ?? self).settings?.cancelPasswordsAuthentication()
     let event = NSAppleEventManager.shared().currentAppleEvent
     let quitEvent = event?.eventClass == kCoreEventClass && event?.eventID == kAEQuitApplication ? event : nil
     let reason = quitEvent?.paramDescriptor(forKeyword: kAEQuitReason)?.enumCodeValue

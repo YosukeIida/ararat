@@ -1333,8 +1333,7 @@ public final class SidebarView: NSView {
         historyBanner.isHidden = !visible
         if visible, let profile = snapshotSpace?.profileName,
            historySession?.claimHistoryFailureAnnouncement(profile: profile) == true {
-            checkHistoryAnnouncement?(historyTitle.stringValue)
-            NSAccessibility.post(element: historyBanner, notification: .announcementRequested, userInfo: [.announcement: historyTitle.stringValue, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+            ToastPresentation.announce(historyTitle.stringValue, from: historyBanner, priority: .high, checking: checkHistoryAnnouncement)
         }
     }
     public func observeHistoryFailures(_ session: WorkspaceSession) {
@@ -1547,7 +1546,7 @@ public final class SidebarView: NSView {
             historyDismissButton.heightAnchor.constraint(equalToConstant: 24),
         ])
         historyBanner.isHidden = true
-        let column = NSStackView(views: [urlField, actionsRow, spaceViewport, historyBanner, mediaCard, bottomBar])
+        let column = URLFieldColumn(views: [urlField, actionsRow, spaceViewport, historyBanner, mediaCard, bottomBar])
         mainColumn = column
         column.orientation = .vertical
         column.alignment = .leading

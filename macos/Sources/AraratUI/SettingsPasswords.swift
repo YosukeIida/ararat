@@ -112,6 +112,11 @@ final class SettingsPasswordsModel: ObservableObject {
         list()
     }
 
+    func cancelAuthentication() {
+        guard busy else { return }
+        if selected == nil { lock() } else { clearPassword() }
+    }
+
     func unlock() {
         guard let handle, !busy, !authorized else { return }
         let request = generation
@@ -120,7 +125,7 @@ final class SettingsPasswordsModel: ObservableObject {
         handle.authenticate { [weak self] ok in
             guard let self, self.generation == request else { return }
             self.busy = false
-            guard ok else { self.error = "Could not unlock saved passwords."; return }
+            guard ok else { self.error = "Could not unlock saved passwords. If you don’t use a login password on this Mac, set one in System Settings first."; return }
             self.authorized = true
             self.state = .loading
             self.handle?.setChangedHandler { [weak self] in self?.refresh() }

@@ -449,17 +449,92 @@ private func urlFieldSidebar(live: String?, width: CGFloat = 240, select: Bool =
     return sidebar
 }
 
+@MainActor
+private func accessibleFieldButtons(_ sidebar: SidebarView) throws -> [NSAccessibilityProtocol] {
+    let field = sidebar.urlField
+    func buttons(in element: NSAccessibilityProtocol) -> [NSAccessibilityProtocol] {
+        let children = NSAccessibility.unignoredChildren(from: element.accessibilityChildren() ?? [])
+        return children.compactMap { $0 as? NSAccessibilityProtocol }.flatMap { child -> [NSAccessibilityProtocol] in
+            let view = (child as? NSCell)?.controlView ?? (child as? NSView)
+            if child.accessibilityRole() == .button, let button = view as? NSButton,
+               button === field || button.isDescendant(of: field) {
+                return [button]
+            }
+            return buttons(in: child)
+        }
+    }
+    return buttons(in: try #require(field.superview))
+}
+
+@Test @MainActor
+func urlFieldExposesEachVisibleActionOnceAndPressesIt() throws {
+    _ = NSApplication.shared
+    let url = "https://docs.example.com/spec"
+    let sidebar = urlFieldSidebar(live: url, width: 340)
+    let window = NSWindow(contentRect: sidebar.bounds, styleMask: [], backing: .buffered, defer: false)
+    window.contentView = sidebar
+    defer { window.contentView = nil }
+    let pasteboard = NSPasteboard(name: .init("url-field-\(UUID().uuidString)"))
+    defer { pasteboard.releaseGlobally() }
+    sidebar.pasteboard = pasteboard
+    var actions: [String] = []
+    sidebar.onEditURL = { actions.append("edit") }
+    sidebar.onSiteControls = { _ in actions.append("site") }
+    sidebar.onPasswordOffer = { actions.append("password") }
+    sidebar.onExtensionAction = { actions.append($0.id) }
+    let basic = ["Edit URL", "Copy Link", "Site controls"]
+    func labels() throws -> [String] {
+        try accessibleFieldButtons(sidebar).map { $0.accessibilityLabel() ?? "" }.sorted()
+    }
+    #expect(try labels() == basic.sorted())
+    sidebar.showPasswordOffer("Save Password")
+    sidebar.showTranslation([("Translate", {})], status: nil)
+    sidebar.extensionActions = [try #require(ExtensionActionItem([
+        "id": "reader", "name": "Reader", "pinned": true, "enabled": true
+    ]))]
+    sidebar.layoutSubtreeIfNeeded()
+    #expect(sidebar.checkInFieldActionIDs == ["reader"])
+    #expect((sidebar.urlField.accessibilityChildren() ?? []).count <= 1)
+    let names = basic + ["Save Password", "Reader", "Translate Page"]
+    #expect(try labels() == names.sorted())
+    let buttons = try accessibleFieldButtons(sidebar)
+    for name in names {
+        let button = try #require(buttons.first { $0.accessibilityLabel() == name })
+        if name == "Edit URL" {
+            #expect(button.accessibilityValue() as? String == "docs.example.com")
+        }
+        if name != "Translate Page" { _ = button.accessibilityPerformPress() }
+    }
+    #expect(actions == ["edit", "site", "password", "reader"])
+    #expect(pasteboard.string(forType: .string) == url)
+    sidebar.showTranslation([], status: nil)
+    sidebar.showPasswordOffer(nil)
+    sidebar.extensionActions = []
+    #expect(try labels() == basic.sorted())
+}
+
+@Test @MainActor
+func urlFieldWithoutATabOnlyExposesAddressEditing() throws {
+    let sidebar = urlFieldSidebar(live: nil, select: false)
+    let buttons = try accessibleFieldButtons(sidebar)
+    #expect(buttons.map { $0.accessibilityLabel() ?? "" } == ["Edit URL"])
+    #expect(buttons.first?.accessibilityValue() as? String == URLFieldContent.placeholderText)
+}
+
 @Test @MainActor
 func pinnedExtensionUsesClickableTileAt173Points() throws {
     let sidebar = urlFieldSidebar(live: "https://docs.example.com/spec", width: 173)
-    let action = try #require(ExtensionActionItem(["id": "pinned", "pinned": true, "enabled": true]))
+    let action = try #require(ExtensionActionItem(["id": "pinned", "name": "", "pinned": true, "enabled": true]))
     sidebar.extensionActions = [action]
     sidebar.layoutSubtreeIfNeeded()
 
     #expect(sidebar.bounds.width == 173)
     #expect(sidebar.checkInFieldActionIDs.isEmpty)
     #expect(sidebar.checkRowActionIDs == [action.id])
+    let fieldButtons = try accessibleFieldButtons(sidebar)
+    #expect(fieldButtons.count == 3)
     let tile = try #require(sidebar.checkActionButton(action.id))
+    #expect(tile.accessibilityLabel() == action.id)
     let frame = tile.convert(tile.bounds, to: nil)
     #expect(frame.width == 47)
     #expect(frame.height == 32)

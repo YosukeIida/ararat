@@ -31,7 +31,7 @@ public final class ExtensionActionButton: NSButton {
         image = item.icon
         isEnabled = item.enabled
         toolTip = item.badgeText.isEmpty ? item.tooltip : "\(item.tooltip) — \(item.badgeText)"
-        setAccessibilityLabel(item.name)
+        setAccessibilityLabel(item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? item.id : item.name)
         setAccessibilityHelp(item.tooltip)
         setAccessibilityValue(item.badgeText.isEmpty ? "" : "Badge \(item.badgeText)")
         setAccessibilityIdentifier("extension-action-\(item.id)")
