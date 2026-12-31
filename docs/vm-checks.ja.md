@@ -919,7 +919,7 @@ Chromiumはメニューを点滅させるため，Quit項目のactionを一時�
 `true`の出力と終了コード0を確認する．プロセスが残った場合は，表示されたディレクトリの`stdout`に`timeout: true`と`will_shut_down: false`が記録される．
 残ったプロセスは次の起動に応答せず，macOSの再起動も止める．
 macOS 26.4では，クローンの起動後の最初の1回が，ポートの有無によらず，beforeunloadの確認が出る前に時間切れになることがある．
-このとき`failed_conditions`に`dialog_seen`が入る．同じクローンでもう一度実行する．
+このとき`failed_conditions`に`dialog_seen`が入る．同じクローンで1回だけ流し直し，両方の結果を残す．2回目も落ちたら不合格とする．
 
 ## 設定のAboutに表示する更新状態
 

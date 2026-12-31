@@ -1774,7 +1774,8 @@ at the page's beforeunload prompt, then exit after the last Quit. Require
 ignores a later launch and stops macOS from restarting.
 On macOS 26.4, the first run after a clone boots sometimes times out before the
 beforeunload prompt appears, with or without the port. `failed_conditions` then
-includes `dialog_seen`. Run the script again in the same clone.
+includes `dialog_seen`. Run the script once more in the same clone and keep
+both results. A second failure fails the check.
 
 ## Update states in Settings → About
 
