@@ -1,10 +1,10 @@
 ---
 id: TASK-169
 title: どのページでも，利用者が選んで WebKit で開き直せるようにする
-status: In Progress
+status: Blocked
 assignee: []
 created_date: '2026-12-23T23:57:50Z'
-updated_date: '2026-12-31T05:09:22Z'
+updated_date: '2026-12-31T05:35:09Z'
 labels: []
 dependencies:
   - TASK-168
@@ -37,4 +37,6 @@ DRM のサイトだけを WebKit で開く対応の後に，一覧に無いペ�
 2026-12-31: 画面の案だけを webkit-reopen-mock（Claude Opus，medium）に出した．owner が見るまで実装しない
 
 2026-12-31: 画面の案ができた（~/.local/share/ararat-dev/design/webkit-reopen/index.html）．実装はしていない．勧めは，今は作らず，配信サービスの確認で中継では足りないサービスが残った時に作る．作る時の入口は Site controls の「Open with」．owner が見るのを待っている
+
+2026-12-31（owner の決定，t27t の画面で確認）: 保留．今は作らない．実際の配信サービスで中継を試し，足りないサービスが残ったら owner に改めて聞く．画面の案は ~/.local/share/ararat-dev/design/webkit-reopen/ に残す
 <!-- SECTION:NOTES:END -->
