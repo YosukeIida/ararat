@@ -4,7 +4,7 @@ title: 'DRM の映像の試作 2: 選んだ合成の方法を Chromium 159 に�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T21:28:13Z'
-updated_date: '2026-12-30T23:01:05Z'
+updated_date: '2026-12-31T05:03:10Z'
 labels: []
 dependencies:
   - TASK-317
@@ -68,4 +68,6 @@ ordinal: 324000
 2026-12-30: 勧め（#6）: 続ける．負荷が増えるのはページが動く間だけで，主な原因の GPU の経路には減らす案がある（未実装，効果は未確認）．配信サービスで試す前に owner に聞く（返事待ち）
 
 2026-12-31: drm-compose，drm-embed，drm-formats，drm-screens，drm-load の worktree の vm-unit.sh と webstore-check.py は，まだ古い置き場（~/.config/herdr-agent-team）を指す．次に使う時は develop の fa4338926 を取り込む．
+
+2026-12-31: owner が次の段階（暗号化した手元の素材の再生の試作）を了承（t27t の画面で確認）．drm-encrypted（Claude Opus xhigh）に出した．配信サービスには接続しない．実際のサービスで試す前にアカウントと規約を owner に改めて聞く
 <!-- SECTION:NOTES:END -->

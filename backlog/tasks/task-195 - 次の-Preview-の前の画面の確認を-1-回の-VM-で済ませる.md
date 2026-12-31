@@ -1,10 +1,10 @@
 ---
 id: TASK-195
 title: 次の Preview の前の画面の確認を 1 回の VM で済ませる
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:38:20Z'
-updated_date: '2026-12-30T23:01:05Z'
+updated_date: '2026-12-31T05:03:11Z'
 labels:
   - unit:preview-screens
 dependencies:
@@ -50,4 +50,6 @@ ordinal: 201000
 2026-12-27 保留: 残りは #3（翻訳の実行．VM が外につながらない）と #1 の件数の通知だけ．急がないので Low にした．#3 は実機で見る
 
 2026-12-31: 根拠の記録 ~/.local/share/ararat-dev/data/gate027-hand は，この task が終わったら消す．
+
+2026-12-31: screens-195（Claude Opus，medium）に出した．件数の VoiceOver と，手元の偽のサーバーでの翻訳の実行
 <!-- SECTION:NOTES:END -->

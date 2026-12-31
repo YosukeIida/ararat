@@ -444,7 +444,10 @@ func neighborPreviewsContributeNothingToTheWindowAccessibilityTree() async throw
     let before = descendants(window)
     #expect(before.filter { view($0)?.accessibilityLabel() == "Edit URL" }.count == 1)
     let buttons = before.filter { $0.accessibilityRole() == .button }
-    #expect(buttons.count == spaces.count + 6)
+    for name in ["Copy Link", "Site controls"] {
+        #expect(buttons.filter { view($0)?.accessibilityLabel() == name }.count == 1)
+    }
+    #expect(buttons.count == spaces.count + 8)
     try await waitUntil { sidebar.canPublishAutoArchive }
     while sidebar.prebuildScrollPages() {}
     let previews = scrollDescendants(sidebar).compactMap { $0 as? SidebarView }

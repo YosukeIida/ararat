@@ -791,6 +791,16 @@ Findバーにフォーカスがある状態で選択タブを切り替え，入�
 
 撮影に成功すると5つの判定がすべて`true`になり，`screenshot`は`restore_screenshot`と一致する．`error="restore bubble capture"`が出たら，判定順で最初に`false`になった項目を確認する．表示待ちで時間切れになった場合，最後の観測は`visible=false`となり，5つの判定はすべて`null`になる．`restore_bubble_capture`自体がなければ，`.err`で到達したフェーズを確認する．
 
+## ページ内検索の読み上げ
+
+`FindBarTests.swift`が確認するのは，アクセシビリティのAPIに渡す要素，通知名，内容までである．VoiceOverが読むかは，使い捨てのクローンで字幕パネルを見て確認する．
+
+1. `defaults write com.apple.VoiceOverTraining doNotShowSplashScreen -bool true`の後，`open -a /System/Library/CoreServices/VoiceOver.app`を実行し，左下のパネルにVoiceOverがオンと出るまで待つ．
+2. Cua Driverのデーモンとセッションを開始し，`cua-driver call set_agent_cursor_enabled '{"session":"u","enabled":false}'`でカーソルを隠す．
+3. 先にテキストエディットで入力する．1文字ずつパネルに出なければ，以降の検索の結果は判定に使わない．
+4. 一致が12件あるページで⌘Fを押す．⌘Aで共有の検索語を置き換え，`press_key`と`"delivery_mode":"foreground"`で1文字ずつ入力する．パネルには最新の文だけが出るので，`get_desktop_state`で1秒に約3回撮影する．
+5. 入力の後に`1 of 12`，Return，⇧Return，次へのボタンの後に新しい位置，一致が無い検索語で`Not found`が出ることを求める．
+
 ## Findの検索中に表示されるスピナーの観測（任意）
 
 通常のキーボード検査とは別に，`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID '' exit 'screen-find-pending+png'`を実行する．ゲストでは`--ararat-screen=keyboard --ararat-find-pending-check`を指定し，通常の検査とスペース切替検査のフラグは付けない．検索欄が空で一致件数が0件の状態から，ローカルページ`/find-large`に20万回出現する`ararat-pending`を1回だけ検索する．この検査に限り，検索開始時と同じタブとプロファイルで検索欄が検索語と一致し，1件以上見つかれば，今回の検索結果とみなす．要求IDは診断にのみ使う．Findバーは検索前とリセット後に`-1`を返す．初回の要求IDは`0`になり得る．
@@ -840,6 +850,16 @@ bash macos/scripts/check-safe-storage.sh ~/ararat-app/Ararat.app/Contents/MacOS/
 を実行する．検査ページはゲスト内のループバックHTTPサーバーが配信する．
 結果のJSONには，使用した翻訳器（導入済みのApple言語対または模擬翻訳器），
 スクリーンショットのパス，プライベートページの識別子が一時プロファイルやワークスペースDBに残ったかを記録する．
+
+検査ページには，同じ言語のiframeがある．Araratが翻訳するのは主フレームだけなので，iframeの文は原文のまま残る．
+
+翻訳はAppleの端末上のフレームワークで行うので，差し替えられるサーバーの宛先は無い．
+クローンには言語データが無く，検査は模擬翻訳器でメニュー，ページの書き換え，**Show Original**を確認する．
+失敗時の動作は，検査とは別にページを開き，**Translate to …**を選んで確認する．
+macOSが**Download Languages to Translate**を表示する．**Done**で閉じると，原文のままで，同じ翻訳をもう一度選べる．
+
+シェルから検査を起動すると，macOS 27.2.1が`bash`や`sshd-session`に画面収録を許可するかを尋ねることがある．
+答えずに残す．この確認がキーウインドウを奪って検査が時間切れになることがあるので，クローンの最後に流す．
 
 ## Quitのショートカットと終了確認
 

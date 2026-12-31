@@ -157,12 +157,11 @@ final class SyncSettingsModel: ObservableObject {
         didSet { if preview == nil { reviewNotice = nil } }
     }
     private(set) var reviewNotice: String?
-    private static func announce(_ message: String) {
-        NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested,
-                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+    private var announcement: @MainActor (String) -> Void {
+        { [weak self] in ToastPresentation.announce($0, from: self?.windowAnchor) }
     }
-    var announceReview: @MainActor (String) -> Void = SyncSettingsModel.announce
-    var announceOperation: @MainActor (String) -> Void = SyncSettingsModel.announce
+    lazy var announceReview = announcement
+    lazy var announceOperation = announcement
     @Published var choices = SyncSettingsChoices()
     @Published var oversized: [OversizedRecord] = []
     @Published var localRows: [LocalSyncRow] = []

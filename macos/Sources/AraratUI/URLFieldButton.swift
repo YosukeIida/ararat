@@ -52,6 +52,10 @@ public final class URLFieldBackgroundButton: NSButton {
 
     public override var acceptsFirstResponder: Bool { true }
 
+    var accessibilityActions: [Any] {
+        NSAccessibility.unignoredChildren(from: subviews.filter { !$0.isHidden && ($0 is NSButton || $0 is ExtensionActionsStrip) })
+    }
+
     public override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
         if accepted { showsFocusRing = true }
@@ -369,4 +373,14 @@ public final class URLFieldTextClipView: NSView {
     /// that keeps the label's width (the placeholder's tail truncation needs the former).
     public var checkLabelIntrinsicWidth: CGFloat { (placeholder.isHidden ? host : placeholder).intrinsicContentSize.width }
     public var checkHasFade: Bool { layer?.mask != nil }
+}
+
+/// The field is one accessibility button, so its inner buttons are listed beside it.
+final class URLFieldColumn: NSStackView {
+    override func accessibilityChildren() -> [Any]? {
+        (super.accessibilityChildren() ?? []).flatMap { child -> [Any] in
+            let field = ((child as? NSCell)?.controlView ?? child) as? URLFieldBackgroundButton
+            return [child] + (field?.accessibilityActions ?? [])
+        }
+    }
 }

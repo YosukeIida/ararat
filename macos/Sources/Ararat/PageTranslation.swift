@@ -302,8 +302,7 @@ extension Runtime {
         translations[live] = translation
         translation.progress.onChange = { [weak self] state in
             guard let self, visible(), let sidebar = self.sidebar else { return }
-            NSAccessibility.post(element: sidebar, notification: .announcementRequested,
-                userInfo: [.announcement: state.announcement, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+            ToastPresentation.announce(state.announcement, from: sidebar)
             self.refreshTranslationOffer()
         }
         translation.start(tab: tab, in: container, source: source, target: target,
