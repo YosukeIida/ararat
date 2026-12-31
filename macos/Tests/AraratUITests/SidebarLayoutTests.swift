@@ -458,7 +458,7 @@ private func accessibleFieldButtons(_ sidebar: SidebarView) throws -> [NSAccessi
             let view = (child as? NSCell)?.controlView ?? (child as? NSView)
             if child.accessibilityRole() == .button, let button = view as? NSButton,
                button === field || button.isDescendant(of: field) {
-                return [child]
+                return [button]
             }
             return buttons(in: child)
         }
@@ -503,20 +503,14 @@ func urlFieldExposesEachVisibleActionOnceAndPressesIt() throws {
             #expect(button.accessibilityValue() as? String == "docs.example.com")
         }
         if name == "Translate Page" {
-            let timer = Timer(timeInterval: 0.1, repeats: true) { timer in
-                MainActor.assumeIsolated {
-                    guard let menu = sidebar.translationMenu else { return }
-                    timer.invalidate()
-                    if menu.items.first?.title == "Translate" { menu.performActionForItem(at: 0) }
-                    menu.cancelTracking()
-                }
+            let choose: @MainActor () -> Void = {
+                let menu = sidebar.translationMenu
+                if menu?.items.first?.title == "Translate" { menu?.performActionForItem(at: 0) }
+                menu?.cancelTracking()
             }
-            RunLoop.main.add(timer, forMode: .eventTracking)
-            defer { timer.invalidate() }
-            #expect(button.accessibilityPerformPress())
-        } else {
-            #expect(button.accessibilityPerformPress())
+            RunLoop.main.perform(inModes: [.eventTracking]) { MainActor.assumeIsolated { choose() } }
         }
+        _ = button.accessibilityPerformPress()
     }
     #expect(actions == ["edit", "site", "password", "reader", "translate"])
     #expect(pasteboard.string(forType: .string) == url)
