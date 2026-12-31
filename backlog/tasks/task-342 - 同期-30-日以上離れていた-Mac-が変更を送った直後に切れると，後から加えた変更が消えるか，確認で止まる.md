@@ -4,7 +4,7 @@ title: '同期: 30 日以上離れていた Mac が変更を送った直後に�
 status: In Progress
 assignee: []
 created_date: '2026-12-31T11:25:54Z'
-updated_date: '2026-12-31T13:40:26Z'
+updated_date: '2026-12-31T14:16:02Z'
 labels:
   - unit:ack-before-send
 dependencies: []
@@ -37,4 +37,6 @@ ordinal: 348000
 gate076 が終わったので再開．担当 long-absence-lost-reply．試験と案だけで，製品の code は変えない
 
 12-31 本番の順番でも起きると試験で確認（133229d65）．起動し続けて 30 日を証明できる Mac では，後から加えた変更が確認なしに消える．0.0.22 も同じ．原因: 受信確認より先に送れるので，中継の整理が自分の変更まで進む．直し: 確認が古い時は，確認が通るまで送らない（保存の形も規約も変えない）．担当 ack-before-send（Codex），レビューは Claude．残る穴: 送った直後に切れて，そのまま 30 日以上離れた時
+
+12-31 1 回目の直し（6b4c1ab08）はレビューで差し戻し: 中継の整理が ack_limit を越えた Mac で，受信確認が毎回失敗し，同期が止まったままになる．2 回目を ack-before-send-2 に出した
 <!-- SECTION:NOTES:END -->
