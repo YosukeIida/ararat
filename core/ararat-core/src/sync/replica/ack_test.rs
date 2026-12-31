@@ -748,6 +748,10 @@ fn failing_ack_http() -> Result<()> {
     let db = Connection::open_in_memory()?;
     let pins = Pins::default();
     install(&db, &pins)?;
+    let client = Client::new(&Http, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let first = Replica::open(&db, &pins)?.periodic_sync(&client, &READ, &READ, NOW, 128, &Workspace::default());
+    first.sync?;
+    assert_eq!(first.ack, Some(Ok(())));
     for (i, status) in [409, 409, 0, 0, 429, 429].into_iter().enumerate() {
         let relay = RejectAck(status);
         let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;

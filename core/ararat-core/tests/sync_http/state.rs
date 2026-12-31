@@ -1447,7 +1447,7 @@ fn expired_ticket_and_lower_floor_still_send() {
         assert_eq!(commits.len(), 1);
         let [proof, ..] = tuple::<2>(&commits[0]);
         let [signed, _] = tuple::<2>(proof);
-        assert_eq!(tuple::<6>(&tuple::<2>(signed)[0])[2], uint(floor));
+        assert_eq!(tuple::<6>(&tuple::<2>(signed)[0])[2], uint(1));
     }
 }
 #[test]
@@ -1846,7 +1846,10 @@ fn transition(case: &str) {
         0
     );
     assert_eq!(relay.lookups.get(), u32::from(case == "lost"));
-    let current = LocalState::default();
+    let current = LocalState {
+        boundary: membership.then(|| array([uint(prior.revision), parent])),
+        ..Default::default()
+    };
     current.restarts.set(1);
     current.origin.replace(Some((signed, next.base(), rev)));
     let client = SyncClient::new(
@@ -2373,6 +2376,10 @@ fn pin_writes_are_per_commit() {
     let relay = LocalState::default();
     relay.restarts.set(1);
     let mut writer = Replica::open(&db, &pins).unwrap();
+    let client = archive_client(&relay, A);
+    let first = writer.periodic_sync(&client, &CONTENT, &CONTENT, NOW, 128, &Workspace::default());
+    first.sync.unwrap();
+    assert_eq!(first.ack, Some(Ok(())));
     for (index, edits) in [1, 2, 16, 64].into_iter().enumerate() {
         writer
             .queue(

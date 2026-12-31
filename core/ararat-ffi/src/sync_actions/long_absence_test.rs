@@ -59,11 +59,25 @@ fn lose_first_reply(kind: Return, paired: bool) -> Away {
         *away.m.before.lock().unwrap() = None;
     }
     if kind == Return::PeriodicWithoutAck {
+        let start = away.m.log.lock().unwrap().len();
         *away.m.before.lock().unwrap() = Some(Box::new(|_, url| url.ends_with("/ack")));
+        let mut result = away.run(true);
+        for _ in 0..12 {
+            let Ok(cycle) = &result else { break };
+            let SyncReplicaProgress::Wait { retry_at_seconds, relay_now_seconds } = cycle.progress else { break };
+            advance((retry_at_seconds - relay_now_seconds + 1) * 1000);
+            result = away.run(true);
+        }
+        assert!(result.is_err());
+        *away.m.before.lock().unwrap() = None;
+        assert!(!away.m.log.lock().unwrap()[start..].iter().any(|(_, _, url, _)|
+            url.ends_with("/slot") || url.ends_with("/commit")));
+        assert_eq!(away.w.replica_pending().unwrap().edits, 1);
+        assert!(tabs(&away.w).contains(&away.sent));
     }
     *away.m.lose_reply.lock().unwrap() = Some("/commit".into());
     for _ in 0..12 {
-        let result = away.run(kind != Return::AfterFailedPeriodic);
+        let result = away.run(kind == Return::Periodic);
         if away.m.lose_reply.lock().unwrap().is_none() {
             assert!(result.is_err());
             break;
@@ -72,8 +86,7 @@ fn lose_first_reply(kind: Return, paired: bool) -> Away {
         advance((retry_at_seconds - relay_now_seconds + 1) * 1000);
     }
     assert!(away.m.lose_reply.lock().unwrap().is_none());
-    *away.m.before.lock().unwrap() = None;
-    assert_eq!(away.m.ack_posts.load(SeqCst) > acks, kind == Return::Periodic);
+    assert!(away.m.ack_posts.load(SeqCst) > acks);
     away.head = split_test::relay_head(&away.m, &away.group).0;
     assert_eq!(away.head, before + 1);
     away.later = add(&away.w, "https://later.test");
@@ -82,24 +95,8 @@ fn lose_first_reply(kind: Return, paired: bool) -> Away {
     away
 }
 
-fn stops(kind: Return, paired: bool) {
+fn resumes(kind: Return, paired: bool) {
     let away = lose_first_reply(kind, paired);
-    wait_for_floor(away.head, || away.floor());
-    let SyncReplicaProgress::Review { review } = away.run(false).unwrap().progress else { panic!("expected review") };
-    assert!(matches!(review.reason, SyncResetReason::ClockConflict));
-    assert_eq!(review.edits, 2);
-    let SyncReplicaProgress::Review { review } = away.run(true).unwrap().progress else { panic!("expected review") };
-    for id in [&away.sent, &away.later] { assert!(tabs(&away.w).contains(id)); }
-    away.w.confirm_replica_reset(review).unwrap();
-    away.settle();
-    assert!(tabs(&away.w).contains(&away.sent));
-    assert!(!tabs(&away.w).contains(&away.later));
-}
-
-#[test]
-#[ignore]
-fn periodic_return_acknowledges_first_and_resumes_after_a_lost_commit_reply() {
-    let away = lose_first_reply(Return::Periodic, false);
     for _ in 0..10 {
         assert!(away.floor() < away.head);
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -110,18 +107,24 @@ fn periodic_return_acknowledges_first_and_resumes_after_a_lost_commit_reply() {
 
 #[test]
 #[ignore]
-fn return_after_a_failed_periodic_sync_stops_for_review_and_matching_discards_the_later_tab() {
-    stops(Return::AfterFailedPeriodic, false);
+fn periodic_return_acknowledges_first_and_resumes_after_a_lost_commit_reply() {
+    resumes(Return::Periodic, false);
 }
 
 #[test]
 #[ignore]
-fn return_beside_an_active_mac_stops_for_review_and_matching_discards_the_later_tab() {
-    stops(Return::AfterFailedPeriodic, true);
+fn return_after_a_failed_periodic_sync_keeps_both_tabs() {
+    resumes(Return::AfterFailedPeriodic, false);
 }
 
 #[test]
 #[ignore]
-fn periodic_return_with_a_failed_ack_stops_for_review_and_matching_discards_the_later_tab() {
-    stops(Return::PeriodicWithoutAck, false);
+fn return_beside_an_active_mac_keeps_both_tabs() {
+    resumes(Return::AfterFailedPeriodic, true);
+}
+
+#[test]
+#[ignore]
+fn periodic_return_with_a_failed_ack_waits_and_keeps_both_tabs() {
+    resumes(Return::PeriodicWithoutAck, false);
 }

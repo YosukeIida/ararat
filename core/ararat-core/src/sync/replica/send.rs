@@ -1205,7 +1205,8 @@ impl Replica<'_> {
             }
             let due = self.due(&s, sample, ack.is_some())?;
             self.discard_due(due)?;
-            if let Some(outcome) = ack.take() {
+            let mut renewal = None;
+            let outcome = if let Some(outcome) = ack.take() {
                 let report = self.acknowledge(&s);
                 if let Err(AckError::Failed(error)) = &report
                     && matches!(error.1, crate::storage::StoreFailure::RestoredWriter | crate::storage::StoreFailure::Http(429, _))
@@ -1216,7 +1217,10 @@ impl Replica<'_> {
                 if self.anchor.is_none() || self.pins.read()? != self.anchor {
                     return Err(invalid("Stale writer"));
                 }
-            }
+                outcome
+            } else {
+                &mut renewal
+            };
             if self
                 .image
                 .queue
@@ -1300,6 +1304,19 @@ impl Replica<'_> {
                 && let Some(progress) = schedule.check(self, &s, now, Some(cost), flush)?
             {
                 return Ok(progress);
+            }
+            if self.accepted_contact().and_then(|at| now.checked_sub(at))
+                .is_none_or(|age| age >= 28 * 86400)
+            {
+                match outcome.get_or_insert_with(|| {
+                    self.image.contact.installed = Some(self.contact(now));
+                    self.acknowledge(&s)
+                }) {
+                    Ok(()) => {}
+                    Err(AckError::Wait(t)) => return Ok(Progress::Wait(*t)),
+                    Err(AckError::Conflict) => return Ok(Progress::NewBase),
+                    Err(AckError::Failed(e)) => return Err(e.clone()),
+                }
             }
             if batch.expires <= now {
                 batch.expires = self.expiry(now, &self.image.pin.manifest()?.scope, batch.id)?;

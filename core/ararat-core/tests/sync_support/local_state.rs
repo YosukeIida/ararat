@@ -220,6 +220,7 @@ pub struct LocalState {
     pub expire: Cell<bool>,
     pub substitute: RefCell<Option<Value>>,
     pub origin: RefCell<Option<(Value, Digest, u64)>>,
+    pub boundary: Option<Value>,
     pub restarts: Cell<u32>,
     pub lose_body: Cell<bool>,
 }
@@ -263,7 +264,7 @@ impl Transport for LocalState {
         let head = commits
             .last()
             .map(|v| tuple::<2>(&tuple::<2>(v)[0])[1].clone())
-            .unwrap_or(initial_head);
+            .unwrap_or_else(|| initial_head.clone());
         let rev = first + commits.len() as u64;
         let body = match r.url.rsplit('/').next().unwrap() {
             "page" => {
@@ -377,7 +378,8 @@ impl Transport for LocalState {
                     Some(n) => self.busy_ack_after.set(Some(n - 1)),
                     None => {}
                 }
-                array([Value::Null, Value::Null])
+                let row = if value.is_null() { Value::Null } else { array([value.clone(), value, uint(now)]) };
+                array([row, self.boundary.clone().unwrap_or_else(|| array([uint(first), initial_head]))])
             }
             "commit" => {
                 if let Some(i) = commits.iter().position(|v| *v == value) {
