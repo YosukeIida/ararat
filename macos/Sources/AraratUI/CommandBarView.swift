@@ -106,8 +106,7 @@ public final class CommandBarView: NSView {
         let announceError = searchError.isHidden && controller.searchUnavailable
         searchError.isHidden = !controller.searchUnavailable
         if announceError {
-            NSAccessibility.post(element: searchError, notification: .announcementRequested,
-                                 userInfo: [.announcement: searchError.stringValue, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+            ToastPresentation.announce(searchError.stringValue, from: searchError)
         }
         // The field's leading icon [Cra, F:35-41, V:138-145].
         leadingIcon.imageScaling = .scaleNone

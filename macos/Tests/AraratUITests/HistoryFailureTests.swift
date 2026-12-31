@@ -119,6 +119,21 @@ func clearToastReplacesAndReleasesItsUndo() async throws {
 }
 
 @Test @MainActor
+func historyWarningKeepsHighPriorityAndPostsOnceWithCheckingEnabled() {
+    let app = NSApplication.shared
+    var checked: [String] = []
+    var posted: [String] = []
+    ToastPresentation.announce("History unavailable", from: NSView(), priority: .high, checking: { checked.append($0) }) { element, notification, info in
+        #expect(element === app)
+        #expect(notification == .announcementRequested)
+        #expect(info[.priority] as? Int == NSAccessibilityPriorityLevel.high.rawValue)
+        posted.append(info[.announcement] as? String ?? "")
+    }
+    #expect(checked == ["History unavailable"])
+    #expect(posted == checked)
+}
+
+@Test @MainActor
 func toastAnnouncesTheVisibleMessageAndUndoAvailability() {
     _ = NSApplication.shared
     let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
