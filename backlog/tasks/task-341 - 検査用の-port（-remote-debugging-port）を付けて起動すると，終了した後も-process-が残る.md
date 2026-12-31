@@ -4,7 +4,7 @@ title: 検査用の port（--remote-debugging-port）を付けて起動すると
 status: In Progress
 assignee: []
 created_date: '2026-12-31T09:19:11Z'
-updated_date: '2026-12-31T13:17:22Z'
+updated_date: '2026-12-31T14:00:40Z'
 labels:
   - unit:debug-port-quit
 dependencies: []
@@ -36,4 +36,6 @@ ordinal: 347000
 保留: VM の全検査（gate076）の間は host で重い build と試験を流せないので，その後に出す
 
 gate076 が終わったので再開．担当 debug-port-quit．VM で開き直せるかを見て，直すかを決める
+
+12-31 VM で確認: port 付きで Quit すると，開き直しても窓が出ず（各 3/3），macOS の Restart も止まる（3/3）．Browser.close なら終わる．原因: Chromium が DevTools の Browser.close まで keep-alive を持つ．直す: 終了の通知で AllowBrowserToClose() を呼ぶ（約 5 行，patch なし，エンジンの build が要る）．同じ worker が続ける．記録 data/debug-port-quit/README.md
 <!-- SECTION:NOTES:END -->
