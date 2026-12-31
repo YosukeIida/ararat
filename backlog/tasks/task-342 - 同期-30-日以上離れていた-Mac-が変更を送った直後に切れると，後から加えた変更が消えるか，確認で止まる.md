@@ -1,14 +1,14 @@
 ---
 id: TASK-342
-title: '同期: 30 日以上離れていた Mac が変更を送った直後に切れると，自分の変更なのに確認を求められる事がある'
+title: '同期: 30 日以上離れていた Mac が変更を送った直後に切れると，後から加えた変更が消えるか，確認で止まる'
 status: In Progress
 assignee: []
 created_date: '2026-12-31T11:25:54Z'
-updated_date: '2026-12-31T13:17:22Z'
+updated_date: '2026-12-31T13:40:26Z'
 labels:
-  - unit:long-absence-lost-reply
+  - unit:ack-before-send
 dependencies: []
-priority: low
+priority: high
 ordinal: 348000
 ---
 
@@ -22,8 +22,9 @@ ordinal: 348000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 定期の同期（受信確認を先に送る）と，それ以外の同期の両方で，起きるかを試験で示した
+- [x] #1 定期の同期（受信確認を先に送る）と，それ以外の同期の両方で，起きるかを試験で示した
 - [ ] #2 起きる場合，自分が送った変更だと確かめられる時は確認を求めない
+- [ ] #3 受信確認が届くまで変更を送らず，後から加えた変更が残る
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -34,4 +35,6 @@ ordinal: 348000
 保留: VM の全検査（gate076）の間は host で重い build と試験を流せないので，その後に出す
 
 gate076 が終わったので再開．担当 long-absence-lost-reply．試験と案だけで，製品の code は変えない
+
+12-31 本番の順番でも起きると試験で確認（133229d65）．起動し続けて 30 日を証明できる Mac では，後から加えた変更が確認なしに消える．0.0.22 も同じ．原因: 受信確認より先に送れるので，中継の整理が自分の変更まで進む．直し: 確認が古い時は，確認が通るまで送らない（保存の形も規約も変えない）．担当 ack-before-send（Codex），レビューは Claude．残る穴: 送った直後に切れて，そのまま 30 日以上離れた時
 <!-- SECTION:NOTES:END -->
