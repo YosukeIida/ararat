@@ -494,6 +494,7 @@ func urlFieldExposesEachVisibleActionOnceAndPressesIt() throws {
     ]))]
     sidebar.layoutSubtreeIfNeeded()
     #expect(sidebar.checkInFieldActionIDs == ["reader"])
+    #expect((sidebar.urlField.accessibilityChildren() ?? []).count <= 1)
     let names = basic + ["Save Password", "Reader", "Translate Page"]
     #expect(try labels() == names.sorted())
     let buttons = try accessibleFieldButtons(sidebar)

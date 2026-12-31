@@ -1546,7 +1546,7 @@ public final class SidebarView: NSView {
             historyDismissButton.heightAnchor.constraint(equalToConstant: 24),
         ])
         historyBanner.isHidden = true
-        let column = NSStackView(views: [urlField, actionsRow, spaceViewport, historyBanner, mediaCard, bottomBar])
+        let column = URLFieldColumn(views: [urlField, actionsRow, spaceViewport, historyBanner, mediaCard, bottomBar])
         mainColumn = column
         column.orientation = .vertical
         column.alignment = .leading

@@ -535,7 +535,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate, NSMenuDelegate 
                 guard let host = currentHost() else { return }
                 guard host.hasBrowser(forProfile: self.profileName) else {
                     host.prepareTransferProfile(self.profileName)
-                    guard DispatchTime.now() < deadline else { self.showToast("Couldn’t open link in " + space.title); return }
+                    guard DispatchTime.now() < deadline else { self.showAnnouncedToast("Couldn’t open link in " + space.title); return }
                     DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { openWhenReady() }
                     return
                 }
@@ -895,7 +895,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate, NSMenuDelegate 
     private func switchFailed() {
         guard canReplace else { return }
         profileSwitch = .idle
-        showToast(String(localized: "Couldn’t switch profiles", table: "SidebarAccessibility"))
+        showAnnouncedToast(String(localized: "Couldn’t switch profiles", table: "SidebarAccessibility"))
     }
 }
 
