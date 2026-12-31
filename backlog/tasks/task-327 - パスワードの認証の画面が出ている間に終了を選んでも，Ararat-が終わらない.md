@@ -4,7 +4,7 @@ title: パスワードの認証の画面が出ている間に終了を選んで�
 status: In Progress
 assignee: []
 created_date: '2026-12-29T16:31:41Z'
-updated_date: '2026-12-31T05:03:10Z'
+updated_date: '2026-12-31T07:25:16Z'
 labels: []
 dependencies: []
 priority: low
@@ -32,4 +32,6 @@ VM で確定（reports/quit-during-auth-vm-final.txt，記録 data/authquit/）:
 2026-12-31: 再現の記録 ~/.local/share/ararat-dev/data/authquit は，この task が終わったら消す．
 
 2026-12-31: owner の了承で着手．auth-quit-fix（Claude Opus，medium）に出した．認証を LAContext の非同期に替える Chromium の patch
+
+2026-12-31: 直しが届いた（auth-quit-fix，1e0acdc07）．Touch ID の無い時の認証を LAContext の非同期に 1 本化（patch 1 個，製品は +2/-28 行と Swift 7 行）．エンジンの試験 70 件と，VM の 27.2.1 と 26.4 が合格．親が差分を読んだ．認証の画面に focus がある間の ⌘Q は macOS に届くので効かない（窓を一度押せば効く）．残り: ログインパスワードの無い利用者は保存したパスワードを見られなくなるので，理由と解決方法を画面に出す（auth-no-password）．その後に統合
 <!-- SECTION:NOTES:END -->
