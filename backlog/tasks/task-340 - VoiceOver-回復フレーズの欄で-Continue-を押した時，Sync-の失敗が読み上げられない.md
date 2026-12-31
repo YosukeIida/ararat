@@ -1,9 +1,10 @@
 ---
 id: TASK-340
 title: 'VoiceOver: 回復フレーズの欄で Continue を押した時，Sync の失敗が読み上げられない'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-31T08:27:13Z'
+updated_date: '2026-12-31T09:19:04Z'
 labels: []
 dependencies: []
 priority: low
@@ -28,4 +29,6 @@ ordinal: 346000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-31: TASK-338 の VM の確認で見つかった（data/voiceover-vm/）．0.0.22 も同じ．focus が欄の外なら読まれる
+
+2026-12-31: Codex（sync-failure-announce）に出した
 <!-- SECTION:NOTES:END -->
