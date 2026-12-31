@@ -4,6 +4,7 @@ title: 検査用の port（--remote-debugging-port）を付けて起動すると
 status: To Do
 assignee: []
 created_date: '2026-12-31T09:19:11Z'
+updated_date: '2026-12-31T10:16:29Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,7 +21,7 @@ ordinal: 347000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 0.0.22 と比べ，前からあるかを示した
+- [x] #1 0.0.22 と比べ，前からあるかを示した
 - [ ] #2 原因を直したか，直さない理由を記録した
 <!-- AC:END -->
 
@@ -28,4 +29,6 @@ ordinal: 347000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-31: voiceover-vm（2 回）と auth-no-password の worker が別々に気付いた．port 無しでは毎回終了した
+
+2026-12-31: voiceover-vm-3 が macOS 27.2.1 で，0.0.22 と今の版を各 5 回比べ，どちらも 5 回とも残った（data/voiceover-vm/round3-README.md）．前からある．固まってはおらず，event を待っている．原因の見込み（source を読んだだけ）: Ararat が常に付ける --no-startup-window と port が揃うと，Chromium は DevTools の Browser.close が来るまで process を残す．port 無しでは 1.6 秒で終わる．残り: 残った process がある時に普通に起動し直せるかを見てから，直すかを決める
 <!-- SECTION:NOTES:END -->
