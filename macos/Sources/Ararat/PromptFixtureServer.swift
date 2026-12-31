@@ -769,13 +769,14 @@ final class PromptFixtureServer {
     </style>
     <div id="page-menu-target"></div>
     <article><p id="topText">\(months)</p><a href="#below">\(months)</a>
+    <iframe srcdoc="<p lang='\(lang)'>\(months)</p>"></iframe>
     <input value="fixture input" autofocus><div style="height:200vh"></div><p id="below">\(months)</p></article>
     <script>
     const article = document.querySelector('article'), input = document.querySelector('input');
     const topText = document.querySelector('#topText'), below = document.querySelector('#below');
-    const marker = new URL(location.href).searchParams.get('private');
+    const marker = new URL(location.href).searchParams.get('private'), framedText = below.textContent;
     if (marker) { topText.append(' ' + marker); below.append(' ' + marker); }
-    const link = document.querySelector('a'), original = article.innerHTML, text = below.textContent;
+    const link = document.querySelector('a'), framed = document.querySelector('iframe'), original = article.innerHTML, text = below.textContent;
     let y, clicked = false, wordSelected = false;
     document.querySelector('#page-menu-target').addEventListener('mousedown', event => { if (event.button === 2) event.preventDefault(); });
     addEventListener('contextmenu', event => {
@@ -792,7 +793,8 @@ final class PromptFixtureServer {
       if ((marker || wordSelected) && document.title === 'translation-ready' && topText.textContent !== text && below.textContent === text &&
           topText.getBoundingClientRect().bottom > 0) document.title = 'translation-drawn';
       if (document.title === 'translation-drawn' && clicked && location.hash === '#below' &&
-          below.textContent !== text && below.getBoundingClientRect().top < innerHeight) {
+          below.textContent !== text && below.getBoundingClientRect().top < innerHeight &&
+          framed.contentDocument.body.textContent === framedText) {
         input.focus({preventScroll:true}); y = scrollY; document.title = 'translation-below';
       }
       if (document.title === 'translation-below' && article.innerHTML === original && document.activeElement === input &&

@@ -1555,7 +1555,24 @@ selects the first match. A final zero count displays `Not found`.
 
 `FindBarTests.swift` checks the element, notification name and payload
 sent to the accessibility API. It also checks that repeated results stay
-silent. This test does not verify VoiceOver audio.
+silent. This test does not verify that VoiceOver speaks them.
+
+To see what VoiceOver says, read its caption panel in a disposable clone:
+
+1. Run `defaults write com.apple.VoiceOverTraining doNotShowSplashScreen -bool true`,
+   then `open -a /System/Library/CoreServices/VoiceOver.app`. Wait until the
+   panel at the bottom left says that VoiceOver is on.
+2. Start the Cua Driver daemon and session, and hide its cursor with
+   `cua-driver call set_agent_cursor_enabled '{"session":"u","enabled":false}'`.
+3. Type in TextEdit first. The panel must show each letter. If it does not,
+   the Find results below mean nothing.
+4. Open a page with 12 matches. Press ⌘F, then ⌘A to replace the shared
+   query, and type one letter at a time with `press_key` and
+   `"delivery_mode":"foreground"`. Capture the desktop with
+   `get_desktop_state` about three times a second, because the panel shows
+   only the latest text.
+5. Expect `1 of 12` after typing, a new position after Return, ⇧Return and
+   the Next button, and `Not found` for a query without matches.
 
 ## Optional Find spinner observation
 
@@ -1669,6 +1686,19 @@ The 56 pt card height, 6 pt gap above the dock and immediate presentation are Ar
 Disconnect the guest's network adapter and run
 `macos/scripts/check-translation-screen.sh /path/to/Ararat.app/Contents/MacOS/Ararat`
 from its logged-in GUI session. The guest serves its own HTTP fixture over loopback.
+The fixture contains an iframe in the page's language. Its text must stay
+untranslated, because Ararat translates only the main frame.
+
+Translation uses Apple's on-device framework, so there is no server address to
+replace. A clone has no language data and tests the menu, the page changes and
+**Show Original** with the fixture translator. To see the failure path, open a
+page outside the check and choose **Translate to …**. macOS shows
+**Download Languages to Translate**. **Done** must leave the original text and
+offer the same translation again.
+
+When the check starts from a shell, macOS 27.2.1 can ask to let `bash` or
+`sshd-session` record the screen. Leave the prompt unanswered. It can take the
+key window and time out the check, so run this check last in the clone.
 The JSON result names the installed Apple language pair or the fixture translator,
 lists the screenshots, and reports whether the private URL marker appeared in
 the scratch Chromium profile or workspace database.
