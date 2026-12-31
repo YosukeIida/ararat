@@ -1557,6 +1557,7 @@ fn archived(w: &WorkspaceStore, url: &str) -> String {
     made
 }
 
+#[track_caller]
 fn poll(w: &WorkspaceStore, mac: &Arc<Mac>, group: &SyncGroupAction) -> bool {
     let start = mac.log.lock().unwrap().len();
     let cycle = w.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).unwrap();
@@ -3658,9 +3659,12 @@ fn reset_after_absent_admission() {
     let latest = admit(&a, &mac, &group, &c, &third, dir.join("before-c").display().to_string());
     install(&latest, &third).unwrap();
     c.run_replica_sync(latest.1.credential_bytes().unwrap(), third.clone(), false, false).unwrap();
-    advance(31 * 86400 * 1000);
     let current = restore_replica_group(group.credential_bytes().unwrap(), mac.clone()).unwrap();
+    advance(300_000);
+    assert!(poll(&c, &third, &latest.1));
+    assert!(poll(&a, &mac, &current));
     let floor = collection_floor(&mac, &current);
+    advance(31 * 86400 * 1000);
     assert!(poll(&a, &mac, &current));
     assert!(poll(&c, &third, &latest.1));
     wait_for_floor(floor + 1, || {
@@ -4133,17 +4137,25 @@ fn roster_transition_failure_keeps_the_pin_and_edits() {
     let bootstrap = array([uint(1), bytes(second.roster_tip()), array(history.iter().map(bytes)), Value::Null,
         array([text(origin), bytes(GENERATION), bytes(first.group()), bytes(id), bytes(signature)])]);
     let (base, tip) = (first.base(), second.roster_tip());
-    let relay = move |link: Value, status: u16| -> RosterReply { let bootstrap = bootstrap.clone(); Box::new(move |q| {
-        if q.url.ends_with("/v1/time") { return (200, array([uint(1_796_000_000), bytes(GENERATION)])) }
-        if q.url.contains("/bootstrap?") { return (status, bootstrap.clone()) }
-        if q.url.ends_with("/ack") { return (200, array([Value::Null, Value::Null])) }
-        if q.url.ends_with("/page") {
-            let start = decode(&q.body, 4096).unwrap().as_array().unwrap()[0].as_integer().and_then(|i| u64::try_from(i).ok()).unwrap();
-            let proofs = if start == 1 { vec![array([uint(2), bytes(encode(&array([array([text("membership"), bytes(tip)]), link.clone()])))])] } else { vec![] };
-            return (200, array([link.clone(), array(proofs), array([]), array([bytes(base), uint(2), uint(2), bytes([255; 32])]), Value::Bool(true), Value::Null]))
-        }
-        (503, Value::Null)
-    }) };
+    let relay = |link: Value, status: u16| -> RosterReply {
+        let bootstrap = bootstrap.clone();
+        let boundary = array([uint(1), pinned.clone()]);
+        Box::new(move |q| {
+            if q.url.ends_with("/v1/time") { return (200, array([uint(1_796_000_000), bytes(GENERATION)])) }
+            if q.url.contains("/bootstrap?") { return (status, bootstrap.clone()) }
+            if q.url.ends_with("/ack") {
+                let ack = decode(&q.body, 4096).unwrap();
+                let row = if ack.is_null() { Value::Null } else { array([ack.clone(), ack, uint(1_796_000_000)]) };
+                return (200, array([row, boundary.clone()]))
+            }
+            if q.url.ends_with("/page") {
+                let start = decode(&q.body, 4096).unwrap().as_array().unwrap()[0].as_integer().and_then(|i| u64::try_from(i).ok()).unwrap();
+                let proofs = if start == 1 { vec![array([uint(2), bytes(encode(&array([array([text("membership"), bytes(tip)]), link.clone()])))])] } else { vec![] };
+                return (200, array([link.clone(), array(proofs), array([]), array([bytes(base), uint(2), uint(2), bytes([255; 32])]), Value::Bool(true), Value::Null]))
+            }
+            (503, Value::Null)
+        })
+    };
     let mac = Arc::new(Mac::default());
     *mac.reply.lock().unwrap() = Some(relay(unsigned, 200));
     let (store, credentials) = roster_store(&mac, &genesis, &first, &genesis.keys, &pinned, vec![(founder, [1; 16])]);

@@ -1205,6 +1205,7 @@ impl Replica<'_> {
             }
             let due = self.due(&s, sample, ack.is_some())?;
             self.discard_due(due)?;
+            let floor = self.image.pin.floor;
             let mut renewal = None;
             let outcome = if let Some(outcome) = ack.take() {
                 let report = self.acknowledge(&s);
@@ -1240,6 +1241,24 @@ impl Replica<'_> {
                 }
                 return Ok(Progress::Current);
             };
+            if self.accepted_contact().and_then(|at| now.checked_sub(at))
+                .is_none_or(|age| age >= 28 * 86400)
+            {
+                match outcome.get_or_insert_with(|| {
+                    self.image.contact.installed = Some(self.contact(now));
+                    self.acknowledge(&s)
+                }) {
+                    Ok(()) => {}
+                    Err(AckError::Wait(t)) => return Ok(Progress::Wait(*t)),
+                    Err(AckError::Conflict) => return Ok(Progress::NewBase),
+                    Err(AckError::Failed(e)) => return Err(e.clone()),
+                }
+            }
+            if self.image.pin.floor != floor
+                && self.image.queue.iter().flat_map(Intent::restored).next().is_some()
+            {
+                continue;
+            }
             self.settle_captures(now)?;
             if let Some(schedule) = &mut pace
                 && self
@@ -1304,19 +1323,6 @@ impl Replica<'_> {
                 && let Some(progress) = schedule.check(self, &s, now, Some(cost), flush)?
             {
                 return Ok(progress);
-            }
-            if self.accepted_contact().and_then(|at| now.checked_sub(at))
-                .is_none_or(|age| age >= 28 * 86400)
-            {
-                match outcome.get_or_insert_with(|| {
-                    self.image.contact.installed = Some(self.contact(now));
-                    self.acknowledge(&s)
-                }) {
-                    Ok(()) => {}
-                    Err(AckError::Wait(t)) => return Ok(Progress::Wait(*t)),
-                    Err(AckError::Conflict) => return Ok(Progress::NewBase),
-                    Err(AckError::Failed(e)) => return Err(e.clone()),
-                }
             }
             if batch.expires <= now {
                 batch.expires = self.expiry(now, &self.image.pin.manifest()?.scope, batch.id)?;

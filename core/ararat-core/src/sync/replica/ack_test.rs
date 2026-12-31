@@ -614,26 +614,34 @@ impl Receipt {
     }
 }
 #[test]
-fn boundary_cannot_pass_pending_write() -> Result<()> {
+fn renewal_with_pending_work_stops_at_the_verified_floor() -> Result<()> {
     let db = Connection::open_in_memory()?;
     let pins = Pins::default();
     install(&db, &pins)?;
     let mut mac = Replica::open(&db, &pins)?;
     mac.queue(vec![edit("pending")], vec![])?;
-    let (pin, head) = successor()?;
-    mac.image.pin = pin;
-    let relay = Receipt {
-        boundary: array([uint(2), head]),
+    let (_, head) = successor()?;
+    mac.image.pin.ancestors.insert(1, mac.image.pin.hash());
+    let mut latest = initial().0;
+    latest.revision = 3;
+    latest.parent = Some(hash_value("manifest", &head));
+    mac.image.pin.ancestors.insert(2, latest.parent.unwrap());
+    mac.image.pin.stored.signed = encode(&latest.sign(&A)?);
+    mac.persist(Change::Evidence)?;
+    let mut relay = Receipt {
+        boundary: array([uint(2), initial().0.sign(&A)?]),
         highest: None,
         sent: Default::default(),
     };
-    assert_eq!(
-        relay.send(&mut mac),
-        Err(AckError::Failed(invalid(
-            "Collection passed pending operations"
-        )))
-    );
+    assert!(relay.send(&mut mac).is_err());
+    assert_eq!(mac.image.ack_limit, 1);
     assert!(relay.sent.borrow().is_none());
+    relay.boundary = array([uint(2), head]);
+    relay.send(&mut mac).unwrap();
+    let sent = relay.sent.into_inner().unwrap();
+    assert_eq!(natural(&tuple::<5>(&tuple::<2>(&sent)?[0])?[2])?, 2);
+    let saved = Replica::open(&db, &pins)?;
+    assert_eq!((saved.pending(), saved.image.ack_limit), (1, 2));
     Ok(())
 }
 #[test]
@@ -886,12 +894,23 @@ fn low_rows_extend_interval_only_below_five_thousand() -> Result<()> {
 #[test]
 #[ignore]
 fn paced_edits_http() -> Result<()> {
+    #[derive(Default)]
+    struct CountAcks(std::cell::Cell<usize>);
+    impl Transport for CountAcks {
+        fn execute(&self, request: Request) -> Result<Response> {
+            if request.url.ends_with("/ack") {
+                self.0.update(|n| n + 1);
+            }
+            Http.execute(request)
+        }
+    }
     let (_, dir, pin) = initial();
     seed_group(&pin.stored.signed, dir.base)?;
     let db = Connection::open_in_memory()?;
     let pins = Pins::default();
     install(&db, &pins)?;
-    let client = Client::new(&Http, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let relay = CountAcks::default();
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
     let mut mac = Replica::open(&db, &pins)?;
     mac.queue(vec![edit("a")], vec![])?;
     mac.schedule(NOW, false)?;
@@ -901,11 +920,12 @@ fn paced_edits_http() -> Result<()> {
         mac.sync(&client, &READ, &READ, now, 128, &Workspace::default())
     };
     assert_eq!(sync(&mut mac, NOW + 3)?, Progress::Wait(NOW + 4));
+    assert_eq!(relay.0.get(), 2);
     assert_eq!(sync(&mut mac, NOW + 4)?, Progress::Current);
     assert_eq!(mac.image.revision()?, 2);
     assert_eq!(mac.pending(), 0);
     let reply = client.state_request(1, &READ, NOW + 4, "limits", vec![])?;
-    assert_eq!(number(&tuple::<9>(&decode(&reply.body, 256)?)?[6])?, 12);
+    assert_eq!(number(&tuple::<9>(&decode(&reply.body, 256)?)?[6])?, 12 + 2);
     for name in ["first", "second", "third", "fourth"] {
         let references = (0..800).map(|i| Key::v1("future", &format!("{name}-{i}"))).collect();
         mac.queue(vec![edit(name)], references)?;
@@ -913,6 +933,7 @@ fn paced_edits_http() -> Result<()> {
     assert_eq!(mac.pending(), 4);
     mac.schedule(NOW + 10, false)?;
     assert_eq!(sync(&mut mac, NOW + 13)?, Progress::Current);
+    assert_eq!(relay.0.get(), 2);
     assert_eq!(mac.image.revision()?, 4);
     assert_eq!(mac.pending(), 0);
     Ok(())

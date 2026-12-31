@@ -539,7 +539,12 @@ fn run(remove: bool, race: bool, followup: Option<Followup>, origin: &'static st
             Progress::Current
         );
         assert_eq!(writer.pending(), 0);
-        assert_eq!(status(), array([uint(2), uint(1), uint(1)]));
+        let both = array([uint(2), uint(2), uint(2)]);
+        for _ in 0..60 {
+            if status() == both { break; }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(status(), both);
         assert!(matches!(
             advance(&mut mac, false).unwrap(),
             RotationStep::Pending

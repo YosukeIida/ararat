@@ -510,6 +510,8 @@ fn two_writers() {
     writer.queue_workspace(&live, &closed).unwrap();
     t += 140;
     assert_eq!(sync(&a, &pa, A, t).unwrap(), Progress::Current);
+    assert_eq!(sync(&b, &pb, B, t).unwrap(), Progress::Current);
+    assert!(Replica::open(&b, &pb).unwrap().workspace(&ws).unwrap().is_archived(&tab));
     t += 365 * 86400;
     relay.relay_time.set(t);
     relay.fault.set("archive_limit");

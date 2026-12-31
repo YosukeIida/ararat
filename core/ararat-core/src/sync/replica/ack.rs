@@ -118,11 +118,15 @@ impl Replica<'_> {
             let [row, boundary] = tuple(&value)?;
             if natural(&tuple::<2>(boundary)?[0])? > self.image.ack_limit {
                 self.inspect_copy_ack(row)?;
-                return Err(invalid("Collection passed pending operations").into());
             }
             let old = self.image.pin.floor;
             self.image.pin.collect(boundary)?;
-            if old != self.image.pin.floor {
+            let floor = self.image.pin.floor;
+            if old != floor || self.image.ack_limit < floor {
+                self.image.ack_limit = self.image.ack_limit.max(floor);
+                if floor == self.image.revision()? {
+                    self.image.contact.blocked_since = None;
+                }
                 self.persist(Change::Evidence)?
             }
             self.receipt_time(row, !body.is_null())?;
