@@ -4,7 +4,7 @@ title: Stable 0.0.22 の公開を準備する（Spotify はオフのまま試験
 status: In Progress
 assignee: []
 created_date: '2026-12-30T23:08:24Z'
-updated_date: '2026-12-31T00:20:18Z'
+updated_date: '2026-12-31T01:29:08Z'
 labels:
   - unit:stable-0022
 dependencies: []
@@ -23,7 +23,7 @@ ordinal: 343000
 - [x] #1 「Play Spotify with the macOS player」が，新しく入れた時も 0.0.17 から更新した時もオフである
 - [x] #2 オフの時の再生と消去が 0.0.17 と変わらない事を，実際のアプリで比べて示した
 - [x] #3 0.0.17 からの更新で保存データが失われない
-- [ ] #4 Rust，Swift，中継の全件と，VM の全検査が合格
+- [x] #4 Rust，Swift，中継の全件と，VM の全検査が合格
 - [x] #5 リリースノートに experimental と，長時間の再生は未確認である事を書いた．README の Spotify の文は変えない
 - [x] #6 DRM の映像の試作（TASK-318）を含まない
 - [ ] #7 版，主な変更，検査の結果を owner に見せ，公開の了承を得た
@@ -37,4 +37,6 @@ ordinal: 343000
 2026-12-31: 試験は全部合格: Rust 1,666，Swift 1,696，中継 1,196，中継の server 158（vitest 146，node 12），tsc．
 
 2026-12-31: 0.0.17 からの更新と比較（reports/stable-0022-final.txt，data/stable-0022/README.md）: 公開を止める物なし．保存データは正常終了（43 件）も強制終了（45 件）も残り，Spotify の設定は新規も更新もオフ．オフの時の User-Agent，保護された再生の応答，再生は 1 ページ 1,688 個の値で 0.0.17 と同じ，WebKit の process は 0．消去は消える物と残る物が同じで，消せないファイルがある時の失敗の表示だけが増えた（意図した改善）．落ちた回数 0．確認していない事: 本物の Spotify，同期を設定した状態での更新，Sparkle による更新，公証した配布物，プライベートウィンドウでの再生の比較，Downloads の引き継ぎ．VM の全検査（gate075）を実行中．
+
+gate075（2026-12-31 09:20〜10:28）: VM の全検査が合格．macOS 27 は all 194・extra 31・sync 1・inv 1，26.4 は inv 1・all 194．不合格と流し直しは0．公開の了承待ち（#7）．
 <!-- SECTION:NOTES:END -->
