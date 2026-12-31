@@ -4,6 +4,7 @@ title: 'VoiceOver: URL 欄の中の Copy Link，Site controls，Translate のボ
 status: In Progress
 assignee: []
 created_date: '2026-12-31T05:43:53Z'
+updated_date: '2026-12-31T08:27:14Z'
 labels:
   - unit:urlfield-buttons
 dependencies: []
@@ -29,4 +30,6 @@ ordinal: 345000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-31: TASK-195 の確認で見つかった．原因の見込みは，URL 欄自体がボタンで，その中にボタンがある事．Codex（urlfield-buttons）に出した
+
+2026-12-31: 直し（3135b493d）は VM の VoiceOver で 27.2.1 と 26.4 とも，各ボタンに 1 回ずつ移れて押せた．見つけた不具合: Edit URL が自分自身を子に持つ．直している
 <!-- SECTION:NOTES:END -->
