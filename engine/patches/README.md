@@ -60,6 +60,11 @@ plain permission dialog, where Allow signs in with the first account without
 naming it. With the feature off, Chromium treats such a request as an autofill
 request, as 158 did.
 
+`ararat/passwords-async-authentication.patch` sends every device authentication through
+the `LAContext` prompt that Chromium already uses with Touch ID. Without Touch ID,
+Chromium called `AuthorizationCopyRights` on the UI thread, so Ararat could not respond
+or quit until the user answered. `Cancel` now closes the prompt in both cases.
+
 `ararat/disable-code-sign-clone.patch` turns off Chromium's hard link to the main
 executable in a temporary `code_sign_clone` directory. Once the link exists, macOS can
 report it as the running app's path. The path is new on each launch, so macOS can ask

@@ -112,6 +112,11 @@ final class SettingsPasswordsModel: ObservableObject {
         list()
     }
 
+    func cancelAuthentication() {
+        guard busy else { return }
+        if selected == nil { lock() } else { clearPassword() }
+    }
+
     func unlock() {
         guard let handle, !busy, !authorized else { return }
         let request = generation

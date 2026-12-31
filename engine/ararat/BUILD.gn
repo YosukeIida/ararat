@@ -417,6 +417,14 @@ if (ararat_touch_id_check) {
   }
 }
 
+test("passwords_unittests") {
+  deps = [
+    ":passwords_unit_tests",
+    "//chrome/browser/device_reauth:unit_tests",
+    "//chrome/test:test_support_unit",
+  ]
+}
+
 source_set("passwords_unit_tests") {
   testonly = true
   sources = [ "ararat_password_prompt_unittest.cc", "ararat_passwords_unittest.mm" ]
@@ -435,6 +443,7 @@ source_set("passwords_unit_tests") {
     "//components/password_manager/core/browser:test_support",
     "//components/password_manager/core/browser:password_form",
     "//content/test:test_support",
+    "//device/fido:test_support",
     "//testing/gmock",
     "//testing/gtest",
     "//ui/base",

@@ -63,6 +63,7 @@ ararat/arc-password-import-status.patch
 ararat/password-prompt.patch
 ararat/password-prompt-trace.patch
 ararat/passwords-touch-id-check.patch
+ararat/passwords-async-authentication.patch
 ararat/menu-bar.patch
 ararat/search-suggestions-pref.patch
 ararat/macos-preview-identity.patch

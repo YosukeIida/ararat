@@ -25,6 +25,7 @@ private final class PasswordsFixture: NSObject, ARPasswordsAPI {
     let checkUsesFakeAuthentication = false
     let checkHadBiometricsAvailable = false
     var invalidated = false
+    var cancellations = 0
     var auth: ((Bool) -> Void)?
     var snapshots: [(ARPasswordsState, [any ARPasswordRowAPI]) -> Void] = []
     var changed: (() -> Void)?
@@ -44,7 +45,7 @@ private final class PasswordsFixture: NSObject, ARPasswordsAPI {
         request.reply(success)
     }
     func authenticate(_ completion: @escaping @MainActor @Sendable (Bool) -> Void) { auth = completion }
-    func cancelAuthentication() { fillRequest = nil }
+    func cancelAuthentication() { cancellations += 1; fillRequest = nil }
     func snapshot(_ completion: @escaping @MainActor @Sendable (ARPasswordsState, [any ARPasswordRowAPI]) -> Void) {
         snapshots.append(completion)
     }
@@ -346,6 +347,52 @@ struct SettingsPasswordsTests {
         #expect(model.authenticatesBeforeFilling)
         engine.finishFillAuthentication(true)
         #expect(!model.authenticatesBeforeFilling)
+    }
+
+    @Test func quittingCancelsAPendingUnlockAndKeepsPasswordsLocked() {
+        let model = SettingsPasswordsModel()
+        let engine = PasswordsFixture()
+        model.configure(profile: "Default", openWebsite: { _ in }) { $0(engine) }
+        model.unlock()
+        let late = engine.auth
+        let before = engine.cancellations
+        model.cancelAuthentication()
+        #expect(engine.cancellations == before + 1)
+        #expect(!model.busy)
+        late?(true)
+        #expect(model.state == .locked)
+        #expect(engine.snapshots.isEmpty)
+
+        model.unlock()
+        engine.auth?(true)
+        #expect(engine.snapshots.count == 1)
+    }
+
+    @Test func quittingCancelsAPendingRevealAndKeepsTheEdit() throws {
+        _ = NSApplication.shared
+        let model = SettingsPasswordsModel()
+        let engine = PasswordsFixture()
+        let row = PasswordRow("1", "https://calendar.test", "Sam")
+        model.configure(profile: "Default", openWebsite: { _ in }) { $0(engine) }
+        model.unlock()
+        engine.auth?(true)
+        engine.snapshots.last?(.ready, [row])
+        model.detail(row)
+        model.username = "Pat"
+        let before = engine.cancellations
+        model.cancelAuthentication()
+        #expect(engine.cancellations == before)
+
+        model.toggleReveal()
+        let late = try #require(engine.reveal)
+        model.cancelAuthentication()
+        #expect(engine.cancellations == before + 1)
+        #expect(!model.busy)
+        Array("fixture".utf16).withUnsafeBufferPointer { late($0.baseAddress, UInt($0.count)) }
+        #expect(!model.showingPassword)
+        #expect(model.revealed.stringValue.isEmpty)
+        #expect(model.page == .detail)
+        #expect(model.username == "Pat")
     }
 
     @Test func fillAuthenticationRowFollowsBiometricAvailability() throws {

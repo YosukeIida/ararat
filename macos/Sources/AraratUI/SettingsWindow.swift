@@ -182,6 +182,7 @@ public final class SettingsWindowController: NSWindowController {
 
     public func isShowingPasswords() -> Bool { model.page == .passwords }
     public var passwordsProfile: String? { model.passwords.profile }
+    public func cancelPasswordsAuthentication() { model.passwords.cancelAuthentication() }
 
     public func prepare(shownSpaceID: String?, page: SettingsModel.Page? = nil) {
         // A recording never survives a close and reopen (L8).
