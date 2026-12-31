@@ -1,10 +1,10 @@
 ---
 id: TASK-341
 title: 検査用の port（--remote-debugging-port）を付けて起動すると，終了した後も process が残る
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-31T09:19:11Z'
-updated_date: '2026-12-31T14:00:40Z'
+updated_date: '2026-12-31T15:42:25Z'
 labels:
   - unit:debug-port-quit
 dependencies: []
@@ -23,7 +23,7 @@ ordinal: 347000
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 0.0.22 と比べ，前からあるかを示した
-- [ ] #2 原因を直したか，直さない理由を記録した
+- [x] #2 原因を直したか，直さない理由を記録した
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -38,4 +38,6 @@ ordinal: 347000
 gate076 が終わったので再開．担当 debug-port-quit．VM で開き直せるかを見て，直すかを決める
 
 12-31 VM で確認: port 付きで Quit すると，開き直しても窓が出ず（各 3/3），macOS の Restart も止まる（3/3）．Browser.close なら終わる．原因: Chromium が DevTools の Browser.close まで keep-alive を持つ．直す: 終了の通知で AllowBrowserToClose() を呼ぶ（約 5 行，patch なし，エンジンの build が要る）．同じ worker が続ける．記録 data/debug-port-quit/README.md
+
+1-1 直した（13d11fd17）．終了が確定した時に AllowBrowserToClose() を呼ぶ．VM 27.2.1 で開き直し 3/3，Restart 6/6，26.4 で各 1/1．終了を取り消した後も port は使える．見ていない: ログアウト，Sparkle の再起動，--remote-debugging-pipe
 <!-- SECTION:NOTES:END -->
