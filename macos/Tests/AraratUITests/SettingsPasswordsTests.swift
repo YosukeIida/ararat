@@ -199,6 +199,7 @@ struct SettingsPasswordsTests {
         #expect(engine.snapshots.isEmpty)
         model.unlock()
         engine.auth?(false)
+        #expect(model.error?.contains("set one in System Settings") == true)
         #expect(model.state == .locked)
         #expect(engine.snapshots.isEmpty)
         model.unlock()
