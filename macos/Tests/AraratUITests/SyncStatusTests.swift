@@ -942,7 +942,7 @@ func earlierRecoveryShowsAndAnnouncesDevice() async throws {
     let (path, platform, store, slot) = try statusParts()
     let model = SyncSettingsModel(sync: WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}))
     var notices: [String] = []
-    model.announceOperation = { notices.append($0) }
+    model.announceOperation = { message, _ in notices.append(message) }
     let id = Data([0x01, 0xa2, 0xb3, 0xcd, 0xef]) + Data(repeating: 0x55, count: 27)
     let raw = "Earlier recovery joined " + WorkspaceSync.base64url(id)
     let reason = "An earlier recovery added this Mac to the group, but it can’t be finished here. Your edits stay on this Mac. On another Mac, remove the earlier entry (01a2b3cdef) under Devices, then pair this Mac again. If you don’t have another Mac, join with your recovery phrase and select the earlier entry as lost."
@@ -2649,7 +2649,7 @@ func restoredWriterInterruptsRotation(route: String) async throws {
         let sync = restart ? make() : first
         let model = SyncSettingsModel(sync: sync)
         var spoken: [String] = []
-        model.announceOperation = { spoken.append($0) }
+        model.announceOperation = { message, _ in spoken.append(message) }
         model.attach()
         defer { model.detach() }
         if restart || route == "tick" { sync.tick(force: true, now: .now + .seconds(60)) }
@@ -3074,7 +3074,7 @@ func manualReplacementRetry() async throws {
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     var spoken: [String] = []
-    model.announceOperation = { spoken.append($0) }
+    model.announceOperation = { message, _ in spoken.append(message) }
     model.attach()
     defer { model.detach() }
     store.recordPolls = true
@@ -3450,7 +3450,7 @@ func groupConflictAppearsOnceAndDoesNotReplacePollErrors(place: String) async th
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     var announced: [String] = []
-    model.announceOperation = { announced.append($0) }
+    model.announceOperation = { message, _ in announced.append(message) }
     model.attach()
     defer { model.detach() }
     let raw = "Relay returned HTTP 409"
@@ -3484,7 +3484,7 @@ func pendingRecoveryErrorWithoutJoinedNoticeIsPresented(message: String) async t
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     var announced: [String] = []
-    model.announceOperation = { announced.append($0) }
+    model.announceOperation = { message, _ in announced.append(message) }
     model.rootMode = .recovery
     model.run { _ -> Void in throw CoreError.Store(message: message) }
     try await waitUntil { !model.busy }
@@ -3511,7 +3511,7 @@ func uncertainRecoveryStaysPendingUntilResumed() async throws {
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     var announced: [String] = []
-    model.announceOperation = { announced.append($0) }
+    model.announceOperation = { message, _ in announced.append(message) }
     model.attach()
     defer { model.detach() }
     sync.tick()
@@ -3558,7 +3558,7 @@ func invalidSyncSignatureDoesNotOfferNewPhrase() async throws {
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     var announced: [String] = []
-    model.announceOperation = { announced.append($0) }
+    model.announceOperation = { message, _ in announced.append(message) }
     model.attach()
     defer { model.detach() }
     sync.tick()
@@ -3600,7 +3600,7 @@ func unreadableSyncRecordOffersNewPhrase() async throws {
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     var announced: [String] = []
-    model.announceOperation = { announced.append($0) }
+    model.announceOperation = { message, _ in announced.append(message) }
     model.attach()
     defer { model.detach() }
     sync.tick()
@@ -4178,7 +4178,7 @@ func newPhraseFromRecoveryCard(outcome: String) async throws {
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     var announcements: [String] = []
-    model.announceOperation = { announcements.append($0) }
+    model.announceOperation = { message, _ in announcements.append(message) }
     model.attach()
     defer { model.detach() }
     sync.tick()
@@ -4339,7 +4339,7 @@ func recoveryAndRotationAnnounceBackgroundErrorsOnce(recovery: Bool) async throw
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     var said: [String] = []
-    model.announceOperation = { said.append($0) }
+    model.announceOperation = { message, _ in said.append(message) }
     model.attach()
     defer { model.detach() }
     sync.tick(force: true)
@@ -4357,7 +4357,7 @@ func rosterChangeOnlyAppearsOnceDuringRemoval(reason: String) async throws {
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     var spoken: [String] = []
-    model.announceOperation = { spoken.append($0) }
+    model.announceOperation = { message, _ in spoken.append(message) }
     model.attach()
     defer { model.detach() }
     let fallback = WorkspaceSyncStatus.devicesChanged
@@ -4487,7 +4487,7 @@ func recoveryPhraseReadFailure(reason: String) async throws {
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync, makePhraseAuthentication: { context })
     var spoken: [String] = []
-    model.announceOperation = { spoken.append($0) }
+    model.announceOperation = { message, _ in spoken.append(message) }
     model.status.active = true
     model.revealPhrase()
     let reply = try #require(context.replies.first)
@@ -4823,7 +4823,7 @@ func groupConflictDuringReplacementOrInvitationAsksToWait() async throws {
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     var announced: [String] = []
-    model.announceOperation = { announced.append($0) }
+    model.announceOperation = { message, _ in announced.append(message) }
     model.attach()
     defer { model.detach() }
     store.recordPolls = true
@@ -4961,7 +4961,7 @@ func oldRelayStopsUntilRetry(operation: String, code: Int) async throws {
     }
 }
 
-@Test(arguments: ["refused", "failed", "closed"]) @MainActor
+@Test(arguments: ["refused", "focused", "failed", "closed"]) @MainActor
 func recoveryPhraseStaysOnlyToCorrectIt(_ outcome: String) async throws {
     let (path, platform, store, slot) = try statusParts()
     let model = SyncSettingsModel(sync: WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}))
@@ -4979,11 +4979,26 @@ func recoveryPhraseStaysOnlyToCorrectIt(_ outcome: String) async throws {
     try #require(window.makeFirstResponder(input))
     let editor = try #require(input.currentEditor())
     editor.insertText("not a phrase")
-    try #require(window.makeFirstResponder(nil))
-    try #require(input.stringValue == "not a phrase")
+    if outcome != "focused" {
+        try #require(window.makeFirstResponder(nil))
+        try #require(input.stringValue == "not a phrase")
+    }
+    var spoken: [String] = []
+    var priorities: [NSAccessibilityPriorityLevel] = []
+    model.announceOperation = { text, priority in
+        spoken.append(text)
+        priorities.append(priority)
+    }
     let message = outcome == "failed" ? "Relay request failed" : "Recovery phrase rejected"
     model.run { _ in throw CoreError.Store(message: message) }
     try await waitUntil { !model.busy }
+    #expect(priorities == [.high])
+    #expect(spoken == [SyncSettingsPane.statusMessage(message)])
+    #expect(!spoken.contains { $0.contains("not a phrase") })
+    if outcome == "focused" {
+        #expect(!(input.accessibilityValue() as? String ?? "").contains("not a phrase"))
+        return
+    }
     #expect(input.stringValue == "not a phrase")
     if outcome == "closed" { window.close() }
     if outcome == "failed" {

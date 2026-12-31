@@ -157,11 +157,12 @@ final class SyncSettingsModel: ObservableObject {
         didSet { if preview == nil { reviewNotice = nil } }
     }
     private(set) var reviewNotice: String?
-    private var announcement: @MainActor (String) -> Void {
-        { [weak self] in ToastPresentation.announce($0, from: self?.windowAnchor) }
+    lazy var announceReview: @MainActor (String) -> Void = { [weak self] in
+        ToastPresentation.announce($0, from: self?.windowAnchor)
     }
-    lazy var announceReview = announcement
-    lazy var announceOperation = announcement
+    lazy var announceOperation: @MainActor (String, NSAccessibilityPriorityLevel) -> Void = { [weak self] in
+        ToastPresentation.announce($0, from: self?.windowAnchor, priority: $1)
+    }
     @Published var choices = SyncSettingsChoices()
     @Published var oversized: [OversizedRecord] = []
     @Published var localRows: [LocalSyncRow] = []
@@ -209,13 +210,13 @@ final class SyncSettingsModel: ObservableObject {
                     self.preview = nil
                 }
                 if let message = status.operationMessage, message != self.status.operationMessage {
-                    self.announceOperation(message)
+                    self.announceOperation(message, .medium)
                 } else if self.status.operationMessage != nil && status.operationMessage == nil {
-                    self.announceOperation(status.connectionStatus)
+                    self.announceOperation(status.connectionStatus, .medium)
                 }
                 if let error = status.error, error != self.status.error, error != status.operationMessage,
                    status.rotationLimit == nil, status.changingGroup {
-                    self.announceOperation(SyncSettingsPane.statusMessage(error, groupChange: true, rotating: status.rotating, automatic: status.retriesAutomatically))
+                    self.announceOperation(SyncSettingsPane.statusMessage(error, groupChange: true, rotating: status.rotating, automatic: status.retriesAutomatically), .medium)
                 }
                 if (status.recovery == .installed || status.recovery == .cancelled || status.recovery == .retired) && self.status.recovery != status.recovery ||
                     status.canRejoin && !self.status.canRejoin {
@@ -321,7 +322,7 @@ final class SyncSettingsModel: ObservableObject {
         if status.operationMessage == WorkspaceSyncStatus.devicesChanged,
            SyncIssue(message) == .rotationReview { return }
         self.error = message
-        if message != status.error { announceOperation(operationMessage(message)) }
+        if message != status.error { announceOperation(operationMessage(message), .high) }
     }
 
     func operationMessage(_ message: String) -> String {
@@ -400,7 +401,7 @@ final class SyncSettingsModel: ObservableObject {
                 let reason = (error as? CoreError)?.storeMessage ?? error.localizedDescription
                 let message = self.operationMessage(reason)
                 self.phraseReveal = .loadFailed(message, syncRequired: reason == "Finish syncing before showing the recovery phrase")
-                self.announceOperation(message)
+                self.announceOperation(message, .medium)
             }
         }
     }
