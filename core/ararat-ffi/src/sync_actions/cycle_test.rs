@@ -11968,6 +11968,9 @@ mod replacement_test;
 #[path = "floor_test.rs"]
 mod floor_test;
 
+#[path = "long_absence_test.rs"]
+mod long_absence_test;
+
 #[test]
 #[ignore]
 fn archive_open_cost() {

@@ -489,31 +489,25 @@ impl Transport for TimedHttp {
         Http.execute(request)
     }
 }
+fn install_pair(seed: Digest) -> Result<(Connection, Pins)> {
+    let (_, dir, pin) = initial();
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    let trusted = StatePin::from_trusted(
+        &pin.stored.signed,
+        vec![(public_key(&A), [1; 16]), (public_key(&[46; 32]), [2; 16])],
+        &dir,
+        digest(&public_key(&seed)),
+    )?;
+    Replica::install(&db, &pins, trusted, dir, Map::default(), State::default())?;
+    Ok((db, pins))
+}
 #[test]
 #[ignore]
 fn collected_reset_http() -> Result<()> {
     let (_, dir, pin) = initial();
     seed_group(&pin.stored.signed, dir.base)?;
     let b = [46; 32];
-    let install_pair = |seed: Digest| -> Result<_> {
-        let db = Connection::open_in_memory()?;
-        let pins = Pins::default();
-        let trusted = StatePin::from_trusted(
-            &pin.stored.signed,
-            vec![(public_key(&A), [1; 16]), (public_key(&b), [2; 16])],
-            &dir,
-            digest(&public_key(&seed)),
-        )?;
-        Replica::install(
-            &db,
-            &pins,
-            trusted,
-            initial().1,
-            Map::default(),
-            State::default(),
-        )?;
-        Ok((db, pins))
-    };
     let (a, pa) = install_pair(A)?;
     let (other, pb) = install_pair(b)?;
     let start = NOW - 40 * DAY;
@@ -562,6 +556,67 @@ fn collected_reset_http() -> Result<()> {
     poll(&mut mac, A, 32)?;
     poll(&mut peer, b, 32)?;
     assert_eq!(mac.state(), peer.state());
+    Ok(())
+}
+
+struct LoseCommit(TimedHttp, Cell<bool>);
+impl Transport for LoseCommit {
+    fn execute(&self, request: Request) -> Result<Response> {
+        let commit = request.url.ends_with("/commit");
+        let reply = self.0.execute(request)?;
+        if commit && self.1.replace(false) {
+            return Err(crate::sync::Error::network());
+        }
+        Ok(reply)
+    }
+}
+
+#[test]
+#[ignore]
+fn lost_commit_reply_after_thirty_days_without_restart_discards_the_later_edit_without_asking_http() -> Result<()> {
+    let (_, dir, pin) = initial();
+    seed_group(&pin.stored.signed, dir.base)?;
+    let b = [46; 32];
+    let (db, pins) = install_pair(A)?;
+    let (other, pb) = install_pair(b)?;
+    let start = NOW - 40 * DAY;
+    let relay = LoseCommit(TimedHttp(Cell::new(start)), Cell::new(false));
+    let client = |seed| Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(seed));
+    let mut mac = Replica::open(&db, &pins)?;
+    let mut peer = Replica::open(&other, &pb)?;
+    let run = |mac: &mut Replica<'_>, seed, day: u64, periodic| -> Result<Progress> {
+        let client = client(seed)?;
+        let now = start + day * DAY;
+        relay.0.0.set(now);
+        mac.local_time = Some((now, sample(day).reading.unwrap()));
+        if periodic {
+            mac.periodic_sync(&client, &READ, &READ, now, 128, &Workspace::default()).sync
+        } else {
+            mac.sync(&client, &READ, &READ, now, 128, &Workspace::default())
+        }
+    };
+    assert_eq!(run(&mut mac, A, 0, true)?, Progress::Current);
+    mac.queue(vec![edit("sent")], vec![])?;
+    relay.1.set(true);
+    assert!(run(&mut mac, A, 31, false).is_err());
+    assert!(!relay.1.get());
+    mac.queue(vec![edit("later")], vec![])?;
+    assert_eq!(run(&mut peer, b, 31, true)?, Progress::Current);
+    assert!(peer.state().winning().contains_key(&edit("sent").key));
+    let mut floor = 0;
+    for _ in 0..40 {
+        let response = client(b)?.state_request(1, &READ, start + 31 * DAY, "ack", encode(&Value::Null))?;
+        let reply = decode(&response.body, LOG_LIMIT)?;
+        floor = natural(&tuple::<2>(&tuple::<2>(&reply)?[1])?[0])?;
+        if floor == 2 { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(floor, 2);
+    assert_eq!(run(&mut mac, A, 31, false)?, Progress::Current);
+    assert_eq!(mac.notices(), &[Notice::Matched { discarded: 2 }]);
+    assert_eq!(mac.pending(), 0);
+    assert!(mac.state().winning().contains_key(&edit("sent").key));
+    assert!(!mac.state().winning().contains_key(&edit("later").key));
     Ok(())
 }
 
