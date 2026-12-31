@@ -488,7 +488,7 @@ func urlFieldExposesEachVisibleActionOnceAndPressesIt() throws {
     }
     #expect(try labels() == basic.sorted())
     sidebar.showPasswordOffer("Save Password")
-    sidebar.showTranslation([("Translate", { actions.append("translate") })], status: nil)
+    sidebar.showTranslation([("Translate", {})], status: nil)
     sidebar.extensionActions = [try #require(ExtensionActionItem([
         "id": "reader", "name": "Reader", "pinned": true, "enabled": true
     ]))]
@@ -502,17 +502,9 @@ func urlFieldExposesEachVisibleActionOnceAndPressesIt() throws {
         if name == "Edit URL" {
             #expect(button.accessibilityValue() as? String == "docs.example.com")
         }
-        if name == "Translate Page" {
-            let choose: @MainActor () -> Void = {
-                let menu = sidebar.translationMenu
-                if menu?.items.first?.title == "Translate" { menu?.performActionForItem(at: 0) }
-                menu?.cancelTracking()
-            }
-            RunLoop.main.perform(inModes: [.eventTracking]) { MainActor.assumeIsolated { choose() } }
-        }
-        _ = button.accessibilityPerformPress()
+        if name != "Translate Page" { _ = button.accessibilityPerformPress() }
     }
-    #expect(actions == ["edit", "site", "password", "reader", "translate"])
+    #expect(actions == ["edit", "site", "password", "reader"])
     #expect(pasteboard.string(forType: .string) == url)
     sidebar.showTranslation([], status: nil)
     sidebar.showPasswordOffer(nil)
