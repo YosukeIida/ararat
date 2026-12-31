@@ -31,6 +31,7 @@
 #endif
 #include "ararat/core/ararat_window_check.h"
 #include "ararat/core/ararat_window_host.h"
+#include "base/callback_list.h"
 #include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/feature_list.h"
@@ -44,10 +45,12 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/chrome_browser_main.h"
 #include "chrome/browser/chrome_browser_main_extra_parts.h"
+#include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
 #include "chrome/browser/global_features.h"
 #include "chrome/browser/global_keyboard_shortcuts_mac.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
+#include "chrome/browser/lifetime/termination_notification.h"
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
 #include "ararat/core/ararat_profile_deletion.h"
 #include "ararat/core/ararat_profile_access.h"
@@ -202,6 +205,8 @@ class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
   void PostBrowserStart() override {
     ChromeBrowserMainExtraParts::PostBrowserStart();
     ararat::tab_history::StartHistoryWatcher();
+    terminating_subscription_ = browser_shutdown::AddAppTerminatingCallback(
+        base::BindOnce(&ChromeDevToolsManagerDelegate::AllowBrowserToClose));
     int queued_reason = g_quit_state.exchange(kQuitUIReady);
     // A quit requested before the loop exists is honoured here; the posted task
     // runs once the main loop runs.
@@ -250,6 +255,7 @@ class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
   StockBrowserObserver stock_observer_;
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
       observation_{&stock_observer_};
+  base::CallbackListSubscription terminating_subscription_;
   // The guards ran in AraratMain before the engine started, so reaching here
   // means the run is a scratch one and the JSON line is the whole contract.
   static void RunCheck() {
