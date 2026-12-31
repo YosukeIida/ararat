@@ -4,7 +4,7 @@ title: どのページでも，利用者が選んで WebKit で開き直せる�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:50Z'
-updated_date: '2026-12-31T05:03:11Z'
+updated_date: '2026-12-31T05:09:22Z'
 labels: []
 dependencies:
   - TASK-168
@@ -35,4 +35,6 @@ DRM のサイトだけを WebKit で開く対応の後に，一覧に無いペ�
 2026-12-24（owner の決定）: ロードマップの一番最後に回す．
 
 2026-12-31: 画面の案だけを webkit-reopen-mock（Claude Opus，medium）に出した．owner が見るまで実装しない
+
+2026-12-31: 画面の案ができた（~/.local/share/ararat-dev/design/webkit-reopen/index.html）．実装はしていない．勧めは，今は作らず，配信サービスの確認で中継では足りないサービスが残った時に作る．作る時の入口は Site controls の「Open with」．owner が見るのを待っている
 <!-- SECTION:NOTES:END -->
