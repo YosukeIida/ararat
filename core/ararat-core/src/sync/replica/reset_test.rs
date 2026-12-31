@@ -489,31 +489,25 @@ impl Transport for TimedHttp {
         Http.execute(request)
     }
 }
+fn install_pair(seed: Digest) -> Result<(Connection, Pins)> {
+    let (_, dir, pin) = initial();
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    let trusted = StatePin::from_trusted(
+        &pin.stored.signed,
+        vec![(public_key(&A), [1; 16]), (public_key(&[46; 32]), [2; 16])],
+        &dir,
+        digest(&public_key(&seed)),
+    )?;
+    Replica::install(&db, &pins, trusted, dir, Map::default(), State::default())?;
+    Ok((db, pins))
+}
 #[test]
 #[ignore]
 fn collected_reset_http() -> Result<()> {
     let (_, dir, pin) = initial();
     seed_group(&pin.stored.signed, dir.base)?;
     let b = [46; 32];
-    let install_pair = |seed: Digest| -> Result<_> {
-        let db = Connection::open_in_memory()?;
-        let pins = Pins::default();
-        let trusted = StatePin::from_trusted(
-            &pin.stored.signed,
-            vec![(public_key(&A), [1; 16]), (public_key(&b), [2; 16])],
-            &dir,
-            digest(&public_key(&seed)),
-        )?;
-        Replica::install(
-            &db,
-            &pins,
-            trusted,
-            initial().1,
-            Map::default(),
-            State::default(),
-        )?;
-        Ok((db, pins))
-    };
     let (a, pa) = install_pair(A)?;
     let (other, pb) = install_pair(b)?;
     let start = NOW - 40 * DAY;
@@ -542,18 +536,7 @@ fn collected_reset_http() -> Result<()> {
     peer.queue(vec![edit("remote")], vec![])?;
     poll(&mut peer, b, 31)?;
     poll(&mut peer, b, 31)?;
-    let mut floor = 0;
-    for _ in 0..40 {
-        let response =
-            client(b)?.state_request(1, &READ, start + 31 * DAY, "ack", encode(&Value::Null))?;
-        let reply = decode(&response.body, LOG_LIMIT)?;
-        floor = natural(&tuple::<2>(&tuple::<2>(&reply)?[1])?[0])?;
-        if floor == 2 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    assert_eq!(floor, 2);
+    wait_for_collection(&client(b)?, start + 31 * DAY, 2)?;
     poll(&mut mac, A, 31)?;
     let mut mac = Replica::open(&a, &pa)?;
     assert_eq!(mac.notices(), &[Notice::Matched { discarded: 1 }]);
@@ -562,6 +545,176 @@ fn collected_reset_http() -> Result<()> {
     poll(&mut mac, A, 32)?;
     poll(&mut peer, b, 32)?;
     assert_eq!(mac.state(), peer.state());
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn renewal_after_collection_sends_a_pending_edit_http() -> Result<()> {
+    return_after_collection(None)
+}
+
+#[test]
+#[ignore]
+fn renewal_after_collection_discards_only_the_restore_http() -> Result<()> {
+    return_after_collection(Some(Verb::Restore))
+}
+
+#[test]
+#[ignore]
+fn renewal_after_collection_recreates_on_the_first_sync_http() -> Result<()> {
+    return_after_collection(Some(Verb::Create))
+}
+
+fn return_after_collection(action: Option<Verb>) -> Result<()> {
+    struct Relay(TimedHttp, Cell<bool>);
+    impl Transport for Relay {
+        fn execute(&self, request: Request) -> Result<Response> {
+            if request.url.ends_with("/slot") && self.1.replace(false) {
+                return Err(crate::sync::Error::network());
+            }
+            self.0.execute(request)
+        }
+    }
+    let (_, dir, pin) = initial();
+    seed_group(&pin.stored.signed, dir.base)?;
+    let b = [46; 32];
+    let (db, pins) = install_pair(A)?;
+    let (other, pb) = install_pair(b)?;
+    let start = NOW - 40 * DAY;
+    let relay = Relay(TimedHttp(Cell::new(start)), Cell::new(false));
+    let client = |seed| Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(seed));
+    let run = |mac: &mut Replica<'_>, seed, seconds: u64, periodic| -> Result<Progress> {
+        let now = start + seconds;
+        relay.0.0.set(now);
+        let mut reading = sample(0).reading.unwrap();
+        reading.monotonic_millis = seconds * 1000;
+        mac.local_time = Some((now, reading));
+        let client = client(seed)?;
+        if periodic {
+            mac.periodic_sync(&client, &READ, &READ, now, 128, &Workspace::default()).sync
+        } else {
+            mac.sync(&client, &READ, &READ, now, 128, &Workspace::default())
+        }
+    };
+    let mut mac = Replica::open(&db, &pins)?;
+    let mut peer = Replica::open(&other, &pb)?;
+    assert_eq!(run(&mut mac, A, 0, true)?, Progress::Current);
+    peer.queue(vec![edit("remote")], vec![])?;
+    assert_eq!(run(&mut peer, b, 0, true)?, Progress::Current);
+    if action.is_some() {
+        peer.queue(vec![item("remote", Verb::Delete)], vec![])?;
+        assert_eq!(run(&mut peer, b, 70, true)?, Progress::Current);
+    }
+    if action == Some(Verb::Create) {
+        assert_eq!(run(&mut mac, A, 140, true)?, Progress::Current);
+    } else {
+        mac.queue(vec![edit("unsent")], vec![])?;
+        relay.1.set(true);
+        assert_eq!(run(&mut mac, A, 140, true), Err(crate::sync::Error::network()));
+        assert!(!relay.1.get());
+        assert_eq!(mac.image.ack_limit, 1);
+    }
+    if let Some(verb) = action {
+        mac.queue(vec![item("remote", verb)], vec![])?;
+    }
+    let head = peer.image.revision()?;
+    assert_eq!(mac.image.revision()?, head);
+    assert!(mac.image.pin.floor < head);
+    drop(mac);
+    assert_eq!(run(&mut peer, b, 31 * DAY, true)?, Progress::Current);
+    wait_for_collection(&client(b)?, start + 31 * DAY, head)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    assert_eq!(run(&mut mac, A, 31 * DAY + 70, false)?, Progress::Current);
+    assert_eq!(mac.pending(), 0);
+    assert_eq!(run(&mut peer, b, 31 * DAY + 140, true)?, Progress::Current);
+    if action == Some(Verb::Restore) {
+        assert!(matches!(mac.notices(),
+            [Notice::RestoreDiscarded { key, reason: RestoreLoss::RemoteDeletion, .. }] if key.id == "remote"
+        ));
+    } else {
+        assert!(mac.notices().is_empty());
+    }
+    let expected = match action {
+        Some(Verb::Restore) => vec!["unsent"],
+        Some(Verb::Create) => vec!["remote"],
+        _ => vec!["remote", "unsent"],
+    };
+    assert_eq!(live_keys(&peer), expected);
+    Ok(())
+}
+
+fn wait_for_collection(client: &Client<'_>, now: u64, head: u64) -> Result<()> {
+    let mut floor = 0;
+    for _ in 0..40 {
+        let response =
+            client.state_request(1, &READ, now, "ack", encode(&Value::Null))?;
+        let reply = decode(&response.body, LOG_LIMIT)?;
+        floor = natural(&tuple::<2>(&tuple::<2>(&reply)?[1])?[0])?;
+        if floor == head {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(floor, head);
+    Ok(())
+}
+
+struct LoseCommit(TimedHttp, Cell<bool>);
+impl Transport for LoseCommit {
+    fn execute(&self, request: Request) -> Result<Response> {
+        let commit = request.url.ends_with("/commit");
+        let reply = self.0.execute(request)?;
+        if commit && self.1.replace(false) {
+            return Err(crate::sync::Error::network());
+        }
+        Ok(reply)
+    }
+}
+
+#[test]
+#[ignore]
+fn lost_commit_reply_after_thirty_days_without_restart_keeps_both_edits_http() -> Result<()> {
+    let (_, dir, pin) = initial();
+    seed_group(&pin.stored.signed, dir.base)?;
+    let b = [46; 32];
+    let (db, pins) = install_pair(A)?;
+    let (other, pb) = install_pair(b)?;
+    let start = NOW - 40 * DAY;
+    let relay = LoseCommit(TimedHttp(Cell::new(start)), Cell::new(false));
+    let client = |seed| Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(seed));
+    let mut mac = Replica::open(&db, &pins)?;
+    let mut peer = Replica::open(&other, &pb)?;
+    let run = |mac: &mut Replica<'_>, seed, day: u64, periodic| -> Result<Progress> {
+        let client = client(seed)?;
+        let now = start + day * DAY;
+        relay.0.0.set(now);
+        mac.local_time = Some((now, sample(day).reading.unwrap()));
+        if periodic {
+            mac.periodic_sync(&client, &READ, &READ, now, 128, &Workspace::default()).sync
+        } else {
+            mac.sync(&client, &READ, &READ, now, 128, &Workspace::default())
+        }
+    };
+    assert_eq!(run(&mut mac, A, 0, true)?, Progress::Current);
+    mac.queue(vec![edit("sent")], vec![])?;
+    relay.1.set(true);
+    assert!(run(&mut mac, A, 31, false).is_err());
+    assert!(!relay.1.get());
+    mac.queue(vec![edit("later")], vec![])?;
+    assert_eq!(run(&mut peer, b, 31, true)?, Progress::Current);
+    assert!(peer.state().winning().contains_key(&edit("sent").key));
+    for _ in 0..40 {
+        let response = client(b)?.state_request(1, &READ, start + 31 * DAY, "ack", encode(&Value::Null))?;
+        let reply = decode(&response.body, LOG_LIMIT)?;
+        assert_eq!(natural(&tuple::<2>(&tuple::<2>(&reply)?[1])?[0])?, 1);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(run(&mut mac, A, 31, false)?, Progress::Current);
+    assert!(mac.notices().is_empty());
+    assert_eq!(mac.pending(), 0);
+    assert!(mac.state().winning().contains_key(&edit("sent").key));
+    assert!(mac.state().winning().contains_key(&edit("later").key));
     Ok(())
 }
 
@@ -1442,7 +1595,7 @@ impl Transport for Attempt {
             ]);
             return Ok(Response {
                 status: 200,
-                body: encode(&array([ticket, self.pages.head.clone(), uint(1)])),
+                body: encode(&array([ticket, self.pages.head.clone(), uint(self.pages.floor)])),
             });
         }
         if r.url.ends_with("/release") {
@@ -2592,6 +2745,7 @@ fn replacement_after_commit(a: &Admissions) -> Result<(Epoch, Value, Value, Valu
     let peer = &a.peers[0].signing;
     let (other, remote) = install_peer(a, peer)?;
     let mut writer = Replica::open(&other, &remote)?;
+    writer.image.contact.confirmed = Some((NOW, sample(0)));
     writer.queue(vec![edit("remote")], vec![])?;
     let mut initial = pages(1, a.heads[1].clone());
     initial.base = a.epoch.base();
@@ -3133,6 +3287,7 @@ fn write_remote(
     )?;
     Replica::install(&db, &pins, pin, dir, Map::default(), State::default())?;
     let mut mac = Replica::open(&db, &pins)?;
+    mac.image.contact.confirmed = Some((NOW, sample(0)));
     let keys = ItemKeys::new(&a.genesis.secrets.content, a.epoch.group(), a.epoch.epoch());
     let mut parent = head.clone();
     let mut removal = edit("remote");
@@ -3799,6 +3954,120 @@ fn recreation_by_a_joined_mac(early: bool) -> Result<()> {
     assert_eq!(group.sync(&mut macs[1], 1, false)?, Progress::Current);
     group.settle(&mut macs)?;
     assert_eq!(live_keys(&macs[1]), ["keep", "later", "latest", "one", "two"]);
+    Ok(())
+}
+
+#[test]
+fn edits_wait_for_an_expired_or_missing_ack_but_reuse_a_recent_one() -> Result<()> {
+    struct Relay(PagesRelay, Cell<usize>, Cell<usize>);
+    impl Transport for Relay {
+        fn execute(&self, r: Request) -> Result<Response> {
+            if r.url.ends_with("/ack") && r.body != encode(&Value::Null) {
+                self.1.update(|n| n + 1);
+                return Err(crate::sync::Error::network());
+            }
+            if r.url.ends_with("/slot") { self.2.update(|n| n + 1); }
+            self.0.execute(r)
+        }
+    }
+    for (day, periodic) in [(None, false), (Some(28), false), (Some(31), true), (Some(1), false)] {
+        let (db, pins) = setup()?;
+        let mut mac = Replica::open(&db, &pins)?;
+        if day.is_some() { confirmed(&mut mac)?; }
+        mac.queue(vec![edit("keep")], vec![])?;
+        let relay = Relay(pages(1, initial().0.sign(&A)?), Cell::new(0), Cell::new(0));
+        let now = NOW + day.unwrap_or(0) * DAY;
+        relay.0.time.set(now);
+        mac.local_time = Some((NOW, sample(0).reading.unwrap()));
+        let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+        let result = if periodic {
+            mac.periodic_sync(&client, &READ, &READ, now, 128, &Workspace::default()).sync
+        } else {
+            mac.sync(&client, &READ, &READ, now, 128, &Workspace::default())
+        };
+        if day == Some(1) {
+            assert!(matches!(result, Ok(Progress::Wait(_))));
+            assert_eq!((relay.1.get(), relay.2.get()), (0, 1));
+        } else {
+            assert_eq!((relay.1.get(), relay.2.get()), (1, 0));
+            assert_eq!(result, Err(crate::sync::Error::network()));
+        }
+        assert_eq!(Replica::open(&db, &pins)?.pending(), 1);
+    }
+    Ok(())
+}
+
+fn collected_write(verb: Verb) -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    confirmed(&mut mac)?;
+    for (rev, op) in [(2, Verb::Put), (3, Verb::Delete), (4, verb)] {
+        let floor = if rev == 4 {
+            mac.image.contact.confirmed = Some((NOW - 31 * DAY, sample(0)));
+            3
+        } else { 1 };
+        mac.queue(vec![item("gone", op)], vec![])?;
+        let relay = NextSlot(Attempt {
+            pages: pages(floor, decode(&mac.image.pin.stored.signed, LOG_LIMIT)?),
+            released: Cell::new(false),
+            times: Cell::new(0),
+        }, rev);
+        let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+        let result = mac.sync(&client, &READ, &READ, NOW, 128, &Workspace::default());
+        if op == Verb::Restore {
+            assert_eq!(result?, Progress::Current);
+            break;
+        }
+        assert_eq!(result, Err(crate::sync::Error::network()));
+        let raw = mac.image.attempt.clone().unwrap();
+        mac.record_receipt(&array([uint(rev), bytes(request_digest(&raw)?)]))?;
+        mac.apply_receipt(&ItemKeys::new(&READ, [42; 16], 1), &decode(&raw, LOG_LIMIT)?)?;
+    }
+    let saved = Replica::open(&db, &pins)?;
+    assert_eq!(saved.pending(), 0);
+    if verb == Verb::Restore {
+        assert!(matches!(saved.notices(),
+            [Notice::RestoreDiscarded { key, reason: RestoreLoss::RemoteDeletion, .. }] if key.id == "gone"
+        ));
+    } else {
+        assert_eq!(live_keys(&saved), ["gone"]);
+        assert!(saved.notices().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn renewal_discards_a_collected_restore_before_reserving_a_slot() -> Result<()> {
+    collected_write(Verb::Restore)
+}
+
+#[test]
+fn renewal_recreates_a_collected_item_on_the_first_sync() -> Result<()> {
+    collected_write(Verb::Create)
+}
+
+#[test]
+fn renewal_at_the_restore_limit_allows_a_slot() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    confirmed(&mut mac)?;
+    let mut restore = edit("recover");
+    restore.verb = Verb::Restore;
+    mac.queue(vec![restore], vec![])?;
+    let relay = pages(1, behind(&mut mac)?);
+    let now = sample(31).relay;
+    relay.time.set(now);
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    assert_eq!(mac.sync(&client, &READ, &READ, now, 128, &Workspace::default())?, Progress::Wait(now + 60));
+    assert_eq!(mac.image.ack_limit, 1);
+    assert_eq!(mac.blocked_restores().len(), 1);
+    assert_eq!(Replica::open(&db, &pins)?.accepted_contact(), Some(now));
+    assert!(mac.restore_deadline().is_some());
+    let caught_up = pages(2, relay.head);
+    assert_eq!(poll(&mut mac, &caught_up, 32)?, Progress::Wait(sample(32).relay + 60));
+    let saved = Replica::open(&db, &pins)?;
+    assert_eq!(saved.pending(), 1);
+    assert_eq!(saved.restore_deadline(), None);
     Ok(())
 }
 
