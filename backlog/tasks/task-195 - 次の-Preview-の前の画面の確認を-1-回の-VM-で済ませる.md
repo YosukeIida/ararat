@@ -1,10 +1,10 @@
 ---
 id: TASK-195
 title: 次の Preview の前の画面の確認を 1 回の VM で済ませる
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:38:20Z'
-updated_date: '2026-12-31T05:44:22Z'
+updated_date: '2026-12-31T09:18:28Z'
 labels:
   - unit:preview-screens
 dependencies:
@@ -26,7 +26,7 @@ ordinal: 201000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 161: Peek のアドレスの tooltip と VoiceOver，⌘O とホバーと押下の表示，検索欄の件数の VoiceOver の通知
+- [x] #1 161: Peek のアドレスの tooltip と VoiceOver，⌘O とホバーと押下の表示，検索欄の件数の VoiceOver の通知
 - [x] #2 170: アドレスを VoiceOver がボタンとして読み，押して入力欄を開ける
 - [x] #3 152: 右クリックからの翻訳の実行と Show Original
 - [x] #4 156 と 118: 再試行の時刻の表示と，118 の #15 の画面
@@ -55,4 +55,12 @@ ordinal: 201000
 2026-12-31: screens-195（Claude Opus，medium）に出した．件数の VoiceOver と，手元の偽のサーバーでの翻訳の実行
 
 2026-12-31: 公開版 0.0.22 を VM（macOS 27.2.1）で確認（data/screens-195/）．#3 は合格．翻訳は Apple の端末内の仕組みで，VM に言語データが無いので模擬の翻訳器で見た．言語データの入った Mac での本物の翻訳結果は未確認．#1 の件数は VoiceOver が読まず不合格（TASK-338）．直った後に VM でもう一度見て閉じる
+
+2026-12-31: #1 の件数は，TASK-338 の直しの後に VM の VoiceOver で読まれる事を確認（27.2.1 と 26.4）
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+残っていた画面の確認が済んだ．VoiceOver の不具合 2 つを見つけて直した（338，339）．Apple の本物の翻訳結果は，言語データのある Mac では未確認
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-327
 title: パスワードの認証の画面が出ている間に終了を選んでも，Ararat が終わらない
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-29T16:31:41Z'
-updated_date: '2026-12-31T07:25:16Z'
+updated_date: '2026-12-31T09:18:28Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,7 +19,7 @@ ordinal: 333000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 認証の画面の間に終了を選ぶと，画面が閉じて Ararat が終わる．macOS が止めていて直せない時は，その根拠を記録する
+- [x] #1 認証の画面の間に終了を選ぶと，画面が閉じて Ararat が終わる．macOS が止めていて直せない時は，その根拠を記録する
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -34,4 +34,12 @@ VM で確定（reports/quit-during-auth-vm-final.txt，記録 data/authquit/）:
 2026-12-31: owner の了承で着手．auth-quit-fix（Claude Opus，medium）に出した．認証を LAContext の非同期に替える Chromium の patch
 
 2026-12-31: 直しが届いた（auth-quit-fix，1e0acdc07）．Touch ID の無い時の認証を LAContext の非同期に 1 本化（patch 1 個，製品は +2/-28 行と Swift 7 行）．エンジンの試験 70 件と，VM の 27.2.1 と 26.4 が合格．親が差分を読んだ．認証の画面に focus がある間の ⌘Q は macOS に届くので効かない（窓を一度押せば効く）．残り: ログインパスワードの無い利用者は保存したパスワードを見られなくなるので，理由と解決方法を画面に出す（auth-no-password）．その後に統合
+
+2026-12-31: ログインパスワードの無い利用者への案内は，解除に失敗した時の文に 1 文足す形にした．空のパスワードを照合する案は，ロックまでの失敗回数に数えられる恐れがあるので採らない．Swift の全件が合格し，develop に統合した．公開の前の全 VM の検査はまだ．リリースノートに，ログインパスワードが空だと保存したパスワードを見られなくなる事を書く
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Touch ID の無い Mac で認証の画面が出たままでも Ararat が応答し，終了を選ぶと画面が閉じて終わる．認証の画面に focus がある間の ⌘Q だけは macOS に届くので効かない
+<!-- SECTION:FINAL_SUMMARY:END -->
