@@ -4,7 +4,7 @@ title: 'DRM の映像の試作 2: 選んだ合成の方法を Chromium 159 に�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T21:28:13Z'
-updated_date: '2026-12-31T05:03:10Z'
+updated_date: '2026-12-31T11:34:38Z'
 labels: []
 dependencies:
   - TASK-317
@@ -70,4 +70,6 @@ ordinal: 324000
 2026-12-31: drm-compose，drm-embed，drm-formats，drm-screens，drm-load の worktree の vm-unit.sh と webstore-check.py は，まだ古い置き場（~/.config/herdr-agent-team）を指す．次に使う時は develop の fa4338926 を取り込む．
 
 2026-12-31: owner が次の段階（暗号化した手元の素材の再生の試作）を了承（t27t の画面で確認）．drm-encrypted（Claude Opus xhigh）に出した．配信サービスには接続しない．実際のサービスで試す前にアカウントと規約を owner に改めて聞く
+
+2026-12-31 20:33: 4 つ目の単位（pstack/drm-encrypted/work，9b17bbca5．記録 docs/reviews/2026-12-31-drm-encrypted.ja.md．develop には入れない）．手元の鍵で暗号化した HLS（AES-128 と SAMPLE-AES）が Ararat のページの中で復号されて再生でき，シーク，画質と鍵の交代，鍵の違いの error も動く．AES-128 は平文と全画素で一致．MSE は鍵の合図の往復まで（WebKit が Mac で MSE を復号する方式は FairPlay だけで，本物の証明書が要る）．FairPlay の復号は一度も動かしていない．SAMPLE-AES は VM の画面と取り込みで黒い（素の WebKit でも同じ）．次に要る事: owner が Mac の画面で小さい窓を 40 秒見て，SAMPLE-AES の絵が出るかを確かめる（記録の 7 節）．サービスを試す前に，アカウント，規約，試す範囲を owner に聞く．Apple との FairPlay の契約が要るかは未調査
 <!-- SECTION:NOTES:END -->
