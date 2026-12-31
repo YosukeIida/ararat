@@ -4,13 +4,14 @@ title: 次の Preview の前の画面の確認を 1 回の VM で済ませる
 status: In Progress
 assignee: []
 created_date: '2026-12-24T19:38:20Z'
-updated_date: '2026-12-31T05:03:11Z'
+updated_date: '2026-12-31T05:44:22Z'
 labels:
   - unit:preview-screens
 dependencies:
   - TASK-190
   - TASK-191
   - TASK-194
+  - TASK-338
 priority: low
 ordinal: 201000
 ---
@@ -27,7 +28,7 @@ ordinal: 201000
 <!-- AC:BEGIN -->
 - [ ] #1 161: Peek のアドレスの tooltip と VoiceOver，⌘O とホバーと押下の表示，検索欄の件数の VoiceOver の通知
 - [x] #2 170: アドレスを VoiceOver がボタンとして読み，押して入力欄を開ける
-- [ ] #3 152: 右クリックからの翻訳の実行と Show Original
+- [x] #3 152: 右クリックからの翻訳の実行と Show Original
 - [x] #4 156 と 118: 再試行の時刻の表示と，118 の #15 の画面
 - [x] #5 コントラストを上げる設定，長い名前，暗い外観，幅の狭い分割
 <!-- AC:END -->
@@ -52,4 +53,6 @@ ordinal: 201000
 2026-12-31: 根拠の記録 ~/.local/share/ararat-dev/data/gate027-hand は，この task が終わったら消す．
 
 2026-12-31: screens-195（Claude Opus，medium）に出した．件数の VoiceOver と，手元の偽のサーバーでの翻訳の実行
+
+2026-12-31: 公開版 0.0.22 を VM（macOS 27.2.1）で確認（data/screens-195/）．#3 は合格．翻訳は Apple の端末内の仕組みで，VM に言語データが無いので模擬の翻訳器で見た．言語データの入った Mac での本物の翻訳結果は未確認．#1 の件数は VoiceOver が読まず不合格（TASK-338）．直った後に VM でもう一度見て閉じる
 <!-- SECTION:NOTES:END -->
