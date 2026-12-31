@@ -22,8 +22,11 @@ func findOverlayTracksThePageRectWhenItResizes() {
 
 @Test @MainActor
 func findOverlayRemainsAboveASeparateHostedPage() {
+    _ = NSApplication.shared
     let snapshot = WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [])
     let root = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+    let host = NSWindow(contentRect: root.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    host.contentView = root
     let page = NSView()
     let container = SidebarContainerView(sidebar: SidebarView(snapshot: snapshot), page: page)
     container.frame = root.bounds
@@ -33,7 +36,10 @@ func findOverlayRemainsAboveASeparateHostedPage() {
     let hostedPage = NSView(frame: container.convert(page.bounds, from: page))
     root.addSubview(hostedPage)
     container.placeFindBarAbovePage(in: root)
-    container.findBar.isHidden = false
+    var targets: [ObjectIdentifier] = []
+    container.findBar.postAccessibility = { element, _, _ in targets.append(ObjectIdentifier(element)) }
+    container.findBar.update(state: ["visible": true, "text": "needle", "matches": 1, "ordinal": 1, "request_id": 1, "final_update": true])
+    #expect(targets == [ObjectIdentifier(host)])
     let frame = container.findBar.frame
     let hit = root.hitTest(NSPoint(x: frame.midX, y: frame.midY))
     #expect(hit?.isDescendant(of: container.findBar) == true)
@@ -43,15 +49,36 @@ func findOverlayRemainsAboveASeparateHostedPage() {
 }
 
 @Test @MainActor
+func announcementsFollowTheSourceBetweenWindowsAndUseTheAppBeforeAttachment() {
+    let app = NSApplication.shared
+    let source = NSView()
+    let frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+    let panel = NSPanel(contentRect: frame, styleMask: .nonactivatingPanel, backing: .buffered, defer: false)
+    let settings = NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+    var targets: [ObjectIdentifier] = []
+    let post: ToastPresentation.Post = { element, _, _ in targets.append(ObjectIdentifier(element)) }
+    ToastPresentation.announce("Starting", from: source, post: post)
+    panel.contentView?.addSubview(source)
+    ToastPresentation.announce("Search unavailable", from: source, post: post)
+    settings.contentView?.addSubview(source)
+    ToastPresentation.announce("Connected", from: source, post: post)
+    #expect(targets == [ObjectIdentifier(app), ObjectIdentifier(panel), ObjectIdentifier(settings)])
+}
+
+@Test @MainActor
 func findResultsShowTheTrailingCountAndDisableNavigationForEmptyOrMissingText() throws {
+    _ = NSApplication.shared
     let view = FindBarView(frame: NSRect(x: 0, y: 0, width: 380, height: 40))
+    let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView?.addSubview(view)
+    defer { view.removeFromSuperview() }
     view.layoutSubtreeIfNeeded()
     let colors = PageOverlayColors(view.effectiveAppearance)
     var announcements: [String] = []
     let count = try #require(view.subviews.compactMap { $0 as? NSTextField }
         .first { $0.identifier?.rawValue == "find-match-count" })
     view.postAccessibility = { element, notification, info in
-        #expect(element === count)
+        #expect(element === window)
         #expect(notification == .announcementRequested)
         #expect(info[.priority] as? Int == NSAccessibilityPriorityLevel.medium.rawValue)
         announcements.append(info[.announcement] as? String ?? "")
