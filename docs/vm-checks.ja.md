@@ -912,6 +912,15 @@ Chromiumはメニューを点滅させるため，Quit項目のactionを一時�
 再度⌘Qを送ると確認が表示され，承認するとAraratが終了する．
 終了コード0，`ok=true`，`quit_confirmation_panels=[true,true]`を確認する．
 
+### デバッグ用のポートを付けて終了する
+
+ゲストで`bash vm-run-in-console.sh 150 /bin/bash vm-debug-port-quit.sh /path/to/Ararat.app`を実行する．
+既定の終了確認の検査を`--remote-debugging-port=9333`付きで繰り返す．Araratは，Cancelの後と，ページのbeforeunloadでStayを選んだ後は開いたままで，最後のQuitの後に終了する必要がある．
+`true`の出力と終了コード0を確認する．プロセスが残った場合は，表示されたディレクトリの`stdout`に`timeout: true`と`will_shut_down: false`が記録される．
+残ったプロセスは次の起動に応答せず，macOSの再起動も止める．
+macOS 26.4では，クローンの起動後の最初の1回が，ポートの有無によらず，beforeunloadの確認が出る前に時間切れになることがある．
+このとき`failed_conditions`に`dialog_seen`が入る．同じクローンで1回だけ流し直し，両方の結果を残す．2回目も落ちたら不合格とする．
+
 ## 設定のAboutに表示する更新状態
 
 macOS 27と26.4のVMで，更新機能を接続していない開発ビルドを使う．

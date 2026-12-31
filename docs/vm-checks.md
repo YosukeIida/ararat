@@ -1763,6 +1763,20 @@ handling. Cancel must leave both windows open with Work still in front.
 The next ⌘Q must show confirmation again and accepting it must quit Ararat.
 Require exit 0, `ok=true` and `quit_confirmation_panels=[true,true]`.
 
+### Quit with a debugging port
+
+Run `bash vm-run-in-console.sh 150 /bin/bash vm-debug-port-quit.sh /path/to/Ararat.app`
+in the guest. The script repeats the default confirmation check with
+`--remote-debugging-port=9333`. Ararat must stay open after Cancel and after Stay
+at the page's beforeunload prompt, then exit after the last Quit. Require
+`true` and exit 0. A process left behind reports `timeout: true` and
+`will_shut_down: false` in `stdout` under the printed directory. Such a process
+ignores a later launch and stops macOS from restarting.
+On macOS 26.4, the first run after a clone boots sometimes times out before the
+beforeunload prompt appears, with or without the port. `failed_conditions` then
+includes `dialog_seen`. Run the script once more in the same clone and keep
+both results. A second failure fails the check.
+
 ## Update states in Settings → About
 
 Run `screen-settings-about+png` in the VM exit suite on macOS 27 and 26.4
