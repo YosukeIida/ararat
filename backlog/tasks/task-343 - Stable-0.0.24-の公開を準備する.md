@@ -1,10 +1,10 @@
 ---
 id: TASK-343
 title: Stable 0.0.24 の公開を準備する
-status: In Progress
+status: Done
 assignee: []
 created_date: '2027-01-01T00:40:09Z'
-updated_date: '2027-01-01T02:36:59Z'
+updated_date: '2027-01-01T02:46:08Z'
 labels:
   - unit:stable-0024
 dependencies: []
@@ -34,4 +34,6 @@ ordinal: 349000
 owner がこの端末で「全検査に合格したらそのままStableまで公開して」と了承．VM の全検査（gate078）を実行中．
 
 gate078（2027-01-01 10:26〜11:36）: VM の全検査が合格．macOS 27 は all 194・extra 31・sync 1・inv 1，26.4 は inv 1・all 194．不合格と流し直しは0．
+
+v0.0.24（4ed7ce3ef，build 202701010237）を公開し，main を同じ commit へ fast-forward した（48 commit）．ダウンロードして checksum，署名，公証，エンジンの UUID，stable.xml，ノート，Homebrew の ZIP を確認した．
 <!-- SECTION:NOTES:END -->
