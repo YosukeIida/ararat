@@ -4,7 +4,7 @@ title: 'DRM の映像の試作 2: 選んだ合成の方法を Chromium 159 に�
 status: In Progress
 assignee: []
 created_date: '2026-12-28T21:28:13Z'
-updated_date: '2026-12-31T11:34:38Z'
+updated_date: '2027-01-02T03:10:36Z'
 labels: []
 dependencies:
   - TASK-317
@@ -72,4 +72,6 @@ ordinal: 324000
 2026-12-31: owner が次の段階（暗号化した手元の素材の再生の試作）を了承（t27t の画面で確認）．drm-encrypted（Claude Opus xhigh）に出した．配信サービスには接続しない．実際のサービスで試す前にアカウントと規約を owner に改めて聞く
 
 2026-12-31 20:33: 4 つ目の単位（pstack/drm-encrypted/work，9b17bbca5．記録 docs/reviews/2026-12-31-drm-encrypted.ja.md．develop には入れない）．手元の鍵で暗号化した HLS（AES-128 と SAMPLE-AES）が Ararat のページの中で復号されて再生でき，シーク，画質と鍵の交代，鍵の違いの error も動く．AES-128 は平文と全画素で一致．MSE は鍵の合図の往復まで（WebKit が Mac で MSE を復号する方式は FairPlay だけで，本物の証明書が要る）．FairPlay の復号は一度も動かしていない．SAMPLE-AES は VM の画面と取り込みで黒い（素の WebKit でも同じ）．次に要る事: owner が Mac の画面で小さい窓を 40 秒見て，SAMPLE-AES の絵が出るかを確かめる（記録の 7 節）．サービスを試す前に，アカウント，規約，試す範囲を owner に聞く．Apple との FairPlay の契約が要るかは未調査
+
+2027-01-02: show-encrypted.sh の左の 3 段目（SAMPLE-AES）は，画面の取り込みでは紫（背景色），owner が送った画像では黒だった．右の canvas はどちらも絵が出ている（design からの連絡）．owner の画像が取り込みか肉眼の見え方かを design が聞いている．返事が来るまで，実機の画面に出ないとは結論しない．
 <!-- SECTION:NOTES:END -->

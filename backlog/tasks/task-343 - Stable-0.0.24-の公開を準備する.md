@@ -4,7 +4,7 @@ title: Stable 0.0.24 の公開を準備する
 status: Done
 assignee: []
 created_date: '2027-01-01T00:40:09Z'
-updated_date: '2027-01-01T02:46:08Z'
+updated_date: '2027-01-02T03:10:35Z'
 labels:
   - unit:stable-0024
 dependencies: []
@@ -36,4 +36,6 @@ owner がこの端末で「全検査に合格したらそのままStableまで�
 gate078（2027-01-01 10:26〜11:36）: VM の全検査が合格．macOS 27 は all 194・extra 31・sync 1・inv 1，26.4 は inv 1・all 194．不合格と流し直しは0．
 
 v0.0.24（4ed7ce3ef，build 202701010237）を公開し，main を同じ commit へ fast-forward した（48 commit）．ダウンロードして checksum，署名，公証，エンジンの UUID，stable.xml，ノート，Homebrew の ZIP を確認した．
+
+2027-01-01 15:49: owner の Mac Studio で，アプリ内更新により 0.0.17 から 0.0.24 に上がった（design が確認）．署名と公証は合格，quarantine なし，workspace.sqlite の整合性 ok，schema 12，records 1122→1130，journal 2884→2896，7 プロファイルの Cookie の件数は減っていない，クラッシュの記録なし．未確認: ログインの画面上の状態．
 <!-- SECTION:NOTES:END -->
